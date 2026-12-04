@@ -1,1 +1,328 @@
-# LoopXDrum
+🎸 Looper Pi – Intelligent Guitar Looper & Virtual Drummer
+
+An autonomous Raspberry Pi guitar looper with an intelligent, MIDI-controlled virtual drummer.
+
+Looper Pi is an open-source project aiming to turn a Raspberry Pi into a standalone guitar performance and looping workstation.
+
+Inspired by the Boss RC-50 looping workflow and the Jamstix intelligent drummer concept, the project aims to combine:
+
+- A four-track independent audio looper.
+- Automatic loop synchronization.
+- An intelligent virtual drummer that follows musical song sections.
+- MIDI and Bluetooth control.
+- A web-based interface accessible from smartphones, tablets, and computers.
+
+The goal is to build a powerful, compact, extensible, and affordable alternative to traditional hardware looping stations, using primarily open-source software.
+
+---
+
+🎯 Project Vision
+
+Looper Pi is intended to be more than a simple audio looper combined with a drum machine.
+
+The goal is to create a musical companion for guitarists.
+
+The system should allow the user to record an initial loop, progressively build a multi-track arrangement, and play along with a virtual drummer capable of adapting its performance to the structure and dynamics of a song.
+
+Priority is given to audio stability, low latency, and ease of use during live performance.
+
+🖥️ Target Hardware
+
+Component| Hardware
+Computer| Raspberry Pi 4
+Memory| 2 GB RAM
+Operating System| Raspberry Pi OS Lite 64-bit
+Audio Interface| Line 6 POD Studio UX1
+MIDI Controller| Modified Vetta Floorboard
+MIDI Microcontroller| ESP32-S3
+MIDI Connection| Bluetooth BLE MIDI
+User Interface| Web browser
+Storage| microSD card or USB SSD
+
+The architecture should also support other USB audio interfaces and MIDI controllers.
+
+🎛️ Planned Features
+
+1. Four-Track Audio Looper
+
+Four independent audio tracks with:
+
+- Record and loop playback.
+- Overdub.
+- Stop and clear.
+- Mute and Solo.
+- Individual track volume control.
+- Overdub management.
+- Track synchronization.
+- Undo / Redo, subject to the selected engine's capabilities.
+
+2. Automatic Synchronization
+
+The first recorded track establishes the master timing reference for the song.
+
+All subsequent tracks automatically synchronize to this reference.
+
+Planned features:
+
+- Automatic tempo detection.
+- Automatic loop-length definition.
+- Four-track synchronization.
+- Configurable quantization.
+- Beat, bar, and subdivision management.
+- Synchronized start and stop.
+- Timing consistency during overdubbing.
+
+3. Intelligent Virtual Drummer
+
+The drum engine is inspired by the musical behavior of Jamstix.
+
+Rather than simply repeating fixed MIDI patterns, it should understand the structure of a song and adapt its performance accordingly.
+
+Musical sections:
+
+- Intro
+- Verse
+- Pre-Chorus
+- Chorus
+- Bridge
+- Break
+- Outro
+
+Drummer behavior:
+
+- Pattern variations.
+- Adaptive rhythmic density.
+- Transition fills.
+- Accents and ghost notes.
+- Velocity variations.
+- Timing humanization.
+- Dynamic hi-hat control.
+- Kick and snare variations.
+- Musically coherent transitions.
+
+The objective is to avoid the repetitive and mechanical sound of conventional drum machines.
+
+4. Drum Sound Libraries
+
+Two main sound categories are planned:
+
+- Acoustic drum kits.
+- Electronic drum kits.
+
+The engine should support additional user-provided sample libraries while respecting their respective licenses.
+
+5. MIDI and Bluetooth Control
+
+The system should support both USB MIDI and BLE MIDI controllers.
+
+The modified Vetta Floorboard, using an ESP32-S3, is the primary controller planned for this project.
+
+A configurable MIDI mapping system will allow users to assign incoming MIDI commands to looper functions.
+
+Example mappings:
+
+Controller Command| Function
+Switch 1| Track 1
+Switch 2| Track 2
+Switch 3| Track 3
+Switch 4| Track 4
+Bank +| Next musical section
+Bank -| Previous musical section
+Expression Pedal| Master volume or assignable parameter
+
+All mappings should be configurable through the web interface.
+
+6. Web User Interface
+
+The application will be accessible over the local network without requiring a monitor, keyboard, or mouse connected to the Raspberry Pi.
+
+The interface will provide:
+
+- Song overview.
+- Four-track control panel.
+- Master tempo and musical position.
+- Musical section selection.
+- Virtual drummer controls.
+- Humanization settings.
+- MIDI device management.
+- Audio configuration.
+- System monitoring and diagnostics.
+
+The interface will be responsive and designed for smartphones, tablets, and desktop computers.
+
+---
+
+🏗️ Proposed Software Architecture
+
+The architecture is designed to be modular, separating real-time audio processing from application logic and user interface operations.
+
+Layer| Proposed Technology| Purpose
+Operating System| Raspberry Pi OS Lite 64-bit| System platform
+Audio System| ALSA / JACK2| Audio management
+Audio Engine| C++| Real-time audio processing
+Looper| Dedicated engine or SooperLooper| Loop management
+Drum Engine| Sample engine / Hydrogen evaluation| Drum playback and generation
+Musical Logic| Python| Sections, variations, and musical rules
+MIDI| BlueZ / ALSA MIDI / JACK MIDI| MIDI control
+Backend| Python / FastAPI| Application orchestration
+Communication| WebSocket| Real-time communication
+Frontend| HTML / CSS / JavaScript| User interface
+Services| systemd| Automatic startup
+
+These technologies represent the initial architectural direction. Final choices may evolve according to hardware compatibility, performance measurements, and development results.
+
+📁 Project Structure
+
+Target repository structure:
+
+looper-pi/
+│
+├── install.sh
+├── uninstall.sh
+├── update.sh
+├── README.md
+│
+├── config/
+│   ├── audio.yaml
+│   ├── looper.yaml
+│   ├── drums.yaml
+│   └── midi.yaml
+│
+├── audio-engine/
+│   └── ...
+│
+├── looper/
+│   └── ...
+│
+├── drum-engine/
+│   └── ...
+│
+├── midi/
+│   └── ...
+│
+├── web-ui/
+│   └── ...
+│
+├── diagnostics/
+│   └── ...
+│
+├── scripts/
+│   └── ...
+│
+├── samples/
+│   └── ...
+│
+├── tests/
+│   └── ...
+│
+├── systemd/
+│   └── ...
+│
+└── docs/
+    └── ...
+
+🚀 Installation
+
+The project aims to provide a fully automated installation process.
+
+Once the repository is available, the intended installation procedure will be:
+
+git clone <REPOSITORY_URL>
+cd looper-pi
+chmod +x install.sh
+./install.sh
+
+The installer is expected to:
+
+1. Detect the operating system and hardware.
+2. Install required system dependencies.
+3. Configure ALSA and JACK2.
+4. Prepare the real-time audio environment.
+5. Install MIDI and Bluetooth components.
+6. Compile the audio engine.
+7. Install backend and frontend dependencies.
+8. Prepare compatible drum sample libraries.
+9. Configure systemd services.
+10. Run hardware and software diagnostics and generate a report.
+
+Note: This describes the intended installation workflow. It should only be considered operational once the corresponding installation scripts have been implemented and tested.
+
+🔍 Audio and MIDI Diagnostics
+
+System reliability is a major project priority.
+
+Diagnostic tools are planned to verify:
+
+- POD Studio UX1 detection.
+- ALSA input and output devices.
+- Actual guitar signal capture.
+- RMS and peak audio levels.
+- JACK audio routing.
+- Audio playback.
+- MIDI controller detection.
+- Incoming MIDI messages.
+- Bluetooth connectivity.
+
+Detecting an audio interface is not sufficient to declare it operational. Actual signal capture and playback must be tested.
+
+⚙️ Performance Optimization
+
+The Raspberry Pi 4 has limited resources, particularly in its 2 GB configuration.
+
+Development priorities include:
+
+- A dedicated C++ audio engine independent of the backend.
+- Real-time processing without unpredictable memory allocation.
+- Efficient audio buffer management.
+- Controlled memory consumption.
+- Optimized sample loading.
+- Separation of audio processing and web interface operations.
+- Audio dropout monitoring.
+
+Audio stability takes priority over secondary features and visual complexity.
+
+🛣️ Development Roadmap
+
+Phase| Goal| Status
+1| Raspberry Pi system preparation| In progress
+2| ALSA / JACK2 configuration| Under validation
+3| POD Studio UX1 audio diagnostics| Pending validation
+4| Bluetooth MIDI integration| Planned
+5| Audio engine and synchronization| Planned
+6| Four-track looper| Planned
+7| Intelligent virtual drummer| Planned
+8| Web interface| Planned
+9| Full system integration| Planned
+10| Stability testing and optimization| Planned
+
+🤝 Contributing
+
+Looper Pi is designed to be modular and extensible.
+
+Contributions are welcome, especially in the following areas:
+
+- Real-time audio processing.
+- Loop synchronization algorithms.
+- Drum pattern generation.
+- Humanized drummer behavior.
+- MIDI and BLE MIDI integration.
+- User interface development.
+- Raspberry Pi performance optimization.
+
+Contributions should prioritize stability, code readability, and compatibility with the target hardware.
+
+📜 License
+
+The project license is to be determined.
+
+All third-party libraries, audio engines, and sample libraries must retain their respective licenses.
+
+No third-party samples may be redistributed without appropriate permission.
+
+🎸 The Long-Term Vision
+
+The ultimate goal of Looper Pi is to create a fully autonomous guitar looping workstation capable of replacing traditional hardware loopers while providing a more expressive and interactive virtual drummer.
+
+One Raspberry Pi, one audio interface, one guitar, and one MIDI foot controller: everything needed to build a complete, customizable, and expandable musical environment.
+
+Looper Pi – Loop. Play. Create.# LoopXDrum
