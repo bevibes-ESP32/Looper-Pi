@@ -34,6 +34,7 @@ download_script() {
     local temporary_file
     local url="$GITHUB_BASE/$relative_path"
     local first_line=""
+    local line=""
 
     mkdir -p "$(dirname "$destination")"
     temporary_file="$(mktemp "${destination}.XXXXXX")"
@@ -63,15 +64,21 @@ download_script() {
         fail "Downloaded file is empty: $relative_path"
     fi
 
-    IFS= read -r first_line < "$temporary_file" || true
-    if [[ "$first_line" != '#!/usr/bin/env bash' ]]; then
-        rm -f -- "$temporary_file"
-        fail "Downloaded file is not a Bash script: $relative_path"
-    fi
-
     if LC_ALL=C grep -q $'\r' "$temporary_file"; then
         rm -f -- "$temporary_file"
         fail "Downloaded script has Windows line endings: $relative_path"
+    fi
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ -n "${line//[[:space:]]/}" ]]; then
+            first_line="$line"
+            break
+        fi
+    done < "$temporary_file"
+
+    if [[ "$first_line" != '#!/usr/bin/env bash' ]]; then
+        rm -f -- "$temporary_file"
+        fail "Downloaded file is not a Bash script: $relative_path"
     fi
 
     chmod 700 "$temporary_file"
