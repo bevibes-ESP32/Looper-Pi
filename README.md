@@ -253,32 +253,31 @@ System reliability is a major project priority.
 
 ### Configure the POD Studio UX1 for JACK2
 
-Run the scripts in order on the Raspberry Pi. First prepare the system and
-reboot as instructed:
+Run the audio installer as your regular Raspberry Pi user (do not use `sudo`
+for the launcher):
 
 ```bash
-sudo bash scripts/system/01-prepare-audio.sh
+bash install-audio.sh
 ```
 
-Then configure the UX1 as your regular audio user:
+If the repository is not cloned on the Pi, first download the launcher:
 
 ```bash
-bash scripts/audio/02-configure-ux1-jack.sh
+curl -fsSL \
+  https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main/install-audio.sh \
+  -o install-audio.sh
+bash install-audio.sh
 ```
 
-The second script selects the UX1's Line capture source, configures JACK2 for
-UX1 duplex capture/playback, and saves the ALSA mixer state. It may prompt for
-the sudo password to save that state. It does not start the JACK server.
+The installer downloads the numbered scripts from the project's GitHub `main`
+branch. On its first run it performs system preparation and then pauses for a
+reboot. After rebooting and reconnecting, run `bash install-audio.sh` again; it
+then configures the UX1 for JACK2 and runs the non-invasive diagnostic.
 
-Run the non-invasive configuration diagnostic as your regular audio user:
-
-```bash
-bash scripts/audio/03-diagnose-ux1-jack.sh
-```
-
-It checks device detection, ALSA playback/capture availability, the Line
-capture source, and JACK2 settings. If JACK is already running, it reports its
-ports and connections. It does not start JACK or test a live audio signal.
+The configuration step may prompt for the sudo password to save the ALSA
+state. The diagnostic reports device detection, ALSA playback/capture
+availability, the Line source, and JACK2 settings. It does not start JACK or
+test a live audio signal.
 
 Diagnostic tools are planned to verify:
 

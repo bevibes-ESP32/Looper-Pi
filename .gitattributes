@@ -1,3 +1,4 @@
+install-audio.sh text eol=lf
 scripts/system/01-prepare-audio.sh text eol=lf
 scripts/audio/02-configure-ux1-jack.sh text eol=lf
 scripts/audio/03-diagnose-ux1-jack.sh text eol=lf
