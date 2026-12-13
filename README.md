@@ -251,6 +251,25 @@ Note: This describes the intended installation workflow. It should only be consi
 
 System reliability is a major project priority.
 
+### Configure the POD Studio UX1 for JACK2
+
+Run the scripts in order on the Raspberry Pi. First prepare the system and
+reboot as instructed:
+
+```bash
+sudo bash 01-prepare-audio.sh
+```
+
+Then configure the UX1 as your regular audio user:
+
+```bash
+bash 02-configure-ux1-jack.sh
+```
+
+The second script selects the UX1's Line capture source, configures JACK2 for
+UX1 duplex capture/playback, and saves the ALSA mixer state. It may prompt for
+the sudo password to save that state. It does not start the JACK server.
+
 Diagnostic tools are planned to verify:
 
 - POD Studio UX1 detection.

@@ -7,9 +7,9 @@ FBV Shortboard MkI through the existing FBVtoBLE MIDI Controller firmware.
 The FBV is the live performance controller; the Pi hosts the audio, looper,
 drummer, and web interface.
 
-The repository currently contains the project README and `prepare-audio.sh`.
-The application, MIDI integration, audio engines, web interface, and service
-management still need to be implemented.
+The repository currently contains the project README and two ordered audio
+preparation scripts. The application, MIDI integration, audio engines, web
+interface, and service management still need to be implemented.
 
 ## Integration contract with FBVtoBLE
 
@@ -62,7 +62,7 @@ management still need to be implemented.
 
 ### 1. Raspberry Pi system preparation — in progress
 
-- [ ] Run `prepare-audio.sh` on the target Raspberry Pi and record its output.
+- [ ] Run `01-prepare-audio.sh` on the target Raspberry Pi and record its output.
 - [ ] Reboot and confirm the audio user permissions, Bluetooth service, and
   installed ALSA/JACK tools.
 - [ ] Review the setup script on hardware for safe repeat execution and retain
@@ -70,6 +70,7 @@ management still need to be implemented.
 
 ### 2. ALSA/JACK audio bring-up — under validation
 
+- [ ] Run `02-configure-ux1-jack.sh` after system preparation and reboot.
 - [ ] Confirm that ALSA detects the Line 6 POD Studio UX1 after cold boot.
 - [ ] Configure JACK using the actual UX1 device, sample rate, and buffer size;
   do not assume device identifiers or supported rates.

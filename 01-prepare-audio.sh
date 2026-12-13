@@ -11,7 +11,7 @@ set -Eeuo pipefail
 LOG="/var/log/vetta-audio-setup.log"
 
 if [[ $EUID -ne 0 ]]; then
-    echo "Lance ce script avec sudo : sudo bash prepare-audio.sh"
+    echo "Lance ce script avec sudo : sudo bash 01-prepare-audio.sh"
     exit 1
 fi
 
