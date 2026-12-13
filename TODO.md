@@ -62,7 +62,8 @@ interface, and service management still need to be implemented.
 
 ### 1. Raspberry Pi system preparation — in progress
 
-- [ ] Run `01-prepare-audio.sh` on the target Raspberry Pi and record its output.
+- [ ] Run `scripts/system/01-prepare-audio.sh` on the target Raspberry Pi and
+  record its output.
 - [ ] Reboot and confirm the audio user permissions, Bluetooth service, and
   installed ALSA/JACK tools.
 - [ ] Review the setup script on hardware for safe repeat execution and retain
@@ -70,7 +71,8 @@ interface, and service management still need to be implemented.
 
 ### 2. ALSA/JACK audio bring-up — under validation
 
-- [ ] Run `02-configure-ux1-jack.sh` after system preparation and reboot.
+- [ ] Run `scripts/audio/02-configure-ux1-jack.sh` after system preparation and
+  reboot.
 - [ ] Confirm that ALSA detects the Line 6 POD Studio UX1 after cold boot.
 - [ ] Configure JACK using the actual UX1 device, sample rate, and buffer size;
   do not assume device identifiers or supported rates.
@@ -80,6 +82,7 @@ interface, and service management still need to be implemented.
 
 ### 3. UX1 diagnostics — pending validation
 
+- [ ] Run `scripts/audio/03-diagnose-ux1-jack.sh` and retain its output.
 - [ ] Implement a repeatable diagnostic command/report for device detection,
   capture/playback routing, RMS/peak levels, JACK state, and xruns.
 - [ ] Verify the signal path with a real instrument and headphones/monitors.

@@ -257,18 +257,28 @@ Run the scripts in order on the Raspberry Pi. First prepare the system and
 reboot as instructed:
 
 ```bash
-sudo bash 01-prepare-audio.sh
+sudo bash scripts/system/01-prepare-audio.sh
 ```
 
 Then configure the UX1 as your regular audio user:
 
 ```bash
-bash 02-configure-ux1-jack.sh
+bash scripts/audio/02-configure-ux1-jack.sh
 ```
 
 The second script selects the UX1's Line capture source, configures JACK2 for
 UX1 duplex capture/playback, and saves the ALSA mixer state. It may prompt for
 the sudo password to save that state. It does not start the JACK server.
+
+Run the non-invasive configuration diagnostic as your regular audio user:
+
+```bash
+bash scripts/audio/03-diagnose-ux1-jack.sh
+```
+
+It checks device detection, ALSA playback/capture availability, the Line
+capture source, and JACK2 settings. If JACK is already running, it reports its
+ports and connections. It does not start JACK or test a live audio signal.
 
 Diagnostic tools are planned to verify:
 
