@@ -4,6 +4,7 @@ set -Eeuo pipefail
 CARD_ID="PODStudioUX1"
 MIXER_CONTROL="PCM Capture Source"
 JACK_DEVICE="hw:${CARD_ID},0"
+JACK_SAMPLE_RATE="44100"
 
 if [[ $EUID -eq 0 ]]; then
     echo "Run this script as your regular user, without sudo." >&2
@@ -62,6 +63,7 @@ sudo -v
 jack_control ds alsa
 jack_control dps device "$JACK_DEVICE"
 jack_control dps duplex true
+jack_control dps rate "$JACK_SAMPLE_RATE"
 
 amixer -c "$CARD_ID" cset name="$MIXER_CONTROL" Line
 sudo alsactl store "$card_index"
@@ -70,9 +72,10 @@ jack_driver="$(jack_control dg | awk 'END { print }')"
 jack_parameters="$(jack_control dp)"
 jack_device_line="$(awk '$1 == "device:" { print; exit }' <<<"$jack_parameters")"
 jack_duplex_line="$(awk '$1 == "duplex:" { print; exit }' <<<"$jack_parameters")"
+jack_rate_line="$(awk '$1 == "rate:" { print; exit }' <<<"$jack_parameters")"
 capture_state="$(amixer -c "$CARD_ID" cget name="$MIXER_CONTROL")"
 
-if [[ "$jack_driver" != "alsa" || "$jack_device_line" != *":${JACK_DEVICE})" || "$jack_duplex_line" != *":True:True)" ]]; then
+if [[ "$jack_driver" != "alsa" || "$jack_device_line" != *":${JACK_DEVICE})" || "$jack_duplex_line" != *":True:True)" || "$jack_rate_line" != *":${JACK_SAMPLE_RATE})"* ]]; then
     echo "JACK settings did not verify as expected." >&2
     printf '%s\n' "$jack_parameters" >&2
     exit 1
@@ -85,5 +88,5 @@ if ! grep -Eq 'values=(Line|1)' <<<"$capture_state"; then
 fi
 
 echo "UX1 capture source: Line (saved with alsactl)."
-echo "JACK2: ALSA driver, $JACK_DEVICE, duplex capture/playback."
+echo "JACK2: ALSA driver, $JACK_DEVICE, duplex capture/playback, ${JACK_SAMPLE_RATE} Hz."
 echo "JACK server was not started."

@@ -4,6 +4,7 @@ set -Eeuo pipefail
 CARD_ID="PODStudioUX1"
 MIXER_CONTROL="PCM Capture Source"
 JACK_DEVICE="hw:${CARD_ID},0"
+JACK_SAMPLE_RATE="44100"
 failures=0
 
 pass() {
@@ -123,6 +124,7 @@ if ! jack_parameters="$(jack_control dp 2>&1)"; then
 else
     jack_device_line="$(awk '$1 == "device:" { print; exit }' <<<"$jack_parameters")"
     jack_duplex_line="$(awk '$1 == "duplex:" { print; exit }' <<<"$jack_parameters")"
+    jack_rate_line="$(awk '$1 == "rate:" { print; exit }' <<<"$jack_parameters")"
 
     if [[ "$jack_device_line" == *":${JACK_DEVICE})" ]]; then
         pass "JACK2 device is set to $JACK_DEVICE."
@@ -136,6 +138,13 @@ else
     else
         fail "JACK2 duplex capture/playback is not enabled."
         printf '%s\n' "$jack_duplex_line"
+    fi
+
+    if [[ "$jack_rate_line" == *":${JACK_SAMPLE_RATE})"* ]]; then
+        pass "JACK2 sample rate is set to ${JACK_SAMPLE_RATE} Hz."
+    else
+        fail "JACK2 sample rate is not set to ${JACK_SAMPLE_RATE} Hz."
+        printf '%s\n' "$jack_rate_line"
     fi
 fi
 

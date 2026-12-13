@@ -277,7 +277,22 @@ then configures the UX1 for JACK2 and runs the non-invasive diagnostic.
 The configuration step may prompt for the sudo password to save the ALSA
 state. The diagnostic reports device detection, ALSA playback/capture
 availability, the Line source, and JACK2 settings. It does not start JACK or
-test a live audio signal.
+test a live audio signal or play a test tone. The UX1 configuration pins JACK
+to 44,100 Hz.
+
+#### Results on the tested Raspberry Pi and UX1
+
+The UX1's ALSA hardware capabilities reported 44,100 Hz only. A request for
+48,000 Hz fell back to 44,100 Hz, so the setup uses 44,100 Hz explicitly.
+
+A manual five-second line-input capture showed signal on input 1 (RMS
+−49.4 dBFS, peak −30.9 dBFS); input 2 remained near the noise floor, consistent
+with the tested mono source. No xruns were observed during that capture.
+
+A manual 220–880 Hz output sweep was audible when played directly through ALSA.
+A separate test tone sent through a JACK client was not heard, so JACK playback
+routing has not yet been verified. These signal tests are not run by the
+installer or diagnostic script.
 
 Diagnostic tools are planned to verify:
 
@@ -314,7 +329,7 @@ Audio stability takes priority over secondary features and visual complexity.
 Phase| Goal| Status
 1| Raspberry Pi system preparation| In progress
 2| ALSA / JACK2 configuration| Under validation
-3| POD Studio UX1 audio diagnostics| Pending validation
+3| POD Studio UX1 audio diagnostics| Under validation
 4| Bluetooth MIDI integration| Planned
 5| Audio engine and synchronization| Planned
 6| Four-track looper| Planned
