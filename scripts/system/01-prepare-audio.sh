@@ -86,6 +86,7 @@ apt-get install -y \
     python3-dev \
     python3-venv \
     python3-pip \
+    python3-bleak \
     python3-numpy \
     python3-yaml \
     python3-serial

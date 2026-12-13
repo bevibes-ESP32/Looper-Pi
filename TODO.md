@@ -18,8 +18,8 @@ need to be implemented.
   make the Raspberry Pi connect to it as a BLE MIDI central.
 - [ ] Consume MIDI channel 2 for Looper mode and channel 10 for Drummer mode.
   Leave channel 1 available for ToneXController.
-- [ ] Confirm BLE MIDI discovery, pairing/trust requirements, connection
-  recovery, and MIDI packet parsing on the target Raspberry Pi OS.
+- [x] Confirm BLE MIDI discovery, no-pairing operation, controller-restart
+  recovery, and MIDI packet parsing on the target Raspberry Pi.
 - [ ] Preserve the controller's existing commands and document any firmware
   changes separately before changing the mapping.
 - [ ] Define acknowledgement/feedback behavior. The current controller README
@@ -96,17 +96,23 @@ need to be implemented.
 
 ### 4. BLE MIDI gateway
 
-- [ ] Implement BLE MIDI central discovery and connection to the FBVtoBLE
-  peripheral without requiring a monitor, keyboard, or manual re-pairing at
-  every startup.
-- [ ] Parse BLE MIDI timestamps and channelized Program Change/Control Change
-  messages; test running status and packet boundaries.
-- [ ] Route channel 2 and channel 10 events to application queues without
-  blocking audio processing.
-- [ ] Add reconnect behavior for Pi or controller restart and expose link state
-  and received events to diagnostics.
-- [ ] Confirm that MIDI traffic remains stable during rapid expression-pedal
-  movement and simultaneous audio playback.
+- [x] Implement BLE MIDI central discovery and connection to `FBVtoMIDI`
+  without pairing; resolve it by the standard BLE MIDI service when its name is
+  absent from advertisements.
+- [x] Parse BLE MIDI timestamps and channelized Program Change/Control Change
+  messages; unit-test running status and packet boundaries.
+- [x] Route channel 2 and channel 10 Program Change/Control Change events to an
+  application queue; ignore channel 1 and other channels.
+- [x] Add reconnect behavior and expose connection state and received events
+  through the monitor.
+- [x] Verify automatic recovery after a controller power cycle; the Pi
+  reconnected during a live monitor run.
+- [ ] Verify recovery across a Raspberry Pi restart; automatic systemd startup
+  remains part of phase 9.
+- [x] Confirm live channel 2 CC1–CC4 during expression movement and channel 10
+  CC2/CC3 switch press/release plus CC15 expression events.
+- [ ] Test MIDI traffic during simultaneous audio playback, verify the remaining
+  channel 10 controls (including CC16), and run a longer stability test.
 
 ### 5. Four-track looper — first end-to-end performance path
 
@@ -155,8 +161,10 @@ need to be implemented.
 ### 9. Installation and service lifecycle
 
 - [ ] Implement idempotent install, update, and uninstall workflows.
-- [ ] Create systemd services with correct startup ordering for Bluetooth,
-  audio, backend, and engines; run services as an unprivileged user.
+- [x] Add an installer and systemd template for the BLE MIDI gateway; the
+  service runs as the invoking user and starts after Bluetooth.
+- [ ] Create systemd services with correct startup ordering for audio, backend,
+  and engines; run services as unprivileged users.
 - [ ] Add health checks, useful logs, and restart/recovery behavior without
   masking audio or MIDI failures.
 - [ ] Document backup/restore for configuration and user sample locations.

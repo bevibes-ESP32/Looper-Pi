@@ -298,6 +298,54 @@ probes avoided that level but still did not validate the measured delay. Treat
 round-trip latency as unverified. No test audio was written to disk, and these
 signal tests are not run by the installer or diagnostic script.
 
+### BLE MIDI gateway (initial receive monitor)
+
+The initial gateway discovers the `FBVtoMIDI` peripheral by its advertised
+name or the standard BLE MIDI service, connects without pairing, and
+automatically retries after disconnection. It decodes Program Change and
+Control Change messages on channels 2 and 10 into an application queue; other
+channels are ignored. It currently logs received events only: it does not yet
+bind them to looper/drummer actions.
+
+The system preparation script installs `python3-bleak`; the BLE installer
+checks for it and installs it if missing. For manual monitor use without the
+installer, install it with:
+
+```bash
+sudo apt-get install -y python3-bleak
+```
+
+Install and enable the monitor as a system service with:
+
+```bash
+bash install-ble-midi.sh
+```
+
+The installer downloads the gateway and systemd unit from GitHub, installs the
+gateway under the current user's home directory, ensures Bluetooth is enabled,
+and runs the service as that unprivileged user. Pairing is not required. Follow
+the logs with `sudo journalctl -u 'looper-pi-ble-midi@pi.service' -f`, replacing
+`pi` with the Raspberry Pi username. To stop it:
+
+```bash
+sudo systemctl disable --now "looper-pi-ble-midi@$(id -un).service"
+```
+
+For a one-off foreground monitor instead, run `python3 midi/ble_gateway.py`
+from a repository checkout and stop it with Ctrl+C.
+
+On the Raspberry Pi, the monitor received Program Change 0 on channel 2 when
+the FBV was switched to Looper mode and switch A was pressed. A live 20-second
+gateway run then decoded channel 2 CC1–CC4 during expression-pedal movement,
+with values spanning 0–127 and no link drop. In Drummer mode, channel 10
+Bank Up (CC2) and switch A (CC3) each produced press/release values 127/0;
+expression CC15 also varied from 0 to 127.
+
+The receive loop now polls Bleak's `is_connected` state rather than relying on
+its disconnect callback. A controller power cycle during a live run caused a
+disconnect followed by automatic reconnection. These tests did not include
+simultaneous audio playback, a Raspberry Pi reboot, or systemd startup.
+
 Diagnostic tools are planned to verify:
 
 - POD Studio UX1 detection.
