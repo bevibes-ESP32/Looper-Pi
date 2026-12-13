@@ -295,6 +295,9 @@ Phase| Goal| Status
 9| Full system integration| Planned
 10| Stability testing and optimization| Planned
 
+See [`TODO.md`](./TODO.md) for the prioritized implementation tasks and the
+MIDI integration contract with FBVtoBLE.
+
 🤝 Contributing
 
 Looper Pi is designed to be modular and extensible.

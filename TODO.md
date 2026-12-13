@@ -1,0 +1,164 @@
+# Looper-Pi implementation roadmap
+
+## Project goal
+
+Build a Raspberry Pi 4 guitar looper and virtual drummer that work with the
+FBV Shortboard MkI through the existing FBVtoBLE MIDI Controller firmware.
+The FBV is the live performance controller; the Pi hosts the audio, looper,
+drummer, and web interface.
+
+The repository currently contains the project README and `prepare-audio.sh`.
+The application, MIDI integration, audio engines, web interface, and service
+management still need to be implemented.
+
+## Integration contract with FBVtoBLE
+
+- [ ] Keep the existing FBVtoBLE BLE MIDI peripheral as the pedalboard endpoint;
+  make the Raspberry Pi connect to it as a BLE MIDI central.
+- [ ] Consume MIDI channel 2 for Looper mode and channel 10 for Drummer mode.
+  Leave channel 1 available for ToneXController.
+- [ ] Confirm BLE MIDI discovery, pairing/trust requirements, connection
+  recovery, and MIDI packet parsing on the target Raspberry Pi OS.
+- [ ] Preserve the controller's existing commands and document any firmware
+  changes separately before changing the mapping.
+- [ ] Define acknowledgement/feedback behavior. The current controller README
+  documents incoming controller actions, but target-to-pedal feedback is not
+  yet specified as a complete protocol.
+
+### Existing Looper-mode messages to support
+
+- [ ] Channel 2 Program Change `0..3`: select/operate tracks 1..4 using the
+  controller's Record/Overdub action.
+- [ ] Channel 2 CC `1..4`: set the selected track's wet/volume level while its
+  corresponding A–D switch is held and the expression pedal moves.
+- [ ] Channel 2 CC `10`: accept alternating Tap Tempo values.
+- [ ] Channel 2 CC `15`: accept the sync-source toggle.
+- [ ] Map Bank Down/Up, pause, and long-press clear/Undo All actions to
+  undo/redo and track controls as documented by FBVtoBLE; verify the exact
+  press/release and long-press event sequence with hardware before binding it.
+
+### Existing Drummer-mode messages to support
+
+- [ ] Consume channel 10 CC `1..14` as switch press (`127`) and release (`0`)
+  events. The documented order is Bank Down/Up, A–D, Stomp 1–3, Reverb,
+  Tremolo, Modulation, Delay, and Tap.
+- [ ] Consume channel 10 CC `15` (Expression) and `16` (Wah).
+- [ ] Assign and document the musical meaning of every switch, including
+  section navigation, fills, density, and start/stop.
+
+## Phases
+
+### 0. Lock requirements and make an integration test plan
+
+- [ ] Record Raspberry Pi OS version, audio interface, target sample rate,
+  buffer size, latency target, and BLE MIDI connection model.
+- [ ] Decide whether the first looper release uses SooperLooper or a dedicated
+  engine. Compare synchronization, undo/redo, MIDI control, reliability, and
+  installation effort before committing to the engine.
+- [ ] Decide whether the drummer first uses a proven sample/MIDI engine or a
+  custom pattern engine. Keep sample-library licensing explicit.
+- [ ] Create a MIDI event table and a hardware test checklist covering every
+  FBV switch, pedal gesture, mode, and connection recovery case.
+
+### 1. Raspberry Pi system preparation — in progress
+
+- [ ] Run `prepare-audio.sh` on the target Raspberry Pi and record its output.
+- [ ] Reboot and confirm the audio user permissions, Bluetooth service, and
+  installed ALSA/JACK tools.
+- [ ] Review the setup script on hardware for safe repeat execution and retain
+  its installation log and diagnostics.
+
+### 2. ALSA/JACK audio bring-up — under validation
+
+- [ ] Confirm that ALSA detects the Line 6 POD Studio UX1 after cold boot.
+- [ ] Configure JACK using the actual UX1 device, sample rate, and buffer size;
+  do not assume device identifiers or supported rates.
+- [ ] Verify simultaneous guitar capture and output playback with no audible
+  feedback loop, clipping, or unexplained channel routing.
+- [ ] Measure round-trip latency and monitor xruns/dropouts under load.
+
+### 3. UX1 diagnostics — pending validation
+
+- [ ] Implement a repeatable diagnostic command/report for device detection,
+  capture/playback routing, RMS/peak levels, JACK state, and xruns.
+- [ ] Verify the signal path with a real instrument and headphones/monitors.
+- [ ] Record a known-good hardware configuration for later regression tests.
+
+### 4. BLE MIDI gateway
+
+- [ ] Implement BLE MIDI central discovery and connection to the FBVtoBLE
+  peripheral without requiring a monitor, keyboard, or manual re-pairing at
+  every startup.
+- [ ] Parse BLE MIDI timestamps and channelized Program Change/Control Change
+  messages; test running status and packet boundaries.
+- [ ] Route channel 2 and channel 10 events to application queues without
+  blocking audio processing.
+- [ ] Add reconnect behavior for Pi or controller restart and expose link state
+  and received events to diagnostics.
+- [ ] Confirm that MIDI traffic remains stable during rapid expression-pedal
+  movement and simultaneous audio playback.
+
+### 5. Four-track looper — first end-to-end performance path
+
+- [ ] Implement an engine adapter so MIDI, web controls, and the audio engine
+  do not depend directly on one looper implementation.
+- [ ] Implement Record/Overdub, Play, Stop, Clear, Mute, and Solo for four
+  independent tracks, with explicit per-track state.
+- [ ] Support the FBV channel 2 mapping for track selection/actions,
+  pause/clear, undo/redo, Tap Tempo, sync-source toggle, and expression volume.
+- [ ] Implement first-track master timing, subsequent-track alignment,
+  quantization, and synchronized start/stop.
+- [ ] Test overdub behavior, undo/redo limits, stop/clear edge cases, and
+  recovery after an engine or audio-device restart.
+
+### 6. Shared tempo and musical transport
+
+- [ ] Establish one authoritative tempo and transport state shared by looper,
+  drummer, web interface, and MIDI gateway.
+- [ ] Define how Tap Tempo, detected loop length, and user-entered BPM interact.
+- [ ] Send MIDI Clock/Start/Continue/Stop where supported; document that MIDI
+  Clock is system real-time and is not assigned to a MIDI channel.
+- [ ] Verify that tempo changes and transport transitions do not desynchronize
+  active loops or drummer sections.
+
+### 7. Virtual drummer
+
+- [ ] Select and integrate the initial drum playback/generation engine.
+- [ ] Implement licensed acoustic/electronic kits and a documented method to
+  add user-provided libraries without redistributing unlicensed samples.
+- [ ] Implement sections (intro, verse, pre-chorus, chorus, bridge, break,
+  outro), transitions/fills, density, accents, and humanization.
+- [ ] Bind all documented channel 10 switch and expression events to drummer
+  actions; provide useful defaults and configurable mappings.
+- [ ] Keep drummer timing locked to the shared tempo and looper transport.
+
+### 8. Backend, web interface, and configuration
+
+- [ ] Implement the backend API and WebSocket event stream for track state,
+  tempo/position, sections, drummer controls, MIDI/BLE state, and diagnostics.
+- [ ] Build a responsive interface for mobile, tablet, and desktop.
+- [ ] Provide editable MIDI mappings, audio settings, drum settings, and
+  persistence with validated defaults and clear configuration errors.
+- [ ] Ensure web actions and physical pedal actions update the same application
+  state and are reflected consistently in the interface.
+
+### 9. Installation and service lifecycle
+
+- [ ] Implement idempotent install, update, and uninstall workflows.
+- [ ] Create systemd services with correct startup ordering for Bluetooth,
+  audio, backend, and engines; run services as an unprivileged user.
+- [ ] Add health checks, useful logs, and restart/recovery behavior without
+  masking audio or MIDI failures.
+- [ ] Document backup/restore for configuration and user sample locations.
+
+### 10. Integration, performance, and release validation
+
+- [ ] Test the complete FBV → BLE MIDI → Pi → looper/drummer path on hardware.
+- [ ] Verify every Looper and Drummer switch, expression gesture, mode change,
+  tap, and feedback event against the integration checklist.
+- [ ] Run long-duration audio/MIDI tests on the Raspberry Pi 4 with the target
+  2 GB memory configuration; measure CPU, memory, latency, and xruns.
+- [ ] Test cold boot, BLE reconnect, audio-interface disconnect/reconnect,
+  process restart, and power recovery.
+- [ ] Document known limitations, supported hardware, installation, operation,
+  and a reproducible release procedure.
