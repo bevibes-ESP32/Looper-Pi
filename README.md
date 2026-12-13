@@ -322,9 +322,9 @@ bash install-ble-midi.sh
 ```
 
 The installer downloads the gateway and systemd unit from GitHub, installs the
-gateway under the current user's home directory, ensures Bluetooth is enabled,
-and runs the service as that unprivileged user. Pairing is not required. Follow
-the logs with `sudo journalctl -u 'looper-pi-ble-midi@pi.service' -f`, replacing
+gateway under `/opt/looper-pi`, ensures Bluetooth is enabled, and runs the
+service as the current unprivileged user. Pairing is not required. Follow the
+logs with `sudo journalctl -u 'looper-pi-ble-midi@pi.service' -f`, replacing
 `pi` with the Raspberry Pi username. To stop it:
 
 ```bash

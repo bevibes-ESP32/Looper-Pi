@@ -3,12 +3,11 @@ set -Eeuo pipefail
 
 GITHUB_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
 CACHE_DIR="${HOME:-}/.cache/looper-pi-ble-midi-installer"
-INSTALL_DIR="${HOME:-}/.local/lib/looper-pi/midi"
+INSTALL_DIR="/opt/looper-pi/midi"
 UNIT_TEMPLATE="looper-pi-ble-midi@.service"
 UNIT_PATH="/etc/systemd/system/$UNIT_TEMPLATE"
 SERVICE_USER=""
 DOWNLOAD_TEMP=""
-INSTALL_TEMP=""
 
 umask 077
 
@@ -19,7 +18,6 @@ fail() {
 
 cleanup() {
     [[ -z "$DOWNLOAD_TEMP" ]] || rm -f -- "$DOWNLOAD_TEMP"
-    [[ -z "$INSTALL_TEMP" ]] || rm -f -- "$INSTALL_TEMP"
 }
 trap cleanup EXIT
 
@@ -110,7 +108,7 @@ if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
 fi
 
 SERVICE_USER="$(id -un)"
-mkdir -p "$CACHE_DIR" "$INSTALL_DIR"
+mkdir -p "$CACHE_DIR"
 
 if ! confirm "Install the BLE MIDI gateway and enable its systemd service for $SERVICE_USER?"; then
     echo "Cancelled; no BLE MIDI files or services were changed."
@@ -120,11 +118,6 @@ fi
 download_file "midi/ble_gateway.py" "$CACHE_DIR/ble_gateway.py" \
     "#!/usr/bin/env python3"
 download_file "systemd/$UNIT_TEMPLATE" "$CACHE_DIR/$UNIT_TEMPLATE" "[Unit]"
-
-INSTALL_TEMP="$(mktemp "$INSTALL_DIR/.ble_gateway.py.XXXXXX")"
-install -m 0755 "$CACHE_DIR/ble_gateway.py" "$INSTALL_TEMP"
-mv -f -- "$INSTALL_TEMP" "$INSTALL_DIR/ble_gateway.py"
-INSTALL_TEMP=""
 
 if [[ ! -x /usr/bin/python3 ]]; then
     fail "/usr/bin/python3 is required."
@@ -146,6 +139,9 @@ if command -v rfkill >/dev/null 2>&1; then
     sudo rfkill unblock bluetooth
 fi
 sudo systemctl enable --now bluetooth.service
+sudo install -d -o root -g root -m 0755 "$INSTALL_DIR"
+sudo install -o root -g root -m 0755 \
+    "$CACHE_DIR/ble_gateway.py" "$INSTALL_DIR/ble_gateway.py"
 sudo install -o root -g root -m 0644 "$CACHE_DIR/$UNIT_TEMPLATE" "$UNIT_PATH"
 sudo systemctl daemon-reload
 

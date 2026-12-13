@@ -6,8 +6,8 @@ After=bluetooth.service
 [Service]
 Type=simple
 User=%i
-WorkingDirectory=%h
-ExecStart=/usr/bin/python3 %h/.local/lib/looper-pi/midi/ble_gateway.py
+WorkingDirectory=/opt/looper-pi
+ExecStart=/usr/bin/python3 /opt/looper-pi/midi/ble_gateway.py
 Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=5
