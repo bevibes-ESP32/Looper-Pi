@@ -7,9 +7,10 @@ FBV Shortboard MkI through the existing FBVtoBLE MIDI Controller firmware.
 The FBV is the live performance controller; the Pi hosts the audio, looper,
 drummer, and web interface.
 
-The repository currently contains the project README and two ordered audio
-preparation scripts. The application, MIDI integration, audio engines, web
-interface, and service management still need to be implemented.
+The repository currently contains planning documentation and scripts for
+system preparation, UX1/JACK configuration, and diagnostics. The application,
+MIDI integration, audio engines, web interface, and service management still
+need to be implemented.
 
 ## Integration contract with FBVtoBLE
 
@@ -71,21 +72,26 @@ interface, and service management still need to be implemented.
 
 ### 2. ALSA/JACK audio bring-up — under validation
 
-- [ ] Run `scripts/audio/02-configure-ux1-jack.sh` after system preparation and
-  reboot.
+- [x] Run `scripts/audio/02-configure-ux1-jack.sh` after system preparation and
+  reboot; JACK is configured for the UX1 at 44,100 Hz.
 - [ ] Confirm that ALSA detects the Line 6 POD Studio UX1 after cold boot.
-- [ ] Configure JACK using the actual UX1 device, sample rate, and buffer size;
-  do not assume device identifiers or supported rates.
+- [x] Confirm the effective JACK settings for the UX1: 44,100 Hz, 1,024 frames
+  per period, and 2 periods.
 - [ ] Verify simultaneous guitar capture and output playback with no audible
   feedback loop, clipping, or unexplained channel routing.
-- [ ] Measure round-trip latency and monitor xruns/dropouts under load.
+- [ ] Measure round-trip latency and monitor xruns/dropouts under sustained load.
+  Short full-duplex tests observed zero xruns, but the physical-loopback latency
+  measurement was inconclusive.
 
-### 3. UX1 diagnostics — pending validation
+### 3. UX1 diagnostics — under validation
 
-- [ ] Run `scripts/audio/03-diagnose-ux1-jack.sh` and retain its output.
+- [x] Run `scripts/audio/03-diagnose-ux1-jack.sh`; configuration checks pass on
+  the target Pi.
+- [ ] Save diagnostic output in a hardware validation report.
 - [ ] Implement a repeatable diagnostic command/report for device detection,
   capture/playback routing, RMS/peak levels, JACK state, and xruns.
-- [ ] Verify the signal path with a real instrument and headphones/monitors.
+- [x] Verify input capture from the tested mono Line source and audible output
+  through both UX1 outputs.
 - [ ] Record a known-good hardware configuration for later regression tests.
 
 ### 4. BLE MIDI gateway

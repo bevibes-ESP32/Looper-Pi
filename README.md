@@ -290,9 +290,13 @@ A manual five-second line-input capture showed signal on input 1 (RMS
 with the tested mono source. No xruns were observed during that capture.
 
 A manual 220–880 Hz output sweep was audible when played directly through ALSA.
-A separate test tone sent through a JACK client was not heard, so JACK playback
-routing has not yet been verified. These signal tests are not run by the
-installer or diagnostic script.
+A 440 Hz test tone sent through a JACK client was later heard on both UX1
+outputs. A short full-duplex JACK test observed zero client xruns, but a
+physical loopback did not produce a reliable latency correlation. One
+−20 dBFS loopback probe approached full scale at the capture input; lower-level
+probes avoided that level but still did not validate the measured delay. Treat
+round-trip latency as unverified. No test audio was written to disk, and these
+signal tests are not run by the installer or diagnostic script.
 
 Diagnostic tools are planned to verify:
 
