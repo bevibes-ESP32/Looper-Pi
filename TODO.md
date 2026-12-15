@@ -113,7 +113,7 @@ need to be implemented.
   CC2/CC3 switch press/release plus CC15 expression events.
 - [x] Verify BLE MIDI event reception during simultaneous JACK audio playback;
   no audio or BLE defects were observed.
-- [ ] Verify the remaining channel 10 controls, including CC16.
+- [x] Verify all channel 10 Drummer controls, including CC16.
 - [ ] Run a longer-duration BLE and audio stability test.
 
 ### 5. Four-track looper — first end-to-end performance path

@@ -361,8 +361,8 @@ its disconnect callback. A controller power cycle during a live run caused a
 disconnect followed by automatic reconnection. Subsequent hardware checks
 confirmed automatic reconnection after Raspberry Pi and ESP32 restarts, plus
 BLE MIDI event reception during JACK playback with no observed audio or BLE
-defects. The remaining channel 10 controls, including CC16, and longer-duration
-stability still need validation.
+defects. All channel 10 Drummer controls, including CC16, have also been
+verified. A longer-duration stability test remains.
 
 Diagnostic tools are planned to verify:
 
