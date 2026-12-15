@@ -145,7 +145,7 @@ fetch_file "web/server.py" "class LooperRequestHandler"
 fetch_file "web/static/index.html" "<title>Looper Pi</title>"
 fetch_file "web/static/app.js" "async function refreshStatus"
 fetch_file "web/static/style.css" ":root"
-fetch_file "systemd/looper-pi-audio.service" "looper-pi-audio"
+fetch_file "systemd/looper-pi-audio.service" "ExecStart=/usr/bin/python3 /opt/looper-pi/audio/run_audio.py"
 fetch_file "systemd/looper-pi-web@.service" "CAP_NET_BIND_SERVICE"
 
 sudo install -d -o root -g root -m 0755 \
