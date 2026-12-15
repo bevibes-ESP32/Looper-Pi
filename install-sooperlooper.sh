@@ -90,7 +90,7 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     jackd2 \
     libasound2-dev \
     libfftw3-dev \
-    libjack-dev \
+    libjack-jackd2-dev \
     liblo-dev \
     libncurses-dev \
     librubberband-dev \
