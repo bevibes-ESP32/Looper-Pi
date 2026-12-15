@@ -107,12 +107,14 @@ need to be implemented.
   through the monitor.
 - [x] Verify automatic recovery after a controller power cycle; the Pi
   reconnected during a live monitor run.
-- [ ] Verify recovery across a Raspberry Pi restart; automatic systemd startup
-  remains part of phase 9.
+- [x] Verify recovery across a Raspberry Pi restart, including automatic
+  systemd startup.
 - [x] Confirm live channel 2 CC1–CC4 during expression movement and channel 10
   CC2/CC3 switch press/release plus CC15 expression events.
-- [ ] Test MIDI traffic during simultaneous audio playback, verify the remaining
-  channel 10 controls (including CC16), and run a longer stability test.
+- [x] Verify BLE MIDI event reception during simultaneous JACK audio playback;
+  no audio or BLE defects were observed.
+- [ ] Verify the remaining channel 10 controls, including CC16.
+- [ ] Run a longer-duration BLE and audio stability test.
 
 ### 5. Four-track looper — first end-to-end performance path
 

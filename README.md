@@ -358,8 +358,11 @@ expression CC15 also varied from 0 to 127.
 
 The receive loop now polls Bleak's `is_connected` state rather than relying on
 its disconnect callback. A controller power cycle during a live run caused a
-disconnect followed by automatic reconnection. These tests did not include
-simultaneous audio playback, a Raspberry Pi reboot, or systemd startup.
+disconnect followed by automatic reconnection. Subsequent hardware checks
+confirmed automatic reconnection after Raspberry Pi and ESP32 restarts, plus
+BLE MIDI event reception during JACK playback with no observed audio or BLE
+defects. The remaining channel 10 controls, including CC16, and longer-duration
+stability still need validation.
 
 Diagnostic tools are planned to verify:
 
@@ -397,7 +400,7 @@ Phase| Goal| Status
 1| Raspberry Pi system preparation| In progress
 2| ALSA / JACK2 configuration| Under validation
 3| POD Studio UX1 audio diagnostics| Under validation
-4| Bluetooth MIDI integration| Planned
+4| Bluetooth MIDI integration| Under validation
 5| Audio engine and synchronization| Planned
 6| Four-track looper| Planned
 7| Intelligent virtual drummer| Planned
