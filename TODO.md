@@ -53,9 +53,7 @@ need to be implemented.
 
 - [ ] Record Raspberry Pi OS version, audio interface, target sample rate,
   buffer size, latency target, and BLE MIDI connection model.
-- [ ] Decide whether the first looper release uses SooperLooper or a dedicated
-  engine. Compare synchronization, undo/redo, MIDI control, reliability, and
-  installation effort before committing to the engine.
+- [x] Select SooperLooper for the first looper release.
 - [ ] Decide whether the drummer first uses a proven sample/MIDI engine or a
   custom pattern engine. Keep sample-library licensing explicit.
 - [ ] Create a MIDI event table and a hardware test checklist covering every
@@ -63,6 +61,8 @@ need to be implemented.
 
 ### 1. Raspberry Pi system preparation — in progress
 
+- [ ] Run `install-all.sh` from a clean 64-bit Raspberry Pi OS image and verify
+  the manual reboot/resume flow through BLE and SooperLooper installation.
 - [ ] Run `scripts/system/01-prepare-audio.sh` on the target Raspberry Pi and
   record its output.
 - [ ] Reboot and confirm the audio user permissions, Bluetooth service, and
@@ -119,8 +119,16 @@ need to be implemented.
 
 ### 5. Four-track looper — first end-to-end performance path
 
+- [x] Install SooperLooper on the Raspberry Pi and verify it starts as a JACK
+  client and responds to OSC; loop ports appeared and a `state` query returned
+  successfully.
+- [x] Implement a tested SooperLooper OSC transport for loop hit/down/up and
+  parameter-set messages.
+- [x] Query SooperLooper loop parameters and decode the OSC response.
 - [ ] Implement an engine adapter so MIDI, web controls, and the audio engine
   do not depend directly on one looper implementation.
+- [ ] Receive and track SooperLooper state updates before mapping FBV events to
+  state-dependent operations such as play, stop, and clear.
 - [ ] Implement Record/Overdub, Play, Stop, Clear, Mute, and Solo for four
   independent tracks, with explicit per-track state.
 - [ ] Support the FBV channel 2 mapping for track selection/actions,

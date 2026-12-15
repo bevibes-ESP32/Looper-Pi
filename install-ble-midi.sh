@@ -8,6 +8,7 @@ UNIT_TEMPLATE="looper-pi-ble-midi@.service"
 UNIT_PATH="/etc/systemd/system/$UNIT_TEMPLATE"
 SERVICE_USER=""
 DOWNLOAD_TEMP=""
+AUTO_CONFIRM=false
 
 umask 077
 
@@ -24,6 +25,10 @@ trap cleanup EXIT
 confirm() {
     local answer
 
+    if [[ "$AUTO_CONFIRM" == true ]]; then
+        return 0
+    fi
+
     read -r -p "$1 [y/N] " answer
     case "$answer" in
         y|Y|yes|YES)
@@ -34,6 +39,22 @@ confirm() {
             ;;
     esac
 }
+
+while (($#)); do
+    case "$1" in
+        --yes)
+            AUTO_CONFIRM=true
+            ;;
+        -h|--help)
+            echo "Usage: bash install-ble-midi.sh [--yes]"
+            exit 0
+            ;;
+        *)
+            fail "Unknown option: $1"
+            ;;
+    esac
+    shift
+done
 
 download_file() {
     local relative_path="$1"
@@ -128,8 +149,8 @@ fi
 if ! /usr/bin/python3 -c 'import bleak' >/dev/null 2>&1; then
     echo "Bleak is missing; installing the Raspberry Pi OS package."
     sudo -v
-    sudo apt-get update
-    sudo apt-get install -y python3-bleak
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get update
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y python3-bleak
 fi
 
 if ! systemctl cat bluetooth.service >/dev/null 2>&1; then

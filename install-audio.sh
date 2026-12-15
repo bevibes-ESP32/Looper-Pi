@@ -6,6 +6,7 @@ STATE_DIR="${HOME:-}/.local/state/looper-pi-audio-installer"
 CACHE_DIR="${HOME:-}/.cache/looper-pi-audio-installer"
 PREPARED_MARKER="$STATE_DIR/system-prepared"
 BOOT_ID_FILE="$STATE_DIR/boot-id-before-preparation"
+AUTO_CONFIRM=false
 
 umask 077
 
@@ -17,6 +18,10 @@ fail() {
 confirm() {
     local answer
 
+    if [[ "$AUTO_CONFIRM" == true ]]; then
+        return 0
+    fi
+
     read -r -p "$1 [y/N] " answer
     case "$answer" in
         y|Y|yes|YES)
@@ -27,6 +32,22 @@ confirm() {
             ;;
     esac
 }
+
+while (($#)); do
+    case "$1" in
+        --yes)
+            AUTO_CONFIRM=true
+            ;;
+        -h|--help)
+            echo "Usage: bash install-audio.sh [--yes]"
+            exit 0
+            ;;
+        *)
+            fail "Unknown option: $1"
+            ;;
+    esac
+    shift
+done
 
 download_script() {
     local relative_path="$1"
@@ -86,6 +107,16 @@ download_script() {
     printf 'Downloaded %s\n' "$relative_path"
 }
 
+run_audio_configuration() {
+    download_script "scripts/audio/02-configure-ux1-jack.sh"
+    download_script "scripts/audio/03-diagnose-ux1-jack.sh"
+
+    bash "$CACHE_DIR/scripts/audio/02-configure-ux1-jack.sh"
+    bash "$CACHE_DIR/scripts/audio/03-diagnose-ux1-jack.sh"
+
+    echo "Audio setup and configuration diagnostics completed."
+}
+
 if [[ $EUID -eq 0 ]]; then
     fail "Run this launcher as your regular Raspberry Pi user, without sudo."
 fi
@@ -132,13 +163,7 @@ if [[ -f "$PREPARED_MARKER" ]]; then
         exit 0
     fi
 
-    download_script "scripts/audio/02-configure-ux1-jack.sh"
-    download_script "scripts/audio/03-diagnose-ux1-jack.sh"
-
-    bash "$CACHE_DIR/scripts/audio/02-configure-ux1-jack.sh"
-    bash "$CACHE_DIR/scripts/audio/03-diagnose-ux1-jack.sh"
-
-    echo "Audio setup and configuration diagnostics completed."
+    run_audio_configuration
     exit 0
 fi
 
@@ -148,8 +173,6 @@ if ! confirm "This will update the OS and change system audio services. Continue
 fi
 
 download_script "scripts/system/01-prepare-audio.sh"
-download_script "scripts/audio/02-configure-ux1-jack.sh"
-download_script "scripts/audio/03-diagnose-ux1-jack.sh"
 
 boot_id="$(cat /proc/sys/kernel/random/boot_id)"
 if [[ -z "$boot_id" ]]; then

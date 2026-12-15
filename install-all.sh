@@ -1,0 +1,320 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+GITHUB_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+CACHE_DIR="${HOME:-}/.cache/looper-pi-install-all/installers"
+MANIFEST="$CACHE_DIR/installers.sha256"
+STATE_DIR="${HOME:-}/.local/state/looper-pi-install-all"
+STAGE_FILE="$STATE_DIR/stage"
+INSTALL_LOG="$STATE_DIR/install.log"
+AUDIO_STATE_DIR="${HOME:-}/.local/state/looper-pi-audio-installer"
+AUDIO_PREPARED_MARKER="$AUDIO_STATE_DIR/system-prepared"
+AUDIO_BOOT_ID_FILE="$AUDIO_STATE_DIR/boot-id-before-preparation"
+AUTO_CONFIRM=false
+TEMP_DOWNLOAD_DIR=""
+TEMP_STAGE_FILE=""
+
+umask 077
+
+fail() {
+    printf 'ERROR: %s\n' "$1" >&2
+    exit 1
+}
+
+cleanup() {
+    if [[ -n "$TEMP_DOWNLOAD_DIR" && -d "$TEMP_DOWNLOAD_DIR" ]]; then
+        rm -rf -- "$TEMP_DOWNLOAD_DIR"
+    fi
+    if [[ -n "$TEMP_STAGE_FILE" && -e "$TEMP_STAGE_FILE" ]]; then
+        rm -f -- "$TEMP_STAGE_FILE"
+    fi
+}
+trap cleanup EXIT
+
+confirm() {
+    local answer
+
+    if [[ "$AUTO_CONFIRM" == true ]]; then
+        return 0
+    fi
+
+    read -r -p "$1 [y/N] " answer
+    case "$answer" in
+        y|Y|yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+write_stage() {
+    local next_stage="$1"
+
+    TEMP_STAGE_FILE="$(mktemp "$STATE_DIR/stage.XXXXXX")"
+    printf '%s\n' "$next_stage" > "$TEMP_STAGE_FILE"
+    mv -f -- "$TEMP_STAGE_FILE" "$STAGE_FILE"
+    TEMP_STAGE_FILE=""
+}
+
+validate_installer() {
+    local installer_path="$1"
+    local first_line=""
+
+    if [[ ! -s "$installer_path" ]]; then
+        fail "Installer is missing or empty: $installer_path"
+    fi
+    if LC_ALL=C grep -q $'\r' "$installer_path"; then
+        fail "Installer has Windows line endings: $installer_path"
+    fi
+    IFS= read -r first_line < "$installer_path" || true
+    if [[ "$first_line" != '#!/usr/bin/env bash' ]]; then
+        fail "Downloaded file is not a Bash script: $installer_path"
+    fi
+}
+
+download_installer() {
+    local name="$1"
+    local destination="$2"
+    local url="$GITHUB_BASE/$name"
+
+    if command -v curl >/dev/null 2>&1; then
+        if ! curl --fail --location --silent --show-error --retry 3 \
+            --connect-timeout 15 --proto '=https' --proto-redir '=https' \
+            --output "$destination" "$url"; then
+            fail "Failed to download $name from GitHub."
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        if ! wget --quiet --tries=3 --timeout=15 --https-only \
+            --output-document="$destination" "$url"; then
+            fail "Failed to download $name from GitHub."
+        fi
+    else
+        fail "Install curl or wget to download the installer scripts."
+    fi
+
+    validate_installer "$destination"
+    printf 'Downloaded %s\n' "$name"
+}
+
+prepare_installers() {
+    local names=(install-audio.sh install-ble-midi.sh install-sooperlooper.sh)
+    local local_sources=true
+    local name
+
+    if [[ -f "$MANIFEST" ]]; then
+        if ! (cd "$CACHE_DIR" && sha256sum --check --status installers.sha256); then
+            fail "Cached installer files do not match their checksums: $CACHE_DIR"
+        fi
+        for name in "${names[@]}"; do
+            validate_installer "$CACHE_DIR/$name"
+        done
+        echo "Using the verified installer set cached from the first run."
+        return
+    fi
+
+    for name in "${names[@]}"; do
+        if [[ ! -f "$SCRIPT_DIR/$name" ]]; then
+            local_sources=false
+            break
+        fi
+    done
+
+    mkdir -p "$CACHE_DIR"
+    TEMP_DOWNLOAD_DIR="$(mktemp -d "$CACHE_DIR/download.XXXXXX")"
+
+    for name in "${names[@]}"; do
+        if [[ "$local_sources" == true ]]; then
+            cp -- "$SCRIPT_DIR/$name" "$TEMP_DOWNLOAD_DIR/$name"
+            validate_installer "$TEMP_DOWNLOAD_DIR/$name"
+            printf 'Cached local %s\n' "$name"
+        else
+            download_installer "$name" "$TEMP_DOWNLOAD_DIR/$name"
+        fi
+    done
+
+    (
+        cd "$TEMP_DOWNLOAD_DIR"
+        sha256sum "${names[@]}" > installers.sha256
+    )
+    for name in "${names[@]}"; do
+        mv -f -- "$TEMP_DOWNLOAD_DIR/$name" "$CACHE_DIR/$name"
+    done
+    mv -f -- "$TEMP_DOWNLOAD_DIR/installers.sha256" "$MANIFEST"
+    rm -rf -- "$TEMP_DOWNLOAD_DIR"
+    TEMP_DOWNLOAD_DIR=""
+}
+
+run_audio_installer() {
+    bash "$CACHE_DIR/install-audio.sh" --yes
+}
+
+while (($#)); do
+    case "$1" in
+        --yes)
+            AUTO_CONFIRM=true
+            ;;
+        -h|--help)
+            echo "Usage: bash install-all.sh [--yes]"
+            exit 0
+            ;;
+        *)
+            fail "Usage: bash install-all.sh [--yes]"
+            ;;
+    esac
+    shift
+done
+
+if [[ $EUID -eq 0 ]]; then
+    fail "Run this installer as your regular Raspberry Pi user, without sudo."
+fi
+
+if [[ -z "${HOME:-}" || ! -d "$HOME" ]]; then
+    fail "Your home directory could not be determined."
+fi
+
+if [[ ! -t 0 ]]; then
+    fail "Run this script from an interactive Raspberry Pi terminal."
+fi
+
+for command_name in bash cat cp dpkg grep id mkdir mktemp mv rm sha256sum sudo systemctl tee touch tr; do
+    if ! command -v "$command_name" >/dev/null 2>&1; then
+        fail "Required command not found: $command_name"
+    fi
+done
+
+if [[ "$(dpkg --print-architecture)" != "arm64" ]]; then
+    fail "This installer requires a 64-bit ARM Raspberry Pi OS installation."
+fi
+
+mkdir -p "$STATE_DIR"
+touch "$INSTALL_LOG"
+exec > >(tee -a "$INSTALL_LOG") 2>&1
+
+stage="audio-preparation"
+if [[ -f "$STAGE_FILE" ]]; then
+    stage="$(cat "$STAGE_FILE")"
+    if [[ -z "$stage" ]]; then
+        fail "Installation state is empty: $STAGE_FILE"
+    fi
+fi
+
+if [[ "$stage" == "complete" ]]; then
+    echo "Installation is already complete."
+    echo "Log: $INSTALL_LOG"
+    exit 0
+fi
+
+case "$stage" in
+    audio-preparation|awaiting-audio-reboot|audio-configuration|ble-midi|sooperlooper) ;;
+    *)
+        fail "Unknown installation stage '$stage' in $STAGE_FILE"
+        ;;
+esac
+
+if [[ ! -f "$STAGE_FILE" ]]; then
+    if ! confirm "Prepare audio/JACK, install BLE MIDI and headless SooperLooper? A manual reboot will be required after system preparation."; then
+        echo "Cancelled; no installers were run."
+        exit 0
+    fi
+    write_stage "audio-preparation"
+fi
+
+prepare_installers
+
+while true; do
+    case "$stage" in
+        audio-preparation)
+            echo
+            echo "[1/3] Preparing the system and UX1/JACK"
+            run_audio_installer
+            if [[ ! -f "$AUDIO_PREPARED_MARKER" || ! -s "$AUDIO_BOOT_ID_FILE" ]]; then
+                fail "Audio preparation did not save its completion state."
+            fi
+            prepared_boot_id="$(cat "$AUDIO_BOOT_ID_FILE")"
+            current_boot_id="$(cat /proc/sys/kernel/random/boot_id)"
+            if [[ "$prepared_boot_id" == "$current_boot_id" ]]; then
+                write_stage "awaiting-audio-reboot"
+                echo
+                echo "System preparation is complete. Reboot manually with 'sudo reboot'."
+                printf 'After reconnecting, resume with: bash %q\n' "$SCRIPT_DIR/$(basename "$0")"
+                echo "The remaining installers will resume after that reboot."
+                exit 0
+            fi
+            stage="ble-midi"
+            write_stage "$stage"
+            ;;
+        awaiting-audio-reboot)
+            if [[ ! -f "$AUDIO_PREPARED_MARKER" || ! -s "$AUDIO_BOOT_ID_FILE" ]]; then
+                fail "Audio preparation state is missing or incomplete."
+            fi
+            prepared_boot_id="$(cat "$AUDIO_BOOT_ID_FILE")"
+            current_boot_id="$(cat /proc/sys/kernel/random/boot_id)"
+            if [[ "$prepared_boot_id" == "$current_boot_id" ]]; then
+                echo "The Pi has not rebooted since system preparation."
+                echo "Run 'sudo reboot', reconnect, then run install-all.sh again."
+                exit 0
+            fi
+            stage="audio-configuration"
+            write_stage "$stage"
+            ;;
+        audio-configuration)
+            if [[ ! -f "$AUDIO_PREPARED_MARKER" || ! -s "$AUDIO_BOOT_ID_FILE" ]]; then
+                fail "Audio preparation state is missing or incomplete."
+            fi
+            prepared_boot_id="$(cat "$AUDIO_BOOT_ID_FILE")"
+            current_boot_id="$(cat /proc/sys/kernel/random/boot_id)"
+            if [[ "$prepared_boot_id" == "$current_boot_id" ]]; then
+                write_stage "awaiting-audio-reboot"
+                echo "The Pi has not rebooted since system preparation."
+                echo "Run 'sudo reboot', reconnect, then run install-all.sh again."
+                exit 0
+            fi
+            echo
+            echo "[1/3] Configuring UX1/JACK after reboot"
+            run_audio_installer
+            stage="ble-midi"
+            write_stage "$stage"
+            ;;
+        ble-midi)
+            echo
+            echo "[2/3] Installing the BLE MIDI gateway"
+            bash "$CACHE_DIR/install-ble-midi.sh" --yes
+            stage="sooperlooper"
+            write_stage "$stage"
+            ;;
+        sooperlooper)
+            echo
+            echo "[3/3] Installing headless SooperLooper"
+            bash "$CACHE_DIR/install-sooperlooper.sh" --yes
+
+            if ! command -v jack_control >/dev/null 2>&1; then
+                fail "JACK control tools are missing after installation."
+            fi
+            if [[ ! -x /usr/local/bin/sooperlooper ]]; then
+                fail "SooperLooper is missing after installation."
+            fi
+            version_output="$(/usr/local/bin/sooperlooper -V 2>&1)"
+            if ! grep -Fxq "SooperLooper 1.7.9" <<<"$version_output"; then
+                fail "Unexpected SooperLooper version: $version_output"
+            fi
+
+            service_name="looper-pi-ble-midi@$(id -un).service"
+            if ! systemctl is-active --quiet "$service_name"; then
+                sudo journalctl -u "$service_name" -n 40 --no-pager || true
+                fail "The BLE MIDI gateway service is not active: $service_name"
+            fi
+            if ! id -nG "$(id -un)" | tr ' ' '\n' | grep -Fxq audio; then
+                fail "The audio group was not added to the current user."
+            fi
+
+            write_stage "complete"
+            echo
+            echo "All installers completed successfully; no further reboot is required."
+            echo "JACK remains stopped, and SooperLooper is not enabled as a service."
+            echo "Log: $INSTALL_LOG"
+            exit 0
+            ;;
+        *)
+            fail "Unexpected installation stage: $stage"
+            ;;
+    esac
+done
