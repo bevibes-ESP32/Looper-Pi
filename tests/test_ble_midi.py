@@ -1,13 +1,192 @@
+#!/usr/bin/env python3
+
+import argparse
 import asyncio
+import sys
+import time
 import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from midi.ble_gateway import (
+    BLE_MIDI_CHARACTERISTIC_UUID,
     BLE_MIDI_SERVICE_UUID,
+    DEFAULT_DEVICE_NAME,
     BleMidiGateway,
     BleMidiParser,
+    MidiEvent,
     is_application_event,
     matches_ble_midi_device,
 )
+
+
+def _encode_ble_midi_event(event: MidiEvent, timestamp_ms: int) -> bytes:
+    if not 1 <= event.channel <= 16:
+        raise ValueError("MIDI channel must be between 1 and 16")
+    if not 0 <= event.data1 <= 127:
+        raise ValueError("MIDI data1 must be between 0 and 127")
+
+    channel = event.channel - 1
+    if event.kind == "control_change":
+        if event.data2 is None or not 0 <= event.data2 <= 127:
+            raise ValueError("Control Change value must be between 0 and 127")
+        status = 0xB0 | channel
+        message = bytes((status, event.data1, event.data2))
+    elif event.kind == "program_change":
+        status = 0xC0 | channel
+        message = bytes((status, event.data1))
+    else:
+        raise ValueError(f"Unsupported MIDI event kind: {event.kind}")
+
+    timestamp = timestamp_ms & 0x1FFF
+    header = 0x80 | ((timestamp >> 7) & 0x3F)
+    timestamp_byte = 0x80 | (timestamp & 0x7F)
+    return bytes((header, timestamp_byte)) + message
+
+
+def _format_midi_event(event: MidiEvent) -> str:
+    if event.kind == "control_change":
+        message = f"CC {event.data1}={event.data2}"
+    else:
+        message = f"PC {event.data1}"
+    return f"CH {event.channel} {message} (BLE timestamp {event.timestamp_ms} ms)"
+
+
+def _write_response_mode(characteristic) -> bool:
+    properties = {property_name.lower() for property_name in characteristic.properties}
+    if "write" in properties:
+        return True
+    if "write-without-response" in properties:
+        return False
+    raise RuntimeError("BLE MIDI characteristic does not support writes")
+
+
+async def _run_ble_monitor(args: argparse.Namespace) -> None:
+    from bleak import BleakClient, BleakScanner
+
+    device = await BleakScanner.find_device_by_filter(
+        lambda candidate, advertisement: matches_ble_midi_device(
+            advertisement.local_name or candidate.name,
+            candidate.address,
+            advertisement.service_uuids,
+            args.device_name,
+        ),
+        timeout=10.0,
+    )
+    if device is None:
+        raise RuntimeError(f"BLE MIDI device {args.device_name!r} was not found")
+
+    parser = BleMidiParser()
+    print(f"Connecting to {device.name or device.address} ({device.address})")
+    async with BleakClient(device) as client:
+        characteristic = client.services.get_characteristic(
+            BLE_MIDI_CHARACTERISTIC_UUID
+        )
+        if characteristic is None:
+            raise RuntimeError("BLE MIDI characteristic is unavailable")
+
+        def on_notification(_sender, data: bytearray) -> None:
+            packet = bytes(data)
+            print(f"RX BLE  {packet.hex(' ')}", flush=True)
+            try:
+                events = parser.feed(packet)
+            except ValueError as exc:
+                parser.reset()
+                print(f"RX parse error: {exc}", flush=True)
+                return
+
+            for event in events:
+                print(f"RX MIDI {_format_midi_event(event)}", flush=True)
+
+        await client.start_notify(characteristic, on_notification)
+        print("Connected; listening for BLE MIDI notifications.")
+
+        if args.send_cc:
+            channel, controller, value = args.send_cc
+            event = MidiEvent(None, "control_change", channel, controller, value)
+        elif args.send_pc:
+            channel, program = args.send_pc
+            event = MidiEvent(None, "program_change", channel, program)
+        else:
+            event = None
+
+        if event is not None:
+            timestamp_ms = int(time.monotonic() * 1000) & 0x1FFF
+            event = MidiEvent(
+                timestamp_ms,
+                event.kind,
+                event.channel,
+                event.data1,
+                event.data2,
+            )
+            packet = _encode_ble_midi_event(event, timestamp_ms)
+            response = _write_response_mode(characteristic)
+            await client.write_gatt_char(
+                characteristic,
+                packet,
+                response=response,
+            )
+            print(f"TX MIDI {_format_midi_event(event)}", flush=True)
+            print(f"TX BLE  {packet.hex(' ')}", flush=True)
+        else:
+            print("TX idle; no --send-cc or --send-pc option was supplied.")
+
+        try:
+            if args.duration > 0:
+                await asyncio.sleep(args.duration)
+            else:
+                while True:
+                    await asyncio.sleep(3600)
+        finally:
+            if client.is_connected:
+                await client.stop_notify(characteristic)
+
+
+def _run_debug_cli() -> None:
+    argument_parser = argparse.ArgumentParser(
+        description="Manually monitor BLE MIDI RX and optionally send one MIDI event."
+    )
+    argument_parser.add_argument("--monitor", action="store_true", required=True)
+    argument_parser.add_argument("--device-name", default=DEFAULT_DEVICE_NAME)
+    argument_parser.add_argument(
+        "--duration",
+        type=float,
+        default=0,
+        help="Stop after this many seconds; default is to run until Ctrl+C.",
+    )
+    tx_group = argument_parser.add_mutually_exclusive_group()
+    tx_group.add_argument(
+        "--send-cc",
+        type=int,
+        nargs=3,
+        metavar=("CHANNEL", "CONTROLLER", "VALUE"),
+    )
+    tx_group.add_argument(
+        "--send-pc",
+        type=int,
+        nargs=2,
+        metavar=("CHANNEL", "PROGRAM"),
+    )
+    args = argument_parser.parse_args()
+
+    if args.duration < 0:
+        argument_parser.error("--duration cannot be negative")
+    if args.send_cc:
+        channel, controller, value = args.send_cc
+        if not 1 <= channel <= 16 or not 0 <= controller <= 127 or not 0 <= value <= 127:
+            argument_parser.error("CC requires channel 1..16 and controller/value 0..127")
+    if args.send_pc:
+        channel, program = args.send_pc
+        if not 1 <= channel <= 16 or not 0 <= program <= 127:
+            argument_parser.error("PC requires channel 1..16 and program 0..127")
+
+    try:
+        asyncio.run(_run_ble_monitor(args))
+    except KeyboardInterrupt:
+        print("\nBLE MIDI debug monitor stopped.")
 
 
 class BleMidiParserTests(unittest.TestCase):
@@ -36,6 +215,43 @@ class BleMidiParserTests(unittest.TestCase):
              events[0].data1, events[0].data2),
             (7638, "control_change", 2, 1, 124),
         )
+
+    def test_encodes_control_change_for_ble_midi(self):
+        event = MidiEvent(None, "control_change", 2, 1, 127)
+
+        packet = _encode_ble_midi_event(event, timestamp_ms=0x1234)
+
+        self.assertEqual(packet, bytes.fromhex("a4 b4 b1 01 7f"))
+        self.assertEqual(
+            BleMidiParser().feed(packet),
+            [MidiEvent(0x1234, "control_change", 2, 1, 127)],
+        )
+
+    def test_encodes_program_change_for_ble_midi(self):
+        event = MidiEvent(None, "program_change", 10, 3)
+
+        packet = _encode_ble_midi_event(event, timestamp_ms=0)
+
+        self.assertEqual(packet, bytes.fromhex("80 80 c9 03"))
+
+    def test_rejects_out_of_range_transmit_values(self):
+        with self.assertRaises(ValueError):
+            _encode_ble_midi_event(
+                MidiEvent(None, "control_change", 2, 1, 128),
+                timestamp_ms=0,
+            )
+
+    def test_selects_characteristic_write_mode(self):
+        class FakeCharacteristic:
+            def __init__(self, properties):
+                self.properties = properties
+
+        self.assertTrue(_write_response_mode(FakeCharacteristic(["write"])))
+        self.assertFalse(
+            _write_response_mode(FakeCharacteristic(["write-without-response"]))
+        )
+        with self.assertRaises(RuntimeError):
+            _write_response_mode(FakeCharacteristic(["notify"]))
 
     def test_supports_running_status_across_packets(self):
         parser = BleMidiParser()
@@ -133,4 +349,7 @@ class BleMidiGatewayTests(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if "--monitor" in sys.argv[1:]:
+        _run_debug_cli()
+    else:
+        unittest.main()

@@ -39,7 +39,7 @@ download_file() {
     local relative_path="$1"
     local destination="$2"
     local expected_first_line="$3"
-    local url="$GITHUB_BASE/$relative_path"
+    local url="$GITHUB_BASE/$relative_path?cachebust=${RANDOM}${RANDOM}"
     local first_line=""
     local line=""
 
@@ -118,6 +118,8 @@ fi
 download_file "midi/ble_gateway.py" "$CACHE_DIR/ble_gateway.py" \
     "#!/usr/bin/env python3"
 download_file "systemd/$UNIT_TEMPLATE" "$CACHE_DIR/$UNIT_TEMPLATE" "[Unit]"
+download_file "tests/test_ble_midi.py" "$CACHE_DIR/test_ble_midi.py" \
+    "#!/usr/bin/env python3"
 
 if [[ ! -x /usr/bin/python3 ]]; then
     fail "/usr/bin/python3 is required."
@@ -140,8 +142,11 @@ if command -v rfkill >/dev/null 2>&1; then
 fi
 sudo systemctl enable --now bluetooth.service
 sudo install -d -o root -g root -m 0755 "$INSTALL_DIR"
+sudo install -d -o root -g root -m 0755 /opt/looper-pi/tests
 sudo install -o root -g root -m 0755 \
     "$CACHE_DIR/ble_gateway.py" "$INSTALL_DIR/ble_gateway.py"
+sudo install -o root -g root -m 0644 \
+    "$CACHE_DIR/test_ble_midi.py" /opt/looper-pi/tests/test_ble_midi.py
 sudo install -o root -g root -m 0644 "$CACHE_DIR/$UNIT_TEMPLATE" "$UNIT_PATH"
 sudo systemctl daemon-reload
 
@@ -156,6 +161,7 @@ fi
 
 echo
 echo "BLE MIDI gateway installed at $INSTALL_DIR/ble_gateway.py"
+echo "Manual BLE MIDI debug: /usr/bin/python3 /opt/looper-pi/tests/test_ble_midi.py --monitor"
 echo "Service enabled and running: $SERVICE_NAME"
 echo "Follow logs with: sudo journalctl -u '$SERVICE_NAME' -f"
 echo "Stop it with: sudo systemctl disable --now '$SERVICE_NAME'"

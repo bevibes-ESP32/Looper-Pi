@@ -334,6 +334,20 @@ sudo systemctl disable --now "looper-pi-ble-midi@$(id -un).service"
 For a one-off foreground monitor instead, run `python3 midi/ble_gateway.py`
 from a repository checkout and stop it with Ctrl+C.
 
+For detailed manual diagnostics, the installer also places
+`tests/test_ble_midi.py` under `/opt/looper-pi/tests`. It is not run by the
+systemd service; start it only when debugging:
+
+```bash
+python3 /opt/looper-pi/tests/test_ble_midi.py --monitor
+```
+
+This prints raw BLE packets and decoded MIDI events received by the Pi. To
+deliberately send one Control Change or Program Change for TX diagnostics, add
+`--send-cc CHANNEL CONTROLLER VALUE` or `--send-pc CHANNEL PROGRAM`. No MIDI is
+transmitted unless one of these options is supplied; the receiving controller
+may act on the message.
+
 On the Raspberry Pi, the monitor received Program Change 0 on channel 2 when
 the FBV was switched to Looper mode and switch A was pressed. A live 20-second
 gateway run then decoded channel 2 CC1–CC4 during expression-pedal movement,
