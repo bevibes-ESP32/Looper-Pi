@@ -362,7 +362,8 @@ disconnect followed by automatic reconnection. Subsequent hardware checks
 confirmed automatic reconnection after Raspberry Pi and ESP32 restarts, plus
 BLE MIDI event reception during JACK playback with no observed audio or BLE
 defects. All channel 10 Drummer controls, including CC16, have also been
-verified. A longer-duration stability test remains.
+verified. A longer-duration BLE and audio test also completed without observed
+defects.
 
 Diagnostic tools are planned to verify:
 
@@ -400,7 +401,7 @@ Phase| Goal| Status
 1| Raspberry Pi system preparation| In progress
 2| ALSA / JACK2 configuration| Under validation
 3| POD Studio UX1 audio diagnostics| Under validation
-4| Bluetooth MIDI integration| Under validation
+4| Bluetooth MIDI integration| Validated
 5| Audio engine and synchronization| Planned
 6| Four-track looper| Planned
 7| Intelligent virtual drummer| Planned

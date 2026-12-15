@@ -114,7 +114,8 @@ need to be implemented.
 - [x] Verify BLE MIDI event reception during simultaneous JACK audio playback;
   no audio or BLE defects were observed.
 - [x] Verify all channel 10 Drummer controls, including CC16.
-- [ ] Run a longer-duration BLE and audio stability test.
+- [x] Run a longer-duration BLE and audio stability test; no defects were
+  observed.
 
 ### 5. Four-track looper — first end-to-end performance path
 
