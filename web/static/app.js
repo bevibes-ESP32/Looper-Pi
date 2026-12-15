@@ -5,6 +5,34 @@ let cards = [];
 let currentSettings = null;
 let serviceActive = false;
 
+function setupTabs() {
+  const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => activateTab(index, false));
+    tab.addEventListener("keydown", (event) => {
+      let nextIndex = index;
+      if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+      else if (event.key === "ArrowLeft") nextIndex = (index + tabs.length - 1) % tabs.length;
+      else if (event.key === "Home") nextIndex = 0;
+      else if (event.key === "End") nextIndex = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      activateTab(nextIndex, true);
+    });
+  });
+
+  function activateTab(activeIndex, moveFocus) {
+    tabs.forEach((tab, index) => {
+      const active = index === activeIndex;
+      tab.classList.toggle("is-active", active);
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
+    });
+    if (moveFocus) tabs[activeIndex].focus();
+  }
+}
+
 async function request(path, options = {}) {
   const response = await fetch(path, {
     cache: "no-store",
@@ -15,7 +43,7 @@ async function request(path, options = {}) {
     },
   });
   const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || `Erreur HTTP ${response.status}`);
+  if (!response.ok) throw new Error(payload.error || `HTTP error ${response.status}`);
   return payload;
 }
 
@@ -43,7 +71,7 @@ function renderMixerControls(card, savedSettings) {
   const valueSelect = document.querySelector("#mixer-value");
   controlSelect.replaceChildren();
   valueSelect.replaceChildren();
-  addOption(controlSelect, "", "Aucun changement ALSA");
+  addOption(controlSelect, "", "No ALSA change");
 
   for (const control of card?.mixer_controls || []) {
     addOption(controlSelect, control.name, control.name);
@@ -84,12 +112,12 @@ async function loadDevices(settings) {
     for (const device of card.devices) {
       deviceOptions.push({
         value: `${card.id}|${device}`,
-        label: `${card.name} (${card.id}), périphérique ${device}`,
+        label: `${card.name} (${card.id}), device ${device}`,
       });
     }
   }
   if (deviceOptions.length === 0) {
-    addOption(select, "", "Aucun périphérique ALSA duplex détecté");
+    addOption(select, "", "No duplex ALSA device detected");
     select.disabled = true;
     return;
   }
@@ -124,7 +152,7 @@ function renderLoops(loops) {
     const heading = document.createElement("div");
     heading.className = "loop-heading";
     const title = document.createElement("h3");
-    title.textContent = `Piste ${loop.index + 1}`;
+    title.textContent = `Loop ${loop.index + 1}`;
     const state = document.createElement("span");
     state.className = "loop-state";
     state.textContent = loop.state;
@@ -138,10 +166,10 @@ function renderLoops(loops) {
     const buttons = [
       ["record", "Record"],
       ["overdub", "Overdub"],
-      ["play", "Play / Re-trigger"],
-      ["pause", "Pause / Reprendre"],
+      ["play", "Play / Retrigger"],
+      ["pause", "Pause / Resume"],
       ["mute", "Mute"],
-      ["clear", "Effacer"],
+      ["clear", "Clear"],
     ];
     for (const [action, label] of buttons) {
       const button = document.createElement("button");
@@ -162,25 +190,47 @@ async function refreshStatus() {
     const status = await request("/api/status");
     const active = status.audio_service.state === "active";
     serviceActive = active;
-    const jackText = status.jack.state.toLowerCase().includes("started")
-      ? "JACK démarré"
-      : `JACK : ${status.jack.state}`;
-    document.querySelector("#system-status").textContent =
-      `${active ? "Audio actif" : "Audio arrêté"} · ${jackText}`;
+    const audioServiceState = status.audio_service.state.toLowerCase();
+    const looperStatus = audioServiceState === "active"
+      ? { label: "Running", state: "running" }
+      : audioServiceState === "inactive"
+        ? { label: "Stopped", state: "stopped" }
+        : audioServiceState === "failed"
+          ? { label: "Error", state: "error" }
+          : { label: "Unknown", state: "unknown" };
+    const jackState = status.jack.state.toLowerCase();
+    const jackStatus = jackState.includes("started")
+      ? { label: "Running", state: "running" }
+      : jackState.includes("stopped")
+        ? { label: "Stopped", state: "stopped" }
+        : jackState === "unknown"
+          ? { label: "Unknown", state: "unknown" }
+          : { label: status.jack.state, state: "unknown" };
+    setHeaderStatus("looper", looperStatus);
+    setHeaderStatus("jack", jackStatus);
     const systemError = status.audio_service.error || status.jack.error;
     if (systemError) showMessage(systemError, true);
     else showMessage("");
     renderLoops(status.loops);
     document.querySelector("#last-updated").textContent =
-      `Mis à jour à ${new Date().toLocaleTimeString()}`;
+      `Last updated ${new Date().toLocaleTimeString()}`;
   } catch (error) {
-    document.querySelector("#system-status").textContent = "Interface indisponible";
+    setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
+    setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     showMessage(error.message, true);
   }
 }
 
+function setHeaderStatus(name, status) {
+  const indicator = document.querySelector(`#${name}-indicator`);
+  indicator.dataset.state = status.state;
+  document.querySelector(`#${name}-status`).textContent = status.label;
+}
+
 async function sendLoopCommand(loop, action) {
-  if (action === "clear" && !window.confirm(`Effacer la piste ${loop + 1} et annuler ses opérations ?`)) {
+  if (action === "clear" && !window.confirm(
+    `Clear Loop ${loop + 1} and undo its recorded operations?`,
+  )) {
     return;
   }
   try {
@@ -197,12 +247,12 @@ async function sendLoopCommand(loop, action) {
 async function saveAudioSettings(event) {
   event.preventDefault();
   if (serviceActive && !window.confirm(
-    "Redémarrer JACK et SooperLooper arrêtera le moteur et effacera les boucles actuellement en mémoire. Continuer ?",
+    "Restarting JACK and SooperLooper will stop the audio engine and clear loops currently in memory. Continue?",
   )) {
     return;
   }
   if (document.querySelector("#alsa-device").disabled) {
-    showMessage("Aucun périphérique duplex ALSA n’est disponible.", true);
+    showMessage("No duplex ALSA device is available.", true);
     return;
   }
   const device = selectedCard();
@@ -219,14 +269,14 @@ async function saveAudioSettings(event) {
     mixer_control: mixerControl,
     mixer_value: mixerControl ? mixerValue : "",
   };
-  showMessage("Enregistrement et redémarrage du moteur audio…");
+  showMessage("Saving settings and restarting the audio engine...");
   try {
     const result = await request("/api/config", {
       method: "POST",
       body: JSON.stringify({ settings }),
     });
     currentSettings = result.settings;
-    showMessage("Réglages enregistrés ; JACK et SooperLooper sont démarrés.");
+    showMessage("Settings saved; JACK and SooperLooper are running.");
     await refreshStatus();
   } catch (error) {
     showMessage(error.message, true);
@@ -235,14 +285,14 @@ async function saveAudioSettings(event) {
 
 async function stopAudio() {
   if (!window.confirm(
-    "Arrêter JACK et SooperLooper ? Les boucles en mémoire seront perdues. Le service reste activé pour le prochain démarrage du Pi.",
+    "Stop JACK and SooperLooper? Loops in memory will be lost. The service will remain enabled for the next Pi startup.",
   )) return;
   try {
     await request("/api/audio/service", {
       method: "POST",
       body: JSON.stringify({ action: "stop" }),
     });
-    showMessage("Le moteur audio est arrêté. Il redémarrera au prochain démarrage du Pi.");
+    showMessage("The audio engine is stopped. It will restart the next time the Pi boots.");
     await refreshStatus();
   } catch (error) {
     showMessage(error.message, true);
@@ -250,6 +300,7 @@ async function stopAudio() {
 }
 
 async function initialize() {
+  setupTabs();
   document.querySelector("#audio-form").addEventListener("submit", saveAudioSettings);
   document.querySelector("#stop-audio").addEventListener("click", stopAudio);
   document.querySelector("#alsa-device").addEventListener("change", () => {
@@ -265,7 +316,8 @@ async function initialize() {
     window.setInterval(refreshStatus, 1500);
   } catch (error) {
     showMessage(error.message, true);
-    document.querySelector("#system-status").textContent = "Erreur de configuration";
+    setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
+    setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
   }
 }
 

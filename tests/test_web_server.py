@@ -136,6 +136,12 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(response.count(b"HTTP/1.0 200"), 1)
         self.assertIn(b"Content-Security-Policy", response)
         self.assertIn(b"<h1>Looper Pi</h1>", response)
+        self.assertIn(b'<html lang="en">', response)
+        self.assertIn(b'role="tablist"', response)
+        self.assertIn(b'aria-controls="panel-looper"', response)
+        self.assertIn(b'aria-controls="panel-drummer"', response)
+        self.assertIn(b'aria-controls="panel-audio"', response)
+        self.assertNotIn(b"Acc\xc3\xa8s r\xc3\xa9seau local", response)
 
 
 if __name__ == "__main__":

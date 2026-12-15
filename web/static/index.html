@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,95 +8,140 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div>
-      <p class="eyebrow">STATION AUDIO</p>
-      <h1>Looper Pi</h1>
+  <header class="app-header app-shell">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">L</div>
+      <div>
+        <p class="eyebrow">LIVE AUDIO WORKSTATION</p>
+        <h1>Looper Pi</h1>
+      </div>
     </div>
-    <div id="system-status" class="system-status" aria-live="polite">Connexion…</div>
+    <div class="header-right">
+      <div class="status-strip" aria-label="System status" aria-live="polite">
+        <div id="looper-indicator" class="status-item" data-state="unknown">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="status-name">SooperLooper</span>
+          <strong id="looper-status">Checking</strong>
+        </div>
+        <div id="drummer-indicator" class="status-item" data-state="offline">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="status-name">Drummer</span>
+          <strong id="drummer-status">Not installed</strong>
+        </div>
+        <div id="jack-indicator" class="status-item" data-state="unknown">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="status-name">JACK</span>
+          <strong id="jack-status">Checking</strong>
+        </div>
+      </div>
+      <p id="last-updated" class="updated-label">Waiting for system status</p>
+    </div>
   </header>
 
-  <main>
-    <section aria-labelledby="loops-title">
+  <main class="app-shell workspace">
+    <nav class="workspace-tabs" role="tablist" aria-label="Workspace">
+      <button id="tab-looper" class="tab-button is-active" type="button"
+              role="tab" aria-selected="true" aria-controls="panel-looper" tabindex="0">
+        Looper
+      </button>
+      <button id="tab-drummer" class="tab-button" type="button"
+              role="tab" aria-selected="false" aria-controls="panel-drummer" tabindex="-1">
+        Drummer
+      </button>
+      <button id="tab-audio" class="tab-button" type="button"
+              role="tab" aria-selected="false" aria-controls="panel-audio" tabindex="-1">
+        Audio
+      </button>
+    </nav>
+
+    <section id="panel-looper" class="tab-panel is-active" role="tabpanel"
+             aria-labelledby="tab-looper">
       <div class="section-heading">
         <div>
           <p class="eyebrow">PERFORMANCE</p>
-          <h2 id="loops-title">SooperLooper</h2>
+          <h2>Looper</h2>
         </div>
-        <span id="refresh-label" class="muted">Actualisation automatique</span>
+        <span class="muted">Live loop status</span>
       </div>
       <div id="loops" class="loops-grid"></div>
     </section>
 
-    <section aria-labelledby="audio-title">
+    <section id="panel-drummer" class="tab-panel" role="tabpanel"
+             aria-labelledby="tab-drummer" hidden>
+      <div class="empty-state">
+        <span class="empty-state-mark" aria-hidden="true">D</span>
+        <p class="eyebrow">DRUMMER</p>
+        <h2>Coming soon</h2>
+        <p class="muted">Drummer controls will appear here.</p>
+      </div>
+    </section>
+
+    <section id="panel-audio" class="tab-panel" role="tabpanel"
+             aria-labelledby="tab-audio" hidden>
       <div class="section-heading">
         <div>
-          <p class="eyebrow">SYSTÈME AUDIO</p>
-          <h2 id="audio-title">ALSA et JACK</h2>
+          <p class="eyebrow">SYSTEM SETUP</p>
+          <h2>Audio</h2>
         </div>
       </div>
       <form id="audio-form" class="settings-grid">
         <label class="field field-wide">
-          <span>Carte et périphérique duplex</span>
+          <span>Duplex audio device</span>
           <select id="alsa-device" name="alsa-device" required></select>
         </label>
         <label class="field">
-          <span>Fréquence d’échantillonnage</span>
+          <span>Sample rate</span>
           <select id="sample-rate" name="sample-rate">
-            <option value="22050">22 050 Hz</option>
-            <option value="32000">32 000 Hz</option>
-            <option value="44100">44 100 Hz</option>
-            <option value="48000">48 000 Hz</option>
-            <option value="88200">88 200 Hz</option>
-            <option value="96000">96 000 Hz</option>
+            <option value="22050">22,050 Hz</option>
+            <option value="32000">32,000 Hz</option>
+            <option value="44100">44,100 Hz</option>
+            <option value="48000">48,000 Hz</option>
+            <option value="88200">88,200 Hz</option>
+            <option value="96000">96,000 Hz</option>
           </select>
         </label>
         <label class="field">
-          <span>Frames par période</span>
+          <span>Frames per period</span>
           <select id="period-frames" name="period-frames">
             <option>64</option><option>128</option><option>256</option>
             <option>512</option><option>1024</option><option>2048</option>
           </select>
         </label>
         <label class="field">
-          <span>Périodes</span>
+          <span>Periods per buffer</span>
           <select id="periods" name="periods">
             <option>2</option><option>3</option>
           </select>
         </label>
         <label class="field">
-          <span>Canaux SooperLooper</span>
+          <span>SooperLooper channels</span>
           <select id="channels" name="channels">
-            <option value="1">Mono</option><option value="2">Stéréo</option>
+            <option value="1">Mono</option><option value="2">Stereo</option>
           </select>
         </label>
         <label class="field">
-          <span>Nombre de boucles</span>
+          <span>Loop count</span>
           <select id="loop-count" name="loop-count">
             <option>1</option><option>2</option><option>3</option><option>4</option>
             <option>5</option><option>6</option><option>7</option><option>8</option>
           </select>
         </label>
         <label class="field">
-          <span>Contrôle ALSA (facultatif)</span>
+          <span>ALSA mixer control (optional)</span>
           <select id="mixer-control" name="mixer-control"></select>
         </label>
         <label class="field">
-          <span>Valeur ALSA</span>
+          <span>ALSA control value</span>
           <select id="mixer-value" name="mixer-value" disabled></select>
         </label>
         <div class="field field-wide actions">
-          <button class="button button-primary" type="submit">Enregistrer et démarrer l’audio</button>
-          <button class="button button-secondary" id="stop-audio" type="button">Arrêter JACK et SooperLooper</button>
+          <button class="button button-primary" type="submit">Save and start audio</button>
+          <button class="button button-secondary" id="stop-audio" type="button">Stop audio engine</button>
         </div>
       </form>
-      <p class="muted">Appliquer un changement redémarre le moteur audio ; les boucles en mémoire seront perdues.</p>
+      <p class="settings-note">Changing these settings restarts the audio engine and clears loops currently in memory.</p>
       <p id="audio-message" class="message" aria-live="polite"></p>
     </section>
   </main>
-  <footer>
-    <span>Accès réseau local sans mot de passe — ne pas exposer ce port à Internet.</span>
-    <span id="last-updated"></span>
-  </footer>
 </body>
 </html>
