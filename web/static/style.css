@@ -192,9 +192,11 @@ h2 { font-size: 1.42rem; font-weight: 680; letter-spacing: -0.035em; }
 .loops-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 
 .loop-card {
-  --track-color: var(--orange);
   min-width: 0;
   min-height: 214px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   padding: 14px;
   border: 1px solid var(--line);
   border-top: 3px solid var(--track-color);
@@ -203,12 +205,27 @@ h2 { font-size: 1.42rem; font-weight: 680; letter-spacing: -0.035em; }
   box-shadow: 0 12px 30px #0002;
 }
 
-.loop-card:nth-child(4n + 2) { --track-color: #e7c84c; }
-.loop-card:nth-child(4n + 3) { --track-color: #49b3a5; }
-.loop-card:nth-child(4n + 4) { --track-color: #bd83d4; }
-.loop-card[data-state="Recording"] { border-color: var(--red); }
-.loop-card[data-state="Playing"] { border-color: var(--green); }
-.loop-card[data-state="Overdubbing"] { border-color: var(--orange); }
+.loop-card.track-orange { --track-color: #ff9a43; --loop-tint: #ff9a432e; }
+.loop-card.track-yellow { --track-color: #e5c546; --loop-tint: #e5c5462b; }
+.loop-card.track-teal { --track-color: #4ec2b0; --loop-tint: #4ec2b02e; }
+.loop-card.track-blue { --track-color: #8fa9ff; --loop-tint: #8fa9ff2b; }
+.loop-card.track-purple { --track-color: #c586df; --loop-tint: #c586df2e; }
+.loop-card.track-coral { --track-color: #e87979; --loop-tint: #e879792b; }
+
+.loop-progress-fill {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  transform: scaleX(0);
+  transform-origin: left center;
+  background: var(--loop-tint);
+  pointer-events: none;
+}
+
+.loop-card > :not(.loop-progress-fill) { position: relative; z-index: 1; }
+.loop-card[data-state="Recording"] { box-shadow: inset 0 0 0 1px #ff727244, 0 12px 30px #0002; }
+.loop-card[data-state="Playing"] { box-shadow: inset 0 0 0 1px #59c98a33, 0 12px 30px #0002; }
+.loop-card[data-state="Overdubbing"] { box-shadow: inset 0 0 0 1px #f28a3833, 0 12px 30px #0002; }
 
 .loop-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .loop-heading h3 { font-size: 0.94rem; font-weight: 700; }
@@ -222,6 +239,30 @@ h2 { font-size: 1.42rem; font-weight: 680; letter-spacing: -0.035em; }
   font-size: 0.66rem;
 }
 
+.loop-timeline-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 34px;
+  padding-top: 8px;
+  border-top: 1px solid #ffffff17;
+}
+
+.loop-timeline-label {
+  color: #a4a19b;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.loop-timeline-time {
+  color: #e8e4dc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .loop-card > .loop-state {
   min-height: 34px;
   margin-top: 12px;
@@ -230,6 +271,7 @@ h2 { font-size: 1.42rem; font-weight: 680; letter-spacing: -0.035em; }
 }
 
 .loop-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 16px; }
+
 .button {
   min-height: 34px;
   padding: 7px 9px;

@@ -46,6 +46,7 @@ LOOP_STATES = {
     14: "Paused",
     20: "Off (muted)",
 }
+LOOP_TIMELINE_STATES = frozenset(range(2, 15))
 LOOP_ACTIONS = {
     "record": "record",
     "overdub": "overdub",
@@ -136,13 +137,34 @@ def _jack_state() -> dict[str, Any]:
     return {"state": output or "unknown"}
 
 
-def _looper_states(loop_count: int) -> list[dict[str, Any]]:
+def _looper_states(
+    loop_count: int,
+    audio_active: bool = True,
+) -> list[dict[str, Any]]:
+    if not audio_active:
+        return [
+            {
+                "index": loop_index,
+                "state": "Unavailable",
+                "error": "Audio service is not active.",
+                "position": None,
+                "length": None,
+            }
+            for loop_index in range(loop_count)
+        ]
+
     loops: list[dict[str, Any]] = []
     try:
         client = SooperLooperOscClient()
     except OSError as exc:
         return [
-            {"index": loop_index, "state": "Unavailable", "error": str(exc)}
+            {
+                "index": loop_index,
+                "state": "Unavailable",
+                "error": str(exc),
+                "position": None,
+                "length": None,
+            }
             for loop_index in range(loop_count)
         ]
     try:
@@ -151,19 +173,36 @@ def _looper_states(loop_count: int) -> list[dict[str, Any]]:
                 raw_state = client.get_parameter(loop_index, "state", timeout=0.2)
                 state_number = round(raw_state)
                 state = LOOP_STATES.get(state_number, "Unknown")
-                loops.append(
-                    {
-                        "index": loop_index,
-                        "state": state,
-                        "raw_state": raw_state,
-                    }
-                )
+                loop_status: dict[str, Any] = {
+                    "index": loop_index,
+                    "state": state,
+                    "raw_state": raw_state,
+                    "position": None,
+                    "length": None,
+                }
+                if state_number in LOOP_TIMELINE_STATES:
+                    try:
+                        loop_status["position"] = client.get_parameter(
+                            loop_index,
+                            "loop_pos",
+                            timeout=0.2,
+                        )
+                        loop_status["length"] = client.get_parameter(
+                            loop_index,
+                            "loop_len",
+                            timeout=0.2,
+                        )
+                    except (OSError, TimeoutError, ValueError) as exc:
+                        loop_status["timeline_error"] = str(exc)
+                loops.append(loop_status)
             except (OSError, TimeoutError, ValueError) as exc:
                 loops.append(
                     {
                         "index": loop_index,
                         "state": "Unavailable",
                         "error": str(exc),
+                        "position": None,
+                        "length": None,
                     }
                 )
     finally:
@@ -331,7 +370,10 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         settings = load_settings(SETTINGS_PATH)
         service = _service_state()
         jack = _jack_state()
-        loops = _looper_states(settings["loop_count"])
+        loops = _looper_states(
+            settings["loop_count"],
+            audio_active=service["state"] == "active",
+        )
         return {
             "audio_service": service,
             "jack": jack,

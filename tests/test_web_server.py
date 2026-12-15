@@ -18,10 +18,19 @@ from web.server import (
 class FakeLooperClient:
     def __init__(self):
         self.closed = False
+        self.calls = []
+        self.fail_on = None
 
     def get_parameter(self, loop_index, control, timeout):
-        self.asserted = (control, timeout)
-        return {0: 0.0, 1: 2.0, 2: 4.0, 3: 10.0}[loop_index]
+        self.calls.append((loop_index, control, timeout))
+        if self.fail_on == (loop_index, control):
+            raise TimeoutError(f"{control} is unavailable")
+        values = {
+            "state": {0: 0.0, 1: 2.0, 2: 4.0, 3: 10.0},
+            "loop_pos": {1: 1.25, 2: 2.5, 3: 0.5},
+            "loop_len": {1: 4.0, 2: 5.0, 3: 2.0},
+        }
+        return values[control][loop_index]
 
     def close(self):
         self.closed = True
@@ -60,13 +69,46 @@ class WebServerTests(unittest.TestCase):
             thread.join(timeout=3)
 
     def test_loop_status_uses_documented_sooperlooper_states(self):
-        with patch("web.server.SooperLooperOscClient", FakeLooperClient):
+        client = FakeLooperClient()
+        with patch("web.server.SooperLooperOscClient", return_value=client):
             loops = _looper_states(4)
 
         self.assertEqual(
             [loop["state"] for loop in loops],
             ["Off", "Recording", "Playing", "Muted"],
         )
+        self.assertIsNone(loops[0]["position"])
+        self.assertEqual(loops[1]["position"], 1.25)
+        self.assertEqual(loops[1]["length"], 4.0)
+        self.assertEqual(
+            [control for _, control, _ in client.calls],
+            [
+                "state",
+                "state", "loop_pos", "loop_len",
+                "state", "loop_pos", "loop_len",
+                "state", "loop_pos", "loop_len",
+            ],
+        )
+        self.assertTrue(client.closed)
+
+    def test_loop_status_skips_osc_queries_when_audio_is_stopped(self):
+        with patch("web.server.SooperLooperOscClient") as client_factory:
+            loops = _looper_states(2, audio_active=False)
+
+        client_factory.assert_not_called()
+        self.assertEqual([loop["state"] for loop in loops], ["Unavailable", "Unavailable"])
+        self.assertTrue(all(loop["position"] is None for loop in loops))
+
+    def test_loop_status_preserves_state_when_timeline_data_is_unavailable(self):
+        client = FakeLooperClient()
+        client.fail_on = (1, "loop_pos")
+        with patch("web.server.SooperLooperOscClient", return_value=client):
+            loops = _looper_states(2)
+
+        self.assertEqual(loops[1]["state"], "Recording")
+        self.assertIsNone(loops[1]["position"])
+        self.assertIn("loop_pos is unavailable", loops[1]["timeline_error"])
+        self.assertTrue(client.closed)
 
     def test_action_mapping_uses_documented_engine_commands(self):
         self.assertEqual(LOOP_ACTIONS["play"], "trigger")

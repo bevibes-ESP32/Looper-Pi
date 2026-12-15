@@ -1,9 +1,40 @@
 "use strict";
 
 const requestHeader = { "X-Looper-Pi-Request": "web-ui" };
+const STATUS_REFRESH_INTERVAL_MS = 1500;
+const LOOP_ANIMATING_STATES = new Set([
+  "Recording",
+  "Waiting to stop",
+  "Playing",
+  "Overdubbing",
+  "Multiplying",
+  "Inserting",
+  "Replacing",
+  "Delay",
+  "Muted",
+  "Scratching",
+  "One shot",
+  "Substitute",
+]);
+const LOOP_PALETTE = shuffleLoopPalette([
+  "track-orange",
+  "track-yellow",
+  "track-teal",
+  "track-blue",
+  "track-purple",
+  "track-coral",
+]);
 let cards = [];
 let currentSettings = null;
 let serviceActive = false;
+
+function shuffleLoopPalette(palette) {
+  for (let index = palette.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [palette[index], palette[swapIndex]] = [palette[swapIndex], palette[index]];
+  }
+  return palette;
+}
 
 function setupTabs() {
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
@@ -144,45 +175,144 @@ function populateSettings(settings) {
 
 function renderLoops(loops) {
   const container = document.querySelector("#loops");
-  container.replaceChildren();
-  for (const loop of loops) {
-    const card = document.createElement("article");
-    card.className = "loop-card";
-    card.dataset.state = loop.state;
-    const heading = document.createElement("div");
-    heading.className = "loop-heading";
-    const title = document.createElement("h3");
-    title.textContent = `Loop ${loop.index + 1}`;
-    const state = document.createElement("span");
-    state.className = "loop-state";
-    state.textContent = loop.state;
-    heading.append(title, state);
+  const existingCards = new Map(
+    Array.from(container.children, (card) => [Number(card.dataset.loopIndex), card]),
+  );
+  const displayedIndexes = new Set();
 
-    const message = document.createElement("p");
-    message.className = "loop-state";
-    message.textContent = loop.error || "";
-    const actions = document.createElement("div");
-    actions.className = "loop-actions";
-    const buttons = [
-      ["record", "Record"],
-      ["overdub", "Overdub"],
-      ["play", "Play / Retrigger"],
-      ["pause", "Pause / Resume"],
-      ["mute", "Mute"],
-      ["clear", "Clear"],
-    ];
-    for (const [action, label] of buttons) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `button ${action === "clear" ? "button-danger" : "button-secondary"}`;
-      button.textContent = label;
-      button.disabled = !serviceActive || loop.state === "Unavailable";
-      button.addEventListener("click", () => sendLoopCommand(loop.index, action));
-      actions.append(button);
-    }
-    card.append(heading, message, actions);
-    container.append(card);
+  loops.forEach((loop, index) => {
+    let card = existingCards.get(loop.index);
+    if (!card) card = createLoopCard(loop.index);
+    displayedIndexes.add(loop.index);
+    const currentCard = container.children[index];
+    if (currentCard !== card) container.insertBefore(card, currentCard || null);
+    updateLoopCard(card, loop);
+  });
+
+  for (const card of Array.from(container.children)) {
+    if (!displayedIndexes.has(Number(card.dataset.loopIndex))) card.remove();
   }
+}
+
+function createLoopCard(loopIndex) {
+  const card = document.createElement("article");
+  card.className = "loop-card";
+  card.dataset.loopIndex = String(loopIndex);
+  card.dataset.progress = "0";
+  card.classList.add(LOOP_PALETTE[loopIndex % LOOP_PALETTE.length]);
+
+  const progressFill = document.createElement("div");
+  progressFill.className = "loop-progress-fill";
+  progressFill.setAttribute("aria-hidden", "true");
+
+  const heading = document.createElement("div");
+  heading.className = "loop-heading";
+  const title = document.createElement("h3");
+  title.textContent = `Loop ${loopIndex + 1}`;
+  const state = document.createElement("span");
+  state.className = "loop-state";
+  heading.append(title, state);
+
+  const timeline = document.createElement("div");
+  timeline.className = "loop-timeline-meta";
+  const timelineLabel = document.createElement("span");
+  timelineLabel.className = "loop-timeline-label";
+  timelineLabel.textContent = "POSITION";
+  const timelineTime = document.createElement("span");
+  timelineTime.className = "loop-timeline-time";
+  timeline.append(timelineLabel, timelineTime);
+
+  const message = document.createElement("p");
+  message.className = "loop-state loop-error";
+  const actions = document.createElement("div");
+  actions.className = "loop-actions";
+  const buttons = [
+    ["record", "Record"],
+    ["overdub", "Overdub"],
+    ["play", "Play / Retrigger"],
+    ["pause", "Pause / Resume"],
+    ["mute", "Mute"],
+    ["clear", "Clear"],
+  ];
+  for (const [action, label] of buttons) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `button ${action === "clear" ? "button-danger" : "button-secondary"}`;
+    button.textContent = label;
+    button.disabled = !serviceActive;
+    button.addEventListener("click", () => sendLoopCommand(loopIndex, action));
+    actions.append(button);
+  }
+  card.append(progressFill, heading, timeline, message, actions);
+  return card;
+}
+
+function updateLoopCard(card, loop) {
+  const previousState = card.dataset.state;
+  card.dataset.state = loop.state;
+  const state = card.querySelector(".loop-heading .loop-state");
+  if (state.textContent !== loop.state) state.textContent = loop.state;
+  const message = card.querySelector(".loop-error");
+  const nextMessage = loop.error
+    || (loop.timeline_error ? `Timeline unavailable: ${loop.timeline_error}` : "");
+  if (message.textContent !== nextMessage) message.textContent = nextMessage;
+
+  const progressFill = card.querySelector(".loop-progress-fill");
+  const position = Number(loop.position);
+  const length = Number(loop.length);
+  const hasTimeline = Number.isFinite(position) && position >= 0
+    && Number.isFinite(length) && length > 0;
+  const progress = hasTimeline ? Math.min(position / length, 1) : 0;
+  const hasPosition = Number.isFinite(position) && position >= 0;
+  const isAnimating = LOOP_ANIMATING_STATES.has(loop.state) && hasTimeline;
+  const wasAnimating = LOOP_ANIMATING_STATES.has(previousState);
+  const previousProgress = Number(card.dataset.progress);
+  const loopWrapped = isAnimating && progress < previousProgress - 0.5;
+  const shouldSetStaticProgress = !isAnimating
+    && (wasAnimating || Math.abs(progress - previousProgress) > 0.001);
+  if (isAnimating || shouldSetStaticProgress) {
+    const displayedProgress = progressFillScale(progressFill);
+    for (const animation of progressFill.getAnimations()) animation.cancel();
+    const startProgress = loopWrapped ? 1 : displayedProgress;
+    const duration = isAnimating
+      && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? STATUS_REFRESH_INTERVAL_MS
+      : 0;
+    progressFill.animate(
+      [
+        { transform: `scaleX(${startProgress})` },
+        { transform: `scaleX(${progress})` },
+      ],
+      { duration, easing: "linear", fill: "forwards" },
+    );
+  }
+  card.dataset.progress = String(progress);
+
+  const timelineTime = card.querySelector(".loop-timeline-time");
+  let nextTimelineTime = "--:--.- / --:--.-";
+  if (loop.state === "Recording" && hasPosition) {
+    nextTimelineTime = `REC ${formatLoopTime(position)}`;
+  } else if (hasTimeline) {
+    nextTimelineTime = `${formatLoopTime(position)} / ${formatLoopTime(length)}`;
+  }
+  if (timelineTime.textContent !== nextTimelineTime) {
+    timelineTime.textContent = nextTimelineTime;
+  }
+
+  for (const button of card.querySelectorAll("button")) {
+    button.disabled = !serviceActive || loop.state === "Unavailable";
+  }
+}
+
+function progressFillScale(fill) {
+  const transform = getComputedStyle(fill).transform;
+  return transform === "none" ? 0 : Number(transform.slice(7).split(",")[0]);
+}
+
+function formatLoopTime(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const remainder = (seconds % 60).toFixed(1).padStart(4, "0");
+  return `${String(minutes).padStart(2, "0")}:${remainder}`;
 }
 
 async function refreshStatus() {
@@ -334,7 +464,7 @@ async function initialize() {
     populateSettings(result.settings);
     await loadDevices(result.settings);
     await refreshStatus();
-    window.setInterval(refreshStatus, 1500);
+    window.setInterval(refreshStatus, STATUS_REFRESH_INTERVAL_MS);
   } catch (error) {
     showMessage(error.message, true);
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });

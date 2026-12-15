@@ -140,6 +140,8 @@ The first local control panel provides:
 
 - Four SooperLooper tracks with live state and Record, Overdub, Play,
   Pause/Resume, Mute, and Clear actions.
+- Live per-loop timeline progress, interpolated in the browser between status
+  updates to keep animation work off the Raspberry Pi.
 - ALSA full-duplex device selection, available mixer controls, and JACK sample
   rate/buffer configuration.
 - Audio service status and configuration diagnostics.
