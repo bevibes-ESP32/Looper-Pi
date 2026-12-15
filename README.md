@@ -303,9 +303,10 @@ signal tests are not run by the installer or diagnostic script.
 The initial gateway discovers the `FBVtoMIDI` peripheral by its advertised
 name or the standard BLE MIDI service, connects without pairing, and
 automatically retries after disconnection. It decodes Program Change and
-Control Change messages on channels 2 and 10 into an application queue; other
-channels are ignored. It currently logs received events only: it does not yet
-bind them to looper/drummer actions.
+Control Change messages on channels 2 and 10 into an application queue, without
+filtering CC controller numbers or PC program numbers; other channels and MIDI
+message types are ignored. It currently logs received events only: it does not
+yet bind them to looper/drummer actions.
 
 The system preparation script installs `python3-bleak`; the BLE installer
 checks for it and installs it if missing. For manual monitor use without the

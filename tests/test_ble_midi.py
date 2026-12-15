@@ -287,6 +287,33 @@ class BleMidiParserTests(unittest.TestCase):
             [(2, 2), (10, 3)],
         )
 
+    def test_all_cc_and_pc_values_pass_on_application_channels(self):
+        parser = BleMidiParser()
+        events = parser.feed(
+            bytes((0x80, 0x80, 0xB1, 0, 0,
+                   0x81, 0xC1, 127,
+                   0x82, 0xB9, 127, 127,
+                   0x83, 0xC9, 0,
+                   0x84, 0xB0, 64, 100,
+                   0x85, 0xC0, 42,
+                   0x86, 0xBF, 1, 1,
+                   0x87, 0xCF, 42))
+        )
+
+        self.assertEqual(
+            [
+                (event.kind, event.channel, event.data1, event.data2)
+                for event in events
+                if is_application_event(event)
+            ],
+            [
+                ("control_change", 2, 0, 0),
+                ("program_change", 2, 127, None),
+                ("control_change", 10, 127, 127),
+                ("program_change", 10, 0, None),
+            ],
+        )
+
     def test_rejects_data_without_running_status(self):
         parser = BleMidiParser()
         with self.assertRaises(ValueError):
