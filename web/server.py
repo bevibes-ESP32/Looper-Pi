@@ -73,11 +73,15 @@ def _is_local_address(address: str) -> bool:
     return parsed.is_loopback or parsed.is_private or parsed.is_link_local
 
 
-def _systemctl_user(*arguments: str) -> subprocess.CompletedProcess[str]:
+def _user_session_environment() -> dict[str, str]:
     environment = os.environ.copy()
     runtime_dir = f"/run/user/{os.getuid()}"
     environment["XDG_RUNTIME_DIR"] = runtime_dir
     environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
+    return environment
+
+
+def _systemctl_user(*arguments: str) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             ["systemctl", "--user", *arguments],
@@ -85,7 +89,7 @@ def _systemctl_user(*arguments: str) -> subprocess.CompletedProcess[str]:
             capture_output=True,
             text=True,
             timeout=10,
-            env=environment,
+            env=_user_session_environment(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"Could not run systemctl --user: {exc}") from exc
@@ -122,6 +126,7 @@ def _jack_state() -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=5,
+            env=_user_session_environment(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return {"state": "unknown", "error": f"Could not query JACK: {exc}"}

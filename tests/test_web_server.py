@@ -1,5 +1,6 @@
 import json
 import socket
+import subprocess
 import threading
 import unittest
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from unittest.mock import patch
 from web.server import (
     LOOP_ACTIONS,
     LooperRequestHandler,
+    _jack_state,
     _is_local_address,
     _looper_states,
     create_server,
@@ -70,6 +72,27 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(LOOP_ACTIONS["play"], "trigger")
         self.assertEqual(LOOP_ACTIONS["pause"], "pause")
         self.assertEqual(LOOP_ACTIONS["clear"], "undo_all")
+
+    def test_jack_status_uses_the_user_dbus_session(self):
+        result = subprocess.CompletedProcess(
+            ["jack_control", "status"],
+            0,
+            stdout="started\n",
+            stderr="",
+        )
+        with (
+            patch("web.server.os.getuid", return_value=1000, create=True),
+            patch("web.server.subprocess.run", return_value=result) as run,
+        ):
+            status = _jack_state()
+
+        self.assertEqual(status, {"state": "started"})
+        environment = run.call_args.kwargs["env"]
+        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/run/user/1000")
+        self.assertEqual(
+            environment["DBUS_SESSION_BUS_ADDRESS"],
+            "unix:path=/run/user/1000/bus",
+        )
 
     def test_network_filter_accepts_private_and_rejects_public_addresses(self):
         self.assertTrue(_is_local_address("192.168.1.2"))
