@@ -136,19 +136,19 @@ All mappings should be configurable through the web interface.
 
 The application will be accessible over the local network without requiring a monitor, keyboard, or mouse connected to the Raspberry Pi.
 
-The interface will provide:
+The first local control panel provides:
 
-- Song overview.
-- Four-track control panel.
-- Master tempo and musical position.
-- Musical section selection.
-- Virtual drummer controls.
-- Humanization settings.
-- MIDI device management.
-- Audio configuration.
-- System monitoring and diagnostics.
+- Four SooperLooper tracks with live state and Record, Overdub, Play,
+  Pause/Resume, Mute, and Clear actions.
+- ALSA full-duplex device selection, available mixer controls, and JACK sample
+  rate/buffer configuration.
+- Audio service status and configuration diagnostics.
 
-The interface will be responsive and designed for smartphones, tablets, and desktop computers.
+It is a responsive first version for phones, tablets, and desktop computers at
+`http://looper-pi.local/`. The page has no password and accepts local-network
+clients only. Anyone on that network can control loops and audio settings; do
+not expose port 80 to the Internet. Applying settings restarts JACK and
+SooperLooper, which discards loops held in memory.
 
 ---
 
@@ -164,8 +164,8 @@ Looper| SooperLooper| Loop management
 Drum Engine| Sample engine / Hydrogen evaluation| Drum playback and generation
 Musical Logic| Python| Sections, variations, and musical rules
 MIDI| BlueZ / ALSA MIDI / JACK MIDI| MIDI control
-Backend| Python / FastAPI| Application orchestration
-Communication| WebSocket| Real-time communication
+Backend| Python standard library HTTP server| Local control API
+Communication| JSON polling| Initial loop-state refresh
 Frontend| HTML / CSS / JavaScript| User interface
 Services| systemd| Automatic startup
 
@@ -253,8 +253,9 @@ System reliability is a major project priority.
 
 ### Fresh Raspberry Pi installation
 
-On a fresh 64-bit Raspberry Pi OS installation, connect the UX1 and the FBV
-controller and ensure internet access. Download the orchestrator and run it:
+On a fresh 64-bit Raspberry Pi OS installation, connect a compatible ALSA
+full-duplex audio interface and the FBV controller, then ensure internet
+access. Download the orchestrator and run it:
 
 ```bash
 wget -O install-all.sh \
@@ -262,17 +263,20 @@ wget -O install-all.sh \
 bash install-all.sh
 ```
 
-The orchestrator downloads and caches the three component installers. The
-first run prepares the OS and audio permissions, then stops and asks you to
-reboot manually. After reconnecting, run `bash ~/install-all.sh` again; it
-resumes at UX1/JACK configuration, then installs the BLE MIDI gateway and
-headless SooperLooper. It never reboots automatically. One overall
+The orchestrator downloads and caches the component installers. The first run
+prepares the OS and audio permissions, then stops and asks you to reboot
+manually. After reconnecting, run `bash ~/install-all.sh` again; it installs
+the BLE MIDI gateway, headless SooperLooper, and web interface. It does not
+assume the UX1 is the audio device. Open `http://looper-pi.local/`, select a
+detected ALSA device, configure its mixer and JACK parameters, and save. This
+starts JACK and SooperLooper together and enables their service for automatic
+startup on subsequent boots. It never reboots automatically. One overall
 confirmation is requested, while sudo authentication remains interactive.
 If a stage fails, fix the reported cause and rerun the same command; completed
 stages are not repeated. The installer cache and state are kept under
 `~/.cache/looper-pi-install-all` and `~/.local/state/looper-pi-install-all`;
-the log is `~/.local/state/looper-pi-install-all/install.log`. JACK remains
-stopped after setup, and SooperLooper is not enabled as a service.
+the log is `~/.local/state/looper-pi-install-all/install.log`. Until audio
+settings are saved in the web interface, the audio service remains disabled.
 The complete bootstrap/resume flow still needs a final run from a clean OS
 image; see `TODO.md`.
 
@@ -299,8 +303,9 @@ branch. On its first run it performs system preparation and then pauses for a
 reboot. After rebooting and reconnecting, run `bash install-audio.sh` again; it
 then configures the UX1 for JACK2 and runs the non-invasive diagnostic.
 The all-in-one `install-all.sh` pauses after system preparation for a manual
-reboot, then resumes with audio configuration before installing BLE MIDI and
-SooperLooper.
+reboot, then installs BLE MIDI, SooperLooper, and the web interface. Device
+selection and JACK/ALSA configuration are performed in the web interface, so
+the all-in-one path is not pinned to the UX1.
 
 The configuration step may prompt for the sudo password to save the ALSA
 state. The diagnostic reports device detection, ALSA playback/capture
@@ -431,30 +436,35 @@ Phase| Goal| Status
 2| ALSA / JACK2 configuration| Under validation
 3| POD Studio UX1 audio diagnostics| Under validation
 4| Bluetooth MIDI integration| Validated
-5| Audio engine and synchronization| SooperLooper selected; integration planned
-6| Four-track looper| Planned
+5| Audio engine and synchronization| JACK/SooperLooper service implemented; hardware validation pending
+6| Four-track looper| Initial web controls implemented; FBV integration pending
 7| Intelligent virtual drummer| Planned
-8| Web interface| Planned
+8| Web interface| Local ALSA/JACK/SooperLooper MVP implemented
 9| Full system integration| Planned
 10| Stability testing and optimization| Planned
 
-The initial SooperLooper integration is a dependency-free OSC/UDP client in
+The SooperLooper integration includes a dependency-free OSC/UDP client in
 `looper/sooperlooper.py` (default engine endpoint `127.0.0.1:9951`). It sends
-documented loop hit/down/up and parameter-set messages, and supports one-shot
-parameter queries such as loop state. Continuous state updates, MIDI mapping,
-engine service setup, and audio routing are not implemented yet.
+documented loop hit/down/up and parameter-set messages, and queries loop state.
+The local web interface polls state for four loops and sends documented OSC
+commands. The audio service starts JACK before SooperLooper, connects the
+selected ALSA capture channels to each loop and each loop output to JACK
+playback, and stops JACK when the engine service is stopped.
 
 Debian Trixie does not currently provide a SooperLooper binary package. The
 `install-sooperlooper.sh` installer builds the upstream v1.7.9 source without
 the GUI, applies the liblo callback-signature compatibility fix needed by
 current Debian headers, and installs it under `/usr/local`. Run it as the
-regular Pi user with `bash ./install-sooperlooper.sh`; it does not start or
-reconfigure JACK and does not create a service.
+regular Pi user with `bash ./install-sooperlooper.sh`. The combined
+`install-all.sh` flow also installs the web/audio service; the standalone
+SooperLooper build script itself does not change JACK settings or create
+services.
 
 Manual validation on the Raspberry Pi passed: SooperLooper registered its
 loop ports with JACK, and an OSC query for loop 0's `state` returned `0.0`.
-This confirms engine startup and OSC communication; audio routing and service
-management remain unimplemented.
+The OSC client and service manager have local unit tests. Audio routing,
+boot-time startup, mDNS access, and controls still require validation on the
+Raspberry Pi hardware.
 
 See [`TODO.md`](./TODO.md) for the prioritized implementation tasks and the
 MIDI integration contract with FBVtoBLE.

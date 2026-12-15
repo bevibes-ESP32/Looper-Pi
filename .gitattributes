@@ -9,3 +9,6 @@ scripts/audio/03-diagnose-ux1-jack.sh text eol=lf
 systemd/*.service text eol=lf
 tests/*.py text eol=lf
 midi/*.py text eol=lf
+audio/*.py text eol=lf
+web/*.py text eol=lf
+web/static/* text eol=lf

@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import socket
+import subprocess
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from looper.audio import (
+    AudioSettingsError,
+    apply_mixer_setting,
+    discover_alsa_devices,
+    list_mixer_controls,
+    load_settings,
+    save_settings,
+    validate_mixer_setting,
+)
+from looper.sooperlooper import SooperLooperOscClient
+
+WEB_ROOT = Path(__file__).resolve().parent / "static"
+SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
+AUDIO_SERVICE = "looper-pi-audio.service"
+MAX_BODY_SIZE = 8192
+LOOP_STATES = {
+    -1: "Unknown",
+    0: "Off",
+    1: "Waiting to start",
+    2: "Recording",
+    3: "Waiting to stop",
+    4: "Playing",
+    5: "Overdubbing",
+    6: "Multiplying",
+    7: "Inserting",
+    8: "Replacing",
+    9: "Delay",
+    10: "Muted",
+    11: "Scratching",
+    12: "One shot",
+    13: "Substitute",
+    14: "Paused",
+    20: "Off (muted)",
+}
+LOOP_ACTIONS = {
+    "record": "record",
+    "overdub": "overdub",
+    "play": "trigger",
+    "pause": "pause",
+    "mute": "mute",
+    "clear": "undo_all",
+}
+ALLOWED_HOSTS = {
+    "looper-pi.local",
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    socket.gethostname().lower(),
+}
+
+
+def _is_local_address(address: str) -> bool:
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped:
+        parsed = parsed.ipv4_mapped
+    return parsed.is_loopback or parsed.is_private or parsed.is_link_local
+
+
+def _systemctl_user(*arguments: str) -> subprocess.CompletedProcess[str]:
+    environment = os.environ.copy()
+    runtime_dir = f"/run/user/{os.getuid()}"
+    environment["XDG_RUNTIME_DIR"] = runtime_dir
+    environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", *arguments],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=environment,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Could not run systemctl --user: {exc}") from exc
+
+
+def _service_state() -> dict[str, Any]:
+    result = _systemctl_user("is-active", AUDIO_SERVICE)
+    state = result.stdout.strip()
+    if result.returncode == 0:
+        return {"state": state}
+    if state in ("inactive", "failed", "activating", "deactivating"):
+        response: dict[str, Any] = {"state": state}
+        details = (result.stderr or "").strip()
+        if state == "failed" and not details:
+            details = (
+                "The audio service failed; inspect "
+                "'journalctl --user -u looper-pi-audio.service'."
+            )
+        if details:
+            response["error"] = details
+        return response
+    details = (result.stderr or result.stdout).strip()
+    return {
+        "state": "unknown",
+        "error": details or "Could not query the audio service.",
+    }
+
+
+def _jack_state() -> dict[str, Any]:
+    try:
+        result = subprocess.run(
+            ["jack_control", "status"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"state": "unknown", "error": f"Could not query JACK: {exc}"}
+    output = (result.stdout or result.stderr).strip()
+    if result.returncode != 0:
+        return {"state": "unknown", "error": output or "Could not query JACK."}
+    return {"state": output or "unknown"}
+
+
+def _looper_states(loop_count: int) -> list[dict[str, Any]]:
+    loops: list[dict[str, Any]] = []
+    try:
+        client = SooperLooperOscClient()
+    except OSError as exc:
+        return [
+            {"index": loop_index, "state": "Unavailable", "error": str(exc)}
+            for loop_index in range(loop_count)
+        ]
+    try:
+        for loop_index in range(loop_count):
+            try:
+                raw_state = client.get_parameter(loop_index, "state", timeout=0.2)
+                state_number = round(raw_state)
+                state = LOOP_STATES.get(state_number, "Unknown")
+                loops.append(
+                    {
+                        "index": loop_index,
+                        "state": state,
+                        "raw_state": raw_state,
+                    }
+                )
+            except (OSError, TimeoutError, ValueError) as exc:
+                loops.append(
+                    {
+                        "index": loop_index,
+                        "state": "Unavailable",
+                        "error": str(exc),
+                    }
+                )
+    finally:
+        client.close()
+    return loops
+
+
+class RequestError(ValueError):
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class LooperRequestHandler(BaseHTTPRequestHandler):
+    server_version = "LooperPi/1.0"
+    sys_version = ""
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self'; script-src 'self'; "
+            "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
+            "base-uri 'none'; frame-ancestors 'none'",
+        )
+
+    def _send_static(self, filename: str, content_type: str) -> None:
+        try:
+            data = (WEB_ROOT / filename).read_bytes()
+        except OSError as exc:
+            self._send_json(500, {"error": f"Could not read the web interface: {exc}"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _check_request_origin(self, mutation: bool = False) -> None:
+        client_address = self.client_address[0]
+        if not _is_local_address(client_address):
+            raise RequestError("The web interface only accepts local-network clients.", 403)
+
+        host_header = self.headers.get("Host", "")
+        try:
+            host = urlsplit(f"//{host_header}").hostname
+        except ValueError as exc:
+            raise RequestError("Invalid Host header.", 403) from exc
+        if not host or host.lower() not in ALLOWED_HOSTS:
+            raise RequestError("Unexpected Host header.", 403)
+
+        origin = self.headers.get("Origin")
+        if origin:
+            try:
+                origin_host = urlsplit(origin).hostname
+            except ValueError as exc:
+                raise RequestError("Invalid Origin header.", 403) from exc
+            if not origin_host or origin_host.lower() not in ALLOWED_HOSTS:
+                raise RequestError("Cross-origin requests are not allowed.", 403)
+            if origin_host.lower() != host.lower():
+                raise RequestError("Cross-origin requests are not allowed.", 403)
+
+        if mutation and self.headers.get("X-Looper-Pi-Request") != "web-ui":
+            raise RequestError("Missing web-interface request header.", 403)
+
+    def _read_json(self) -> dict[str, Any]:
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip()
+        if content_type != "application/json":
+            raise RequestError("Content-Type must be application/json.", 415)
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as exc:
+            raise RequestError("Invalid Content-Length.") from exc
+        if content_length <= 0 or content_length > MAX_BODY_SIZE:
+            raise RequestError(f"Request body must be between 1 and {MAX_BODY_SIZE} bytes.")
+        try:
+            payload = json.loads(self.rfile.read(content_length))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise RequestError("Request body must contain valid JSON.") from exc
+        if not isinstance(payload, dict):
+            raise RequestError("Request body must be a JSON object.")
+        return payload
+
+    def _handle_request(self, operation: Any, mutation: bool = False) -> None:
+        try:
+            self._check_request_origin(mutation)
+            result = operation()
+            self._send_json(200, result)
+        except RequestError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+        except (AudioSettingsError, OSError, RuntimeError) as exc:
+            self._send_json(503, {"error": str(exc)})
+
+    def do_GET(self) -> None:
+        path = urlsplit(self.path).path
+        static_routes = {
+            "/": ("index.html", "text/html; charset=utf-8"),
+            "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+            "/style.css": ("style.css", "text/css; charset=utf-8"),
+        }
+        if path in static_routes:
+            try:
+                self._check_request_origin()
+                filename, content_type = static_routes[path]
+                self._send_static(filename, content_type)
+            except RequestError as exc:
+                self._send_json(exc.status, {"error": str(exc)})
+            return
+
+        routes = {
+            "/api/status": self._status,
+            "/api/config": self._config,
+            "/api/audio/devices": self._devices,
+        }
+        route = routes.get(path)
+        if route is None:
+            self._handle_request(self._not_found)
+            return
+        self._handle_request(route)
+
+    def do_POST(self) -> None:
+        path = urlsplit(self.path).path
+        routes = {
+            "/api/config": self._save_config,
+            "/api/audio/service": self._audio_service,
+            "/api/looper/command": self._looper_command,
+        }
+        route = routes.get(path)
+        if route is None:
+            self._handle_request(self._not_found, True)
+            return
+        self._handle_request(route, True)
+
+    @staticmethod
+    def _not_found() -> dict[str, Any]:
+        raise RequestError("Not found.", 404)
+
+    def _config(self) -> dict[str, Any]:
+        return {"settings": load_settings(SETTINGS_PATH)}
+
+    def _devices(self) -> dict[str, Any]:
+        cards = discover_alsa_devices()
+        for card in cards:
+            try:
+                card["mixer_controls"] = list_mixer_controls(card["id"])
+            except AudioSettingsError as exc:
+                card["mixer_controls"] = []
+                card["mixer_error"] = str(exc)
+        return {"cards": cards}
+
+    def _status(self) -> dict[str, Any]:
+        settings = load_settings(SETTINGS_PATH)
+        service = _service_state()
+        jack = _jack_state()
+        loops = _looper_states(settings["loop_count"])
+        return {
+            "audio_service": service,
+            "jack": jack,
+            "loops": loops,
+            "settings": settings,
+        }
+
+    def _save_config(self) -> dict[str, Any]:
+        payload = self._read_json()
+        settings = payload.get("settings")
+        if not isinstance(settings, dict):
+            raise RequestError("A settings object is required.")
+
+        cards = discover_alsa_devices()
+        selected_card = next(
+            (card for card in cards if card["id"] == settings.get("alsa_card_id")),
+            None,
+        )
+        if selected_card is None or settings.get("alsa_device") not in selected_card["devices"]:
+            raise RequestError("Choose an ALSA device that supports capture and playback.")
+
+        if settings.get("mixer_control"):
+            validate_mixer_setting(
+                settings.get("alsa_card_id", ""),
+                settings["mixer_control"],
+                settings.get("mixer_value", ""),
+            )
+        saved = save_settings(SETTINGS_PATH, settings)
+        if saved["mixer_control"]:
+            apply_mixer_setting(
+                saved["alsa_card_id"],
+                saved["mixer_control"],
+                saved["mixer_value"],
+            )
+
+        service_state = _service_state()
+        action = "restart" if service_state["state"] == "active" else "enable"
+        arguments = (
+            ("restart", AUDIO_SERVICE)
+            if action == "restart"
+            else ("enable", "--now", AUDIO_SERVICE)
+        )
+        result = _systemctl_user(*arguments)
+        if result.returncode != 0:
+            details = (result.stderr or result.stdout).strip()
+            raise RuntimeError(
+                "Settings were saved, but the audio service did not start: "
+                + (details or "systemctl returned an error.")
+            )
+        return {"settings": saved, "audio_service": "restarted" if action == "restart" else "started"}
+
+    def _audio_service(self) -> dict[str, Any]:
+        payload = self._read_json()
+        action = payload.get("action")
+        if action not in ("start", "stop", "restart"):
+            raise RequestError("Audio service action must be start, stop, or restart.")
+        arguments = {
+            "start": ("enable", "--now", AUDIO_SERVICE),
+            "stop": ("stop", AUDIO_SERVICE),
+            "restart": ("restart", AUDIO_SERVICE),
+        }[action]
+        result = _systemctl_user(*arguments)
+        if result.returncode != 0:
+            details = (result.stderr or result.stdout).strip()
+            raise RuntimeError(details or f"Could not {action} the audio service.")
+        return {"audio_service": action}
+
+    def _looper_command(self) -> dict[str, Any]:
+        payload = self._read_json()
+        loop_index = payload.get("loop")
+        action = payload.get("action")
+        if (
+            isinstance(loop_index, bool)
+            or not isinstance(loop_index, int)
+            or not 0 <= loop_index < 16
+        ):
+            raise RequestError("Loop index must be an integer between 0 and 15.")
+        command = LOOP_ACTIONS.get(action)
+        if command is None:
+            raise RequestError("Unsupported SooperLooper action.")
+
+        settings = load_settings(SETTINGS_PATH)
+        if loop_index >= settings["loop_count"]:
+            raise RequestError("The requested loop is not configured.")
+        client = SooperLooperOscClient()
+        try:
+            client.hit(loop_index, command)
+        finally:
+            client.close()
+        return {"loop": loop_index, "action": action}
+
+
+def create_server(host: str = "0.0.0.0", port: int = 80) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((host, port), LooperRequestHandler)
+
+
+def main() -> None:
+    host = os.environ.get("LOOPER_PI_WEB_HOST", "0.0.0.0")
+    port = int(os.environ.get("LOOPER_PI_WEB_PORT", "80"))
+    server = create_server(host, port)
+    print(f"Looper Pi web interface listening on [{host}]:{port}", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

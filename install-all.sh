@@ -96,8 +96,9 @@ download_installer() {
 }
 
 prepare_installers() {
-    local names=(install-audio.sh install-ble-midi.sh install-sooperlooper.sh)
+    local names=(install-audio.sh install-ble-midi.sh install-sooperlooper.sh install-web.sh)
     local local_sources=true
+    local cached_set_complete=true
     local name
 
     if [[ -f "$MANIFEST" ]]; then
@@ -105,10 +106,19 @@ prepare_installers() {
             fail "Cached installer files do not match their checksums: $CACHE_DIR"
         fi
         for name in "${names[@]}"; do
-            validate_installer "$CACHE_DIR/$name"
+            if ! grep -Fq "  $name" "$MANIFEST"; then
+                cached_set_complete=false
+                break
+            fi
         done
-        echo "Using the verified installer set cached from the first run."
-        return
+        if [[ "$cached_set_complete" == true ]]; then
+            for name in "${names[@]}"; do
+                validate_installer "$CACHE_DIR/$name"
+            done
+            echo "Using the verified installer set cached from the first run."
+            return
+        fi
+        echo "Refreshing the installer cache to include newly added components."
     fi
 
     for name in "${names[@]}"; do
@@ -144,7 +154,7 @@ prepare_installers() {
 }
 
 run_audio_installer() {
-    bash "$CACHE_DIR/install-audio.sh" --yes
+    bash "$CACHE_DIR/install-audio.sh" --yes --defer-device-configuration
 }
 
 while (($#)); do
@@ -198,20 +208,26 @@ if [[ -f "$STAGE_FILE" ]]; then
 fi
 
 if [[ "$stage" == "complete" ]]; then
-    echo "Installation is already complete."
-    echo "Log: $INSTALL_LOG"
-    exit 0
+    web_service="looper-pi-web@$(id -un).service"
+    if systemctl is-active --quiet "$web_service"; then
+        echo "Installation is already complete."
+        echo "Web interface: http://looper-pi.local/"
+        echo "Log: $INSTALL_LOG"
+        exit 0
+    fi
+    stage="web-interface"
+    write_stage "$stage"
 fi
 
 case "$stage" in
-    audio-preparation|awaiting-audio-reboot|audio-configuration|ble-midi|sooperlooper) ;;
+    audio-preparation|awaiting-audio-reboot|audio-configuration|ble-midi|sooperlooper|web-interface) ;;
     *)
         fail "Unknown installation stage '$stage' in $STAGE_FILE"
         ;;
 esac
 
 if [[ ! -f "$STAGE_FILE" ]]; then
-    if ! confirm "Prepare audio/JACK, install BLE MIDI and headless SooperLooper? A manual reboot will be required after system preparation."; then
+    if ! confirm "Prepare audio/JACK, install BLE MIDI, SooperLooper and the local web interface? A manual reboot will be required after system preparation."; then
         echo "Cancelled; no installers were run."
         exit 0
     fi
@@ -224,7 +240,7 @@ while true; do
     case "$stage" in
         audio-preparation)
             echo
-            echo "[1/3] Preparing the system and UX1/JACK"
+            echo "[1/4] Preparing the system audio permissions"
             run_audio_installer
             if [[ ! -f "$AUDIO_PREPARED_MARKER" || ! -s "$AUDIO_BOOT_ID_FILE" ]]; then
                 fail "Audio preparation did not save its completion state."
@@ -269,21 +285,21 @@ while true; do
                 exit 0
             fi
             echo
-            echo "[1/3] Configuring UX1/JACK after reboot"
+            echo "[1/4] Completing system audio preparation after reboot"
             run_audio_installer
             stage="ble-midi"
             write_stage "$stage"
             ;;
         ble-midi)
             echo
-            echo "[2/3] Installing the BLE MIDI gateway"
+            echo "[2/4] Installing the BLE MIDI gateway"
             bash "$CACHE_DIR/install-ble-midi.sh" --yes
             stage="sooperlooper"
             write_stage "$stage"
             ;;
         sooperlooper)
             echo
-            echo "[3/3] Installing headless SooperLooper"
+            echo "[3/4] Installing headless SooperLooper"
             bash "$CACHE_DIR/install-sooperlooper.sh" --yes
 
             if ! command -v jack_control >/dev/null 2>&1; then
@@ -306,10 +322,28 @@ while true; do
                 fail "The audio group was not added to the current user."
             fi
 
+            stage="web-interface"
+            write_stage "$stage"
+            ;;
+        web-interface)
+            echo
+            echo "[4/4] Installing the local web interface and audio service"
+            LOOPER_PI_SOURCE_DIR="$SCRIPT_DIR" bash "$CACHE_DIR/install-web.sh" --yes
+
+            web_service="looper-pi-web@$(id -un).service"
+            if ! systemctl is-active --quiet "$web_service"; then
+                sudo journalctl -u "$web_service" -n 40 --no-pager || true
+                fail "The local web interface service is not active: $web_service"
+            fi
+            if ! systemctl is-active --quiet avahi-daemon.service; then
+                fail "Avahi is not active; looper-pi.local may not resolve."
+            fi
+
             write_stage "complete"
             echo
             echo "All installers completed successfully; no further reboot is required."
-            echo "JACK remains stopped, and SooperLooper is not enabled as a service."
+            echo "Open http://looper-pi.local/ and select an ALSA duplex device."
+            echo "Saving audio settings enables JACK and SooperLooper at boot."
             echo "Log: $INSTALL_LOG"
             exit 0
             ;;

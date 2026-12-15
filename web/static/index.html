@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Looper Pi</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">STATION AUDIO</p>
+      <h1>Looper Pi</h1>
+    </div>
+    <div id="system-status" class="system-status" aria-live="polite">Connexion…</div>
+  </header>
+
+  <main>
+    <section aria-labelledby="loops-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">PERFORMANCE</p>
+          <h2 id="loops-title">SooperLooper</h2>
+        </div>
+        <span id="refresh-label" class="muted">Actualisation automatique</span>
+      </div>
+      <div id="loops" class="loops-grid"></div>
+    </section>
+
+    <section aria-labelledby="audio-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">SYSTÈME AUDIO</p>
+          <h2 id="audio-title">ALSA et JACK</h2>
+        </div>
+      </div>
+      <form id="audio-form" class="settings-grid">
+        <label class="field field-wide">
+          <span>Carte et périphérique duplex</span>
+          <select id="alsa-device" name="alsa-device" required></select>
+        </label>
+        <label class="field">
+          <span>Fréquence d’échantillonnage</span>
+          <select id="sample-rate" name="sample-rate">
+            <option value="22050">22 050 Hz</option>
+            <option value="32000">32 000 Hz</option>
+            <option value="44100">44 100 Hz</option>
+            <option value="48000">48 000 Hz</option>
+            <option value="88200">88 200 Hz</option>
+            <option value="96000">96 000 Hz</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Frames par période</span>
+          <select id="period-frames" name="period-frames">
+            <option>64</option><option>128</option><option>256</option>
+            <option>512</option><option>1024</option><option>2048</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Périodes</span>
+          <select id="periods" name="periods">
+            <option>2</option><option>3</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Canaux SooperLooper</span>
+          <select id="channels" name="channels">
+            <option value="1">Mono</option><option value="2">Stéréo</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Nombre de boucles</span>
+          <select id="loop-count" name="loop-count">
+            <option>1</option><option>2</option><option>3</option><option>4</option>
+            <option>5</option><option>6</option><option>7</option><option>8</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Contrôle ALSA (facultatif)</span>
+          <select id="mixer-control" name="mixer-control"></select>
+        </label>
+        <label class="field">
+          <span>Valeur ALSA</span>
+          <select id="mixer-value" name="mixer-value" disabled></select>
+        </label>
+        <div class="field field-wide actions">
+          <button class="button button-primary" type="submit">Enregistrer et démarrer l’audio</button>
+          <button class="button button-secondary" id="stop-audio" type="button">Arrêter JACK et SooperLooper</button>
+        </div>
+      </form>
+      <p class="muted">Appliquer un changement redémarre le moteur audio ; les boucles en mémoire seront perdues.</p>
+      <p id="audio-message" class="message" aria-live="polite"></p>
+    </section>
+  </main>
+  <footer>
+    <span>Accès réseau local sans mot de passe — ne pas exposer ce port à Internet.</span>
+    <span id="last-updated"></span>
+  </footer>
+</body>
+</html>

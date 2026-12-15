@@ -7,6 +7,7 @@ CACHE_DIR="${HOME:-}/.cache/looper-pi-audio-installer"
 PREPARED_MARKER="$STATE_DIR/system-prepared"
 BOOT_ID_FILE="$STATE_DIR/boot-id-before-preparation"
 AUTO_CONFIRM=false
+DEFER_DEVICE_CONFIGURATION=false
 
 umask 077
 
@@ -38,8 +39,11 @@ while (($#)); do
         --yes)
             AUTO_CONFIRM=true
             ;;
+        --defer-device-configuration)
+            DEFER_DEVICE_CONFIGURATION=true
+            ;;
         -h|--help)
-            echo "Usage: bash install-audio.sh [--yes]"
+            echo "Usage: bash install-audio.sh [--yes] [--defer-device-configuration]"
             exit 0
             ;;
         *)
@@ -156,6 +160,12 @@ if [[ -f "$PREPARED_MARKER" ]]; then
 
     if ! id -nG | tr ' ' '\n' | grep -Fxq audio; then
         fail "This login is not in the audio group. Reboot or reconnect, then retry."
+    fi
+
+    if [[ "$DEFER_DEVICE_CONFIGURATION" == true ]]; then
+        echo "System audio permissions are ready."
+        echo "Select and configure the ALSA/JACK device from the Looper Pi web interface."
+        exit 0
     fi
 
     if ! confirm "Run UX1/JACK2 configuration and diagnostics now?"; then

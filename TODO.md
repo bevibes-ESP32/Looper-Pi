@@ -7,10 +7,9 @@ FBV Shortboard MkI through the existing FBVtoBLE MIDI Controller firmware.
 The FBV is the live performance controller; the Pi hosts the audio, looper,
 drummer, and web interface.
 
-The repository currently contains planning documentation and scripts for
-system preparation, UX1/JACK configuration, and diagnostics. The application,
-MIDI integration, audio engines, web interface, and service management still
-need to be implemented.
+The repository contains system preparation scripts, a tested BLE MIDI gateway,
+SooperLooper integration, and the first local web/audio service. Hardware
+validation of the new service and web workflow remains outstanding.
 
 ## Integration contract with FBVtoBLE
 
@@ -127,10 +126,11 @@ need to be implemented.
 - [x] Query SooperLooper loop parameters and decode the OSC response.
 - [ ] Implement an engine adapter so MIDI, web controls, and the audio engine
   do not depend directly on one looper implementation.
-- [ ] Receive and track SooperLooper state updates before mapping FBV events to
-  state-dependent operations such as play, stop, and clear.
-- [ ] Implement Record/Overdub, Play, Stop, Clear, Mute, and Solo for four
-  independent tracks, with explicit per-track state.
+- [x] Query SooperLooper state for four loops and display the states in the
+  local web interface.
+- [x] Add web controls for Record, Overdub, Trigger/Play, Pause, Mute, and
+  undo-all/Clear for each loop.
+- [ ] Map FBV events to state-dependent loop operations and add Solo.
 - [ ] Support the FBV channel 2 mapping for track selection/actions,
   pause/clear, undo/redo, Tap Tempo, sync-source toggle, and expression volume.
 - [ ] Implement first-track master timing, subsequent-track alignment,
@@ -161,11 +161,15 @@ need to be implemented.
 
 ### 8. Backend, web interface, and configuration
 
-- [ ] Implement the backend API and WebSocket event stream for track state,
+- [x] Implement the initial local HTTP API for track state, audio status, and
+  settings.
+- [ ] Implement a WebSocket/event stream for track state,
   tempo/position, sections, drummer controls, MIDI/BLE state, and diagnostics.
-- [ ] Build a responsive interface for mobile, tablet, and desktop.
-- [ ] Provide editable MIDI mappings, audio settings, drum settings, and
-  persistence with validated defaults and clear configuration errors.
+- [x] Build the first responsive four-loop panel for mobile, tablet, and
+  desktop.
+- [x] Provide persisted, validated ALSA/JACK and SooperLooper settings with
+  live device discovery.
+- [ ] Add editable MIDI mappings, drum settings, and richer system diagnostics.
 - [ ] Ensure web actions and physical pedal actions update the same application
   state and are reflected consistently in the interface.
 
@@ -174,8 +178,12 @@ need to be implemented.
 - [ ] Implement idempotent install, update, and uninstall workflows.
 - [x] Add an installer and systemd template for the BLE MIDI gateway; the
   service runs as the invoking user and starts after Bluetooth.
-- [ ] Create systemd services with correct startup ordering for audio, backend,
-  and engines; run services as unprivileged users.
+- [x] Add a user service that starts JACK before SooperLooper and stops JACK
+  with the engine.
+- [x] Add a local web service on port 80 and an Avahi hostname for
+  `looper-pi.local`.
+- [ ] Validate boot-time startup, service restart behavior, mDNS access, and
+  audio-device changes on the Raspberry Pi.
 - [ ] Add health checks, useful logs, and restart/recovery behavior without
   masking audio or MIDI failures.
 - [ ] Document backup/restore for configuration and user sample locations.
