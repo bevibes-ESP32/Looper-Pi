@@ -142,6 +142,12 @@ class WebServerTests(unittest.TestCase):
         self.assertIn(b'aria-controls="panel-drummer"', response)
         self.assertIn(b'aria-controls="panel-audio"', response)
         self.assertNotIn(b"Acc\xc3\xa8s r\xc3\xa9seau local", response)
+        body = response.split(b"\r\n\r\n", 1)[1]
+        looper_panel = body.split(b'id="panel-looper"', 1)[1].split(b"</section>", 1)[0]
+        audio_panel = body.split(b'id="panel-audio"', 1)[1].split(b"</section>", 1)[0]
+        self.assertIn(b'id="loop-settings-form"', looper_panel)
+        self.assertIn(b'id="loop-count"', looper_panel)
+        self.assertNotIn(b'id="loop-count"', audio_panel)
 
 
 if __name__ == "__main__":

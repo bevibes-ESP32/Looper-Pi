@@ -48,7 +48,7 @@ async function request(path, options = {}) {
 }
 
 function showMessage(message, isError = false) {
-  const element = document.querySelector("#audio-message");
+  const element = document.querySelector("#action-message");
   element.textContent = message;
   element.dataset.error = String(isError);
 }
@@ -245,30 +245,50 @@ async function sendLoopCommand(loop, action) {
 }
 
 async function saveAudioSettings(event) {
+  await persistSettings(event, true);
+}
+
+async function saveLoopSettings(event) {
+  await persistSettings(event, false);
+}
+
+async function persistSettings(event, includeAudioSettings) {
   event.preventDefault();
   if (serviceActive && !window.confirm(
     "Restarting JACK and SooperLooper will stop the audio engine and clear loops currently in memory. Continue?",
   )) {
     return;
   }
-  if (document.querySelector("#alsa-device").disabled) {
+  if (!includeAudioSettings && !currentSettings?.alsa_card_id) {
+    showMessage("Save an audio device in the Audio tab before applying the loop count.", true);
+    return;
+  }
+  if (includeAudioSettings && document.querySelector("#alsa-device").disabled) {
     showMessage("No duplex ALSA device is available.", true);
     return;
   }
-  const device = selectedCard();
-  const mixerControl = document.querySelector("#mixer-control").value;
-  const mixerValue = document.querySelector("#mixer-value").value;
-  const settings = {
-    alsa_card_id: device.cardId,
-    alsa_device: device.deviceNumber,
-    sample_rate: Number(document.querySelector("#sample-rate").value),
-    period_frames: Number(document.querySelector("#period-frames").value),
-    periods: Number(document.querySelector("#periods").value),
-    channels: Number(document.querySelector("#channels").value),
-    loop_count: Number(document.querySelector("#loop-count").value),
-    mixer_control: mixerControl,
-    mixer_value: mixerControl ? mixerValue : "",
-  };
+  let settings;
+  if (includeAudioSettings) {
+    const device = selectedCard();
+    const mixerControl = document.querySelector("#mixer-control").value;
+    const mixerValue = document.querySelector("#mixer-value").value;
+    settings = {
+      alsa_card_id: device.cardId,
+      alsa_device: device.deviceNumber,
+      sample_rate: Number(document.querySelector("#sample-rate").value),
+      period_frames: Number(document.querySelector("#period-frames").value),
+      periods: Number(document.querySelector("#periods").value),
+      channels: Number(document.querySelector("#channels").value),
+      loop_count: Number(document.querySelector("#loop-count").value),
+      mixer_control: mixerControl,
+      mixer_value: mixerControl ? mixerValue : "",
+    };
+  } else {
+    settings = {
+      ...currentSettings,
+      loop_count: Number(document.querySelector("#loop-count").value),
+    };
+  }
   showMessage("Saving settings and restarting the audio engine...");
   try {
     const result = await request("/api/config", {
@@ -302,6 +322,7 @@ async function stopAudio() {
 async function initialize() {
   setupTabs();
   document.querySelector("#audio-form").addEventListener("submit", saveAudioSettings);
+  document.querySelector("#loop-settings-form").addEventListener("submit", saveLoopSettings);
   document.querySelector("#stop-audio").addEventListener("click", stopAudio);
   document.querySelector("#alsa-device").addEventListener("change", () => {
     renderMixerControls(cards.find((card) => card.id === selectedCard().cardId), currentSettings);

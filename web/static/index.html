@@ -63,6 +63,19 @@
         </div>
         <span class="muted">Live loop status</span>
       </div>
+      <div class="looper-controls">
+        <form id="loop-settings-form" class="loop-settings-form">
+          <label class="field loop-count-field">
+            <span>Loop count</span>
+            <select id="loop-count" name="loop-count">
+              <option>1</option><option>2</option><option>3</option><option>4</option>
+              <option>5</option><option>6</option><option>7</option><option>8</option>
+            </select>
+          </label>
+          <button class="button button-primary" type="submit">Apply loop count</button>
+        </form>
+        <p class="muted loop-settings-note">Applying starts or restarts audio and clears loops currently in memory.</p>
+      </div>
       <div id="loops" class="loops-grid"></div>
     </section>
 
@@ -120,13 +133,6 @@
           </select>
         </label>
         <label class="field">
-          <span>Loop count</span>
-          <select id="loop-count" name="loop-count">
-            <option>1</option><option>2</option><option>3</option><option>4</option>
-            <option>5</option><option>6</option><option>7</option><option>8</option>
-          </select>
-        </label>
-        <label class="field">
           <span>ALSA mixer control (optional)</span>
           <select id="mixer-control" name="mixer-control"></select>
         </label>
@@ -140,8 +146,8 @@
         </div>
       </form>
       <p class="settings-note">Changing these settings restarts the audio engine and clears loops currently in memory.</p>
-      <p id="audio-message" class="message" aria-live="polite"></p>
     </section>
+    <p id="action-message" class="message global-message" aria-live="polite"></p>
   </main>
 </body>
 </html>
