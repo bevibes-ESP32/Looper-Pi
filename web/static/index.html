@@ -17,21 +17,43 @@
       </div>
     </div>
     <div class="header-right">
-      <div class="status-strip" aria-label="System status" aria-live="polite">
-        <div id="looper-indicator" class="status-item" data-state="unknown">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span class="status-name">SooperLooper</span>
-          <strong id="looper-status">Checking</strong>
+      <div class="header-metrics">
+        <div class="status-strip" aria-label="System status" aria-live="polite">
+          <div id="looper-indicator" class="status-item" data-state="unknown">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-name">SooperLooper</span>
+            <strong id="looper-status">Checking</strong>
+          </div>
+          <div id="drummer-indicator" class="status-item" data-state="offline">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-name">Drummer</span>
+            <strong id="drummer-status">Not installed</strong>
+          </div>
+          <div id="jack-indicator" class="status-item" data-state="unknown">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-name">JACK</span>
+            <strong id="jack-status">Checking</strong>
+          </div>
         </div>
-        <div id="drummer-indicator" class="status-item" data-state="offline">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span class="status-name">Drummer</span>
-          <strong id="drummer-status">Not installed</strong>
-        </div>
-        <div id="jack-indicator" class="status-item" data-state="unknown">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span class="status-name">JACK</span>
-          <strong id="jack-status">Checking</strong>
+        <div class="resource-meters" role="group" aria-label="System resources">
+          <div id="cpu-meter" class="resource-meter" data-state="unknown">
+            <div class="resource-meter-heading">
+              <span class="resource-meter-name">CPU TOTAL</span>
+              <strong id="cpu-value">--%</strong>
+            </div>
+            <progress id="cpu-gauge" class="resource-gauge" max="100" value="0"
+                      aria-label="Total CPU usage"></progress>
+            <span id="cpu-detail" class="resource-meter-detail">Red above 80%</span>
+          </div>
+          <div id="memory-meter" class="resource-meter" data-state="unknown">
+            <div class="resource-meter-heading">
+              <span class="resource-meter-name">MEMORY</span>
+              <strong id="memory-value">--%</strong>
+            </div>
+            <progress id="memory-gauge" class="resource-gauge" max="100" value="0"
+                      aria-label="Memory usage"></progress>
+            <span id="memory-detail" class="resource-meter-detail">Waiting for reading</span>
+          </div>
         </div>
       </div>
       <p id="last-updated" class="updated-label">Waiting for system status</p>

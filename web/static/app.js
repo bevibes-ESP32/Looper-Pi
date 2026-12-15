@@ -2,6 +2,8 @@
 
 const requestHeader = { "X-Looper-Pi-Request": "web-ui" };
 const STATUS_REFRESH_INTERVAL_MS = 1500;
+const CPU_ALERT_THRESHOLD_PERCENT = 80;
+const MEMORY_ALERT_THRESHOLD_PERCENT = 90;
 const LOOP_ANIMATING_STATES = new Set([
   "Recording",
   "Waiting to stop",
@@ -315,6 +317,63 @@ function formatLoopTime(seconds) {
   return `${String(minutes).padStart(2, "0")}:${remainder}`;
 }
 
+function updateSystemMeters(resources) {
+  updateSystemMeter(
+    "cpu",
+    resources?.cpu,
+    CPU_ALERT_THRESHOLD_PERCENT,
+    `Realtime alert above ${CPU_ALERT_THRESHOLD_PERCENT}%`,
+  );
+  updateSystemMeter(
+    "memory",
+    resources?.memory,
+    MEMORY_ALERT_THRESHOLD_PERCENT,
+    `Red above ${MEMORY_ALERT_THRESHOLD_PERCENT}%`,
+  );
+}
+
+function updateSystemMeter(name, metrics, alertThreshold, idleMessage) {
+  const meter = document.querySelector(`#${name}-meter`);
+  const gauge = document.querySelector(`#${name}-gauge`);
+  const valueLabel = document.querySelector(`#${name}-value`);
+  const detail = document.querySelector(`#${name}-detail`);
+  const percent = metrics?.percent;
+  const hasValue = typeof percent === "number" && Number.isFinite(percent);
+  let state = "unknown";
+  if (hasValue) state = percent > alertThreshold ? "alert" : "normal";
+
+  meter.dataset.state = state;
+  gauge.value = hasValue ? Math.max(0, Math.min(percent, 100)) : 0;
+  valueLabel.textContent = hasValue ? `${percent.toFixed(1)}%` : "--%";
+  meter.title = metrics?.error || "";
+
+  if (name === "memory") {
+    const hasAmounts = Number.isFinite(metrics?.used_bytes)
+      && Number.isFinite(metrics?.total_bytes);
+    detail.textContent = hasAmounts
+      ? `${formatMemory(metrics.used_bytes)} / ${formatMemory(metrics.total_bytes)}`
+      : metrics?.error ? "Unavailable" : "Waiting for reading";
+    gauge.setAttribute(
+      "aria-valuetext",
+      hasValue ? `Memory usage ${percent.toFixed(1)} percent` : "Memory usage unavailable",
+    );
+    return;
+  }
+
+  detail.textContent = hasValue ? idleMessage : metrics?.error ? "Unavailable" : "Sampling…";
+  gauge.setAttribute(
+    "aria-valuetext",
+    hasValue ? `Total CPU usage ${percent.toFixed(1)} percent` : "Total CPU usage unavailable",
+  );
+}
+
+function formatMemory(bytes) {
+  const gibibytes = bytes / (1024 ** 3);
+  return gibibytes >= 1
+    ? `${gibibytes.toFixed(1)} GB`
+    : `${Math.round(bytes / (1024 ** 2))} MB`;
+}
+
 async function refreshStatus() {
   try {
     const status = await request("/api/status");
@@ -338,6 +397,7 @@ async function refreshStatus() {
           : { label: status.jack.state, state: "unknown" };
     setHeaderStatus("looper", looperStatus);
     setHeaderStatus("jack", jackStatus);
+    updateSystemMeters(status.system_resources);
     const systemError = status.audio_service.error || status.jack.error;
     if (systemError) showMessage(systemError, true);
     else showMessage("");
@@ -347,6 +407,7 @@ async function refreshStatus() {
   } catch (error) {
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
+    updateSystemMeters(null);
     showMessage(error.message, true);
   }
 }

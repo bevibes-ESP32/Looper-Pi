@@ -142,6 +142,8 @@ The first local control panel provides:
   Pause/Resume, Mute, and Clear actions.
 - Live per-loop timeline progress, interpolated in the browser between status
   updates to keep animation work off the Raspberry Pi.
+- CPU and memory meters in the header, with red alerts above 80% CPU and 90%
+  memory use.
 - ALSA full-duplex device selection, available mixer controls, and JACK sample
   rate/buffer configuration.
 - Audio service status and configuration diagnostics.

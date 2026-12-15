@@ -7,6 +7,8 @@ import json
 import os
 import socket
 import subprocess
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,13 @@ WEB_ROOT = Path(__file__).resolve().parent / "static"
 SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
 AUDIO_SERVICE = "looper-pi-audio.service"
 MAX_BODY_SIZE = 8192
+PROC_STAT_PATH = Path("/proc/stat")
+PROC_MEMINFO_PATH = Path("/proc/meminfo")
+CPU_SAMPLE_MIN_INTERVAL_SECONDS = 0.75
+_cpu_sample_lock = threading.Lock()
+_previous_cpu_counters: tuple[int, ...] | None = None
+_previous_cpu_sample_time: float | None = None
+_last_cpu_percent: float | None = None
 LOOP_STATES = {
     -1: "Unknown",
     0: "Off",
@@ -62,6 +71,96 @@ ALLOWED_HOSTS = {
     "::1",
     socket.gethostname().lower(),
 }
+
+
+def _parse_cpu_counters(contents: str) -> tuple[int, ...]:
+    for line in contents.splitlines():
+        fields = line.split()
+        if not fields or fields[0] != "cpu":
+            continue
+        if len(fields) < 5:
+            raise ValueError("Aggregate CPU counters in /proc/stat are incomplete.")
+        counters = [int(value) for value in fields[1:9]]
+        counters.extend([0] * (8 - len(counters)))
+        return tuple(counters)
+    raise ValueError("Aggregate CPU counters are unavailable in /proc/stat.")
+
+
+def _cpu_percent_from_counters(
+    previous: tuple[int, ...] | None,
+    current: tuple[int, ...],
+) -> float | None:
+    if previous is None:
+        return None
+    total_delta = sum(current) - sum(previous)
+    idle_delta = current[3] + current[4] - previous[3] - previous[4]
+    busy_delta = total_delta - idle_delta
+    if total_delta <= 0 or busy_delta < 0 or busy_delta > total_delta:
+        return None
+    return round(busy_delta * 100 / total_delta, 1)
+
+
+def _cpu_metrics() -> dict[str, Any]:
+    global _last_cpu_percent, _previous_cpu_counters, _previous_cpu_sample_time
+
+    try:
+        with _cpu_sample_lock:
+            sample_time = time.monotonic()
+            if (
+                _previous_cpu_sample_time is not None
+                and sample_time - _previous_cpu_sample_time
+                < CPU_SAMPLE_MIN_INTERVAL_SECONDS
+            ):
+                return {"percent": _last_cpu_percent}
+
+            counters = _parse_cpu_counters(
+                PROC_STAT_PATH.read_text(encoding="ascii")
+            )
+            _last_cpu_percent = _cpu_percent_from_counters(
+                _previous_cpu_counters,
+                counters,
+            )
+            _previous_cpu_counters = counters
+            _previous_cpu_sample_time = sample_time
+            return {"percent": _last_cpu_percent}
+    except (OSError, ValueError) as exc:
+        return {"percent": None, "error": str(exc)}
+
+
+def _parse_memory_metrics(contents: str) -> dict[str, Any]:
+    values: dict[str, int] = {}
+    for line in contents.splitlines():
+        name, separator, raw_value = line.partition(":")
+        if separator and name in ("MemTotal", "MemAvailable"):
+            fields = raw_value.split()
+            if len(fields) != 2 or fields[1] != "kB":
+                raise ValueError(f"{name} in /proc/meminfo has an invalid format.")
+            values[name] = int(fields[0])
+
+    if "MemTotal" not in values or "MemAvailable" not in values:
+        raise ValueError("MemTotal or MemAvailable is missing from /proc/meminfo.")
+    total_kib = values["MemTotal"]
+    if total_kib <= 0:
+        raise ValueError("MemTotal in /proc/meminfo must be positive.")
+    available_kib = min(total_kib, max(0, values["MemAvailable"]))
+    used_kib = total_kib - available_kib
+    return {
+        "percent": round(used_kib * 100 / total_kib, 1),
+        "used_bytes": used_kib * 1024,
+        "total_bytes": total_kib * 1024,
+    }
+
+
+def _memory_metrics() -> dict[str, Any]:
+    try:
+        contents = PROC_MEMINFO_PATH.read_text(encoding="ascii")
+        return _parse_memory_metrics(contents)
+    except (OSError, ValueError) as exc:
+        return {"percent": None, "error": str(exc)}
+
+
+def _system_resources() -> dict[str, dict[str, Any]]:
+    return {"cpu": _cpu_metrics(), "memory": _memory_metrics()}
 
 
 def _is_local_address(address: str) -> bool:
@@ -378,6 +477,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "audio_service": service,
             "jack": jack,
             "loops": loops,
+            "system_resources": _system_resources(),
             "settings": settings,
         }
 

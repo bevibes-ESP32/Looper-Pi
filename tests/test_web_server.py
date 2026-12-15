@@ -11,6 +11,9 @@ from web.server import (
     _jack_state,
     _is_local_address,
     _looper_states,
+    _cpu_percent_from_counters,
+    _parse_cpu_counters,
+    _parse_memory_metrics,
     create_server,
 )
 
@@ -110,6 +113,44 @@ class WebServerTests(unittest.TestCase):
         self.assertIn("loop_pos is unavailable", loops[1]["timeline_error"])
         self.assertTrue(client.closed)
 
+    def test_cpu_usage_is_calculated_from_total_cpu_counters(self):
+        previous = _parse_cpu_counters("cpu 100 10 20 800 30 2 3 0 50 2\n")
+        current = _parse_cpu_counters("cpu 150 12 28 900 32 4 5 1 60 3\n")
+
+        self.assertAlmostEqual(
+            _cpu_percent_from_counters(previous, current),
+            38.9,
+            places=1,
+        )
+
+    def test_memory_usage_uses_memavailable_and_reports_used_and_total_bytes(self):
+        metrics = _parse_memory_metrics(
+            "MemTotal:       1048576 kB\n"
+            "MemAvailable:    524288 kB\n"
+        )
+
+        self.assertEqual(metrics["percent"], 50.0)
+        self.assertEqual(metrics["used_bytes"], 536870912)
+        self.assertEqual(metrics["total_bytes"], 1073741824)
+
+    def test_status_includes_system_resources_and_skips_inactive_looper_queries(self):
+        handler = object.__new__(LooperRequestHandler)
+        resources = {
+            "cpu": {"percent": 42.0},
+            "memory": {"percent": 67.0, "used_bytes": 670, "total_bytes": 1000},
+        }
+        with (
+            patch("web.server.load_settings", return_value={"loop_count": 2}),
+            patch("web.server._service_state", return_value={"state": "inactive"}),
+            patch("web.server._jack_state", return_value={"state": "stopped"}),
+            patch("web.server._looper_states", return_value=[]) as looper_states,
+            patch("web.server._system_resources", return_value=resources),
+        ):
+            status = handler._status()
+
+        self.assertEqual(status["system_resources"], resources)
+        looper_states.assert_called_once_with(2, audio_active=False)
+
     def test_action_mapping_uses_documented_engine_commands(self):
         self.assertEqual(LOOP_ACTIONS["play"], "trigger")
         self.assertEqual(LOOP_ACTIONS["pause"], "pause")
@@ -183,6 +224,9 @@ class WebServerTests(unittest.TestCase):
         self.assertIn(b'aria-controls="panel-looper"', response)
         self.assertIn(b'aria-controls="panel-drummer"', response)
         self.assertIn(b'aria-controls="panel-audio"', response)
+        self.assertIn(b'id="cpu-meter"', response)
+        self.assertIn(b'id="memory-meter"', response)
+        self.assertIn(b"Red above 80%", response)
         self.assertNotIn(b"Acc\xc3\xa8s r\xc3\xa9seau local", response)
         body = response.split(b"\r\n\r\n", 1)[1]
         looper_panel = body.split(b'id="panel-looper"', 1)[1].split(b"</section>", 1)[0]
