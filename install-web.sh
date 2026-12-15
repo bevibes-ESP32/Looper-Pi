@@ -67,7 +67,7 @@ if [[ ! -t 0 ]]; then
     fail "Run this installer from an interactive Raspberry Pi terminal."
 fi
 
-for command_name in apt-get bash cp dirname grep id install loginctl mkdir mktemp mv python3 rm sudo systemctl systemd-escape tr; do
+for command_name in apt-get bash cp dirname grep id install loginctl mkdir mktemp mv python3 rm sudo systemctl tr; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
         fail "Required command not found: $command_name"
     fi
@@ -89,7 +89,7 @@ done
 SERVICE_USER="$(id -un)"
 SERVICE_GROUP="$(id -gn)"
 SERVICE_UID="$(id -u)"
-CONFIG_PATH="$(systemd-escape --path "$HOME/.config/looper-pi")"
+CONFIG_PATH="$HOME/.config/looper-pi"
 if ! id -nG "$SERVICE_USER" | tr ' ' '\n' | grep -Fxq audio; then
     fail "The account $SERVICE_USER must belong to the audio group."
 fi
@@ -268,18 +268,25 @@ fi
 
 python3 - <<'PY'
 from http.client import HTTPConnection
+import time
 
-connection = HTTPConnection("127.0.0.1", 80, timeout=5)
-try:
-    connection.request("GET", "/", headers={"Host": "looper-pi.local"})
-    response = connection.getresponse()
-    body = response.read(65536)
+for attempt in range(10):
+    connection = HTTPConnection("127.0.0.1", 80, timeout=5)
+    try:
+        connection.request("GET", "/", headers={"Host": "looper-pi.local"})
+        response = connection.getresponse()
+        body = response.read(65536)
+    except OSError as exc:
+        if attempt == 9:
+            raise SystemExit(f"Web interface did not accept connections: {exc}") from exc
+        time.sleep(1)
+        continue
+    finally:
+        connection.close()
+
     if response.status != 200 or b"<title>Looper Pi</title>" not in body:
-        raise SystemExit(
-            f"Web interface health check failed: HTTP {response.status}"
-        )
-finally:
-    connection.close()
+        raise SystemExit(f"Web interface health check failed: HTTP {response.status}")
+    break
 PY
 
 echo
