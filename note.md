@@ -1,8 +1,10 @@
-[ ] compteur de xrun dans l'interface web
-[ ] acces console dans l'interface web
-[ ] page de configuration de SooperLooper en popup 
-[ ] gestion des entrees/sorties alsa/jack
-[ ] latence theorique dans l'interface web
-[ ] vu metre pour l'entree, chaque piste sooperlooper, drummer et global
-[ ] fader volume pour chaque piste sooper looper
-[ ] bouton rotatif pan de chaque piste sooper looper
+# Notes
+
+- [ ] Compteur de xrun dans l'interface web
+- [ ] Accès console dans l'interface web
+- [ ] Page de configuration de SooperLooper en popup
+- [ ] Gestion des entrées/sorties ALSA/JACK
+- [ ] Latence théorique dans l'interface web
+- [ ] Vu-mètre pour l'entrée, chaque piste SooperLooper, le drummer et le global
+- [ ] Fader de volume pour chaque piste SooperLooper
+- [ ] Bouton rotatif de pan pour chaque piste SooperLooper
