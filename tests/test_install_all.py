@@ -15,6 +15,12 @@ class InstallAllTests(unittest.TestCase):
         self.assertIn("ble-midi|sooperlooper|web-interface|drummer)", installer)
         self.assertIn("Refresh installer files and resume from '$stage'", installer)
         self.assertIn("--repair cannot run during system audio preparation", installer)
+        refresh_branch = installer.split(
+            'if [[ "$REFRESH_INSTALLERS" != true ]]; then',
+            1,
+        )[1].split('mkdir -p "$CACHE_DIR"', 1)[0]
+        self.assertIn("local_sources=false", refresh_branch)
+        self.assertIn('download_installer "$name"', installer)
         self.assertIn(
             "install-sooperlooper.sh install-web.sh install-drummer.sh",
             installer,

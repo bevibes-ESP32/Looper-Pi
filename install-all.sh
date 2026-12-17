@@ -124,12 +124,16 @@ prepare_installers() {
         echo "Refreshing the installer cache to include newly added components."
     fi
 
-    for name in "${names[@]}"; do
-        if [[ ! -f "$SCRIPT_DIR/$name" ]]; then
-            local_sources=false
-            break
-        fi
-    done
+    if [[ "$REFRESH_INSTALLERS" != true ]]; then
+        for name in "${names[@]}"; do
+            if [[ ! -f "$SCRIPT_DIR/$name" ]]; then
+                local_sources=false
+                break
+            fi
+        done
+    else
+        local_sources=false
+    fi
 
     mkdir -p "$CACHE_DIR"
     TEMP_DOWNLOAD_DIR="$(mktemp -d "$CACHE_DIR/download.XXXXXX")"
