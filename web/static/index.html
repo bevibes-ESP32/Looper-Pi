@@ -19,21 +19,27 @@
     <div class="header-right">
       <div class="header-metrics">
         <div class="status-strip" aria-label="System status" aria-live="polite">
-          <div id="looper-indicator" class="status-item" data-state="unknown">
+          <button id="looper-indicator" class="status-item" data-state="unknown"
+                  type="button" aria-label="SooperLooper audio service" disabled>
             <span class="status-dot" aria-hidden="true"></span>
             <span class="status-name">SooperLooper</span>
             <strong id="looper-status">Checking</strong>
-          </div>
-          <div id="drummer-indicator" class="status-item" data-state="offline">
+            <span id="looper-action" class="status-action">—</span>
+          </button>
+          <button id="drummer-indicator" class="status-item" data-state="offline"
+                  type="button" aria-label="Drummer service not installed" disabled>
             <span class="status-dot" aria-hidden="true"></span>
             <span class="status-name">Drummer</span>
             <strong id="drummer-status">Not installed</strong>
-          </div>
-          <div id="jack-indicator" class="status-item" data-state="unknown">
+            <span class="status-action">—</span>
+          </button>
+          <button id="jack-indicator" class="status-item" data-state="unknown"
+                  type="button" aria-label="JACK audio service" disabled>
             <span class="status-dot" aria-hidden="true"></span>
             <span class="status-name">JACK</span>
             <strong id="jack-status">Checking</strong>
-          </div>
+            <span id="jack-action" class="status-action">—</span>
+          </button>
         </div>
         <div class="resource-meters" role="group" aria-label="System resources">
           <div id="cpu-meter" class="resource-meter" data-state="unknown">
@@ -191,39 +197,5 @@
     </section>
     <p id="action-message" class="message global-message" aria-live="polite"></p>
   </main>
-  <dialog id="loop-settings-dialog" class="loop-settings-dialog"
-          aria-labelledby="loop-settings-title">
-    <form id="track-settings-form">
-      <header class="dialog-heading">
-        <div>
-          <p class="eyebrow">TRACK MIX</p>
-          <h2 id="loop-settings-title">Loop settings</h2>
-        </div>
-        <button id="close-loop-settings" class="dialog-close" type="button"
-                aria-label="Close loop settings">×</button>
-      </header>
-      <label class="field track-volume-field">
-        <span>Volume <output id="track-volume-value" for="track-volume">100%</output></span>
-        <input id="track-volume" type="range" min="0" max="1" step="0.01" value="1">
-      </label>
-      <div class="pan-control">
-        <span class="pan-control-label">Pan</span>
-        <button id="track-pan-knob" class="pan-knob" type="button" role="slider"
-                aria-label="Loop pan" aria-valuemin="0" aria-valuemax="1"
-                aria-valuenow="0.5" aria-valuetext="Center">
-          <span class="pan-knob-marker" aria-hidden="true"></span>
-        </button>
-        <output id="track-pan-value" for="track-pan-knob">Center</output>
-        <span class="pan-control-hint">Drag vertically or use arrow keys</span>
-      </div>
-      <p class="dialog-note">
-        SooperLooper applies these changes immediately. They reset when the audio engine restarts.
-      </p>
-      <div class="dialog-actions">
-        <button id="cancel-loop-settings" class="button button-secondary" type="button">Cancel</button>
-        <button class="button button-primary" type="submit">Apply settings</button>
-      </div>
-    </form>
-  </dialog>
 </body>
 </html>

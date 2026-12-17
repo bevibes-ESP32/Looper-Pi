@@ -29,7 +29,13 @@ const LOOP_PALETTE = shuffleLoopPalette([
 let cards = [];
 let currentSettings = null;
 let serviceActive = false;
-let activeSettingsLoop = null;
+let audioServiceState = "unknown";
+let audioServiceBusy = false;
+let serviceGeneration = 0;
+const loopMixSettings = new Map();
+const loopMixLoading = new Set();
+const loopMixErrors = new Map();
+const loopMixSaving = new Set();
 
 function shuffleLoopPalette(palette) {
   for (let index = palette.length - 1; index > 0; index -= 1) {
@@ -226,6 +232,7 @@ function createLoopCard(loopIndex) {
   timelineTime.className = "loop-timeline-time";
   timeline.append(timelineLabel, timelineTime);
 
+  const mixControls = createLoopMixControls(loopIndex);
   const message = document.createElement("p");
   message.className = "loop-state loop-error";
   const actions = document.createElement("div");
@@ -237,22 +244,87 @@ function createLoopCard(loopIndex) {
     ["pause", "Pause / Resume"],
     ["mute", "Mute"],
     ["clear", "Clear"],
-    ["settings", "Mix"],
   ];
   for (const [action, label] of buttons) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = `button ${action === "clear" ? "button-danger" : "button-secondary"}`;
+    button.className = `button loop-command-button ${action === "clear" ? "button-danger" : "button-secondary"}`;
     button.textContent = label;
     button.disabled = !serviceActive;
-    button.addEventListener("click", () => {
-      if (action === "settings") openLoopSettings(loopIndex);
-      else sendLoopCommand(loopIndex, action);
-    });
+    button.addEventListener("click", () => sendLoopCommand(loopIndex, action));
     actions.append(button);
   }
-  card.append(progressFill, heading, timeline, message, actions);
+  card.append(progressFill, heading, timeline, mixControls, message, actions);
+  syncLoopMixControls(card);
   return card;
+}
+
+function createLoopMixControls(loopIndex) {
+  const controls = document.createElement("section");
+  controls.className = "loop-mix-controls";
+  controls.setAttribute("aria-label", `Loop ${loopIndex + 1} mix controls`);
+
+  const volumeField = document.createElement("label");
+  volumeField.className = "field track-volume-field";
+  const volumeLabel = document.createElement("span");
+  volumeLabel.textContent = "Volume";
+  const volumeValue = document.createElement("output");
+  volumeValue.className = "loop-volume-value";
+  volumeValue.textContent = "--%";
+  volumeLabel.append(volumeValue);
+  const volume = document.createElement("input");
+  volume.className = "loop-volume";
+  volume.type = "range";
+  volume.min = "0";
+  volume.max = "1";
+  volume.step = "0.01";
+  volume.value = "1";
+  volume.setAttribute("aria-label", `Loop ${loopIndex + 1} volume`);
+  volume.addEventListener("input", () => {
+    volumeValue.textContent = `${Math.round(Number(volume.value) * 100)}%`;
+    volume.closest(".loop-card").dataset.mixDirty = "true";
+  });
+  volumeField.append(volumeLabel, volume);
+
+  const panControl = document.createElement("div");
+  panControl.className = "pan-control";
+  const panLabel = document.createElement("span");
+  panLabel.className = "pan-control-label";
+  panLabel.textContent = "Pan";
+  const panKnob = document.createElement("button");
+  panKnob.className = "pan-knob loop-pan-knob";
+  panKnob.type = "button";
+  panKnob.setAttribute("role", "slider");
+  panKnob.setAttribute("aria-label", `Loop ${loopIndex + 1} pan`);
+  panKnob.setAttribute("aria-valuemin", "0");
+  panKnob.setAttribute("aria-valuemax", "1");
+  panKnob.setAttribute("aria-valuenow", "0.5");
+  panKnob.setAttribute("aria-valuetext", "Center");
+  const marker = document.createElement("span");
+  marker.className = "pan-knob-marker";
+  marker.setAttribute("aria-hidden", "true");
+  panKnob.append(marker);
+  setupPanKnob(panKnob);
+
+  const panValue = document.createElement("output");
+  panValue.className = "loop-pan-value";
+  panValue.textContent = "Center";
+  const panHint = document.createElement("span");
+  panHint.className = "pan-control-hint";
+  panHint.textContent = "Drag or use arrow keys";
+  panControl.append(panLabel, panKnob, panValue, panHint);
+
+  const status = document.createElement("p");
+  status.className = "loop-mix-status";
+  status.setAttribute("aria-live", "polite");
+  const apply = document.createElement("button");
+  apply.className = "button button-primary loop-mix-apply";
+  apply.type = "button";
+  apply.textContent = "Apply mix";
+  apply.addEventListener("click", () => saveLoopMixSettings(loopIndex));
+
+  controls.append(volumeField, panControl, status, apply);
+  return controls;
 }
 
 function updateLoopCard(card, loop) {
@@ -307,9 +379,10 @@ function updateLoopCard(card, loop) {
     timelineTime.textContent = nextTimelineTime;
   }
 
-  for (const button of card.querySelectorAll("button")) {
+  for (const button of card.querySelectorAll(".loop-command-button")) {
     button.disabled = !serviceActive || loop.state === "Unavailable";
   }
+  syncLoopMixControls(card, loop);
 }
 
 function progressFillScale(fill) {
@@ -422,15 +495,14 @@ function panPositionLabel(value) {
     : `R ${Math.round((value - 0.5) * 200)}%`;
 }
 
-function setPanControl(value) {
+function setPanControl(knob, value) {
   const numericValue = Number(value);
   if (!Number.isFinite(numericValue)) return;
   const pan = Math.max(0, Math.min(1, numericValue));
-  const knob = document.querySelector("#track-pan-knob");
   const label = panPositionLabel(pan);
   knob.setAttribute("aria-valuenow", pan.toFixed(2));
   knob.setAttribute("aria-valuetext", label);
-  document.querySelector("#track-pan-value").textContent = label;
+  knob.closest(".pan-control").querySelector("output").textContent = label;
 
   const marker = knob.querySelector(".pan-knob-marker");
   for (const animation of marker.getAnimations()) animation.cancel();
@@ -440,54 +512,119 @@ function setPanControl(value) {
   );
 }
 
-async function openLoopSettings(loopIndex) {
-  try {
-    const settings = await request(`/api/looper/settings?loop=${loopIndex}`);
-    activeSettingsLoop = settings.loop;
-    const volume = document.querySelector("#track-volume");
+function syncLoopMixControls(card, loop = null) {
+  const loopIndex = Number(card.dataset.loopIndex);
+  const settings = loopMixSettings.get(loopIndex);
+  const loading = loopMixLoading.has(loopIndex);
+  const error = loopMixErrors.get(loopIndex);
+  const saving = loopMixSaving.has(loopIndex);
+  const unavailable = loop?.state === "Unavailable";
+  const volume = card.querySelector(".loop-volume");
+  const volumeValue = card.querySelector(".loop-volume-value");
+  const panKnob = card.querySelector(".loop-pan-knob");
+  const apply = card.querySelector(".loop-mix-apply");
+  const status = card.querySelector(".loop-mix-status");
+
+  if (settings && card.dataset.mixLoaded !== "true" && card.dataset.mixDirty !== "true") {
     volume.value = String(settings.wet);
-    document.querySelector("#track-volume-value").textContent =
-      `${Math.round(settings.wet * 100)}%`;
-    document.querySelector("#loop-settings-title").textContent =
-      `Loop ${settings.loop + 1} mix`;
-    setPanControl(settings.pan);
-    document.querySelector("#loop-settings-dialog").showModal();
-  } catch (error) {
-    showMessage(error.message, true);
+    volumeValue.textContent = `${Math.round(settings.wet * 100)}%`;
+    setPanControl(panKnob, settings.pan);
+    card.dataset.mixLoaded = "true";
+  }
+
+  const canEdit = serviceActive && !unavailable && Boolean(settings) && !saving;
+  volume.disabled = !canEdit;
+  panKnob.disabled = !canEdit;
+  apply.disabled = !canEdit;
+  if (!serviceActive) {
+    status.textContent = "Start the audio engine to edit mix.";
+  } else if (unavailable) {
+    status.textContent = "Loop controls unavailable.";
+  } else if (loading) {
+    status.textContent = "Loading mix settings…";
+  } else if (error) {
+    status.textContent = `Mix settings unavailable: ${error}`;
+  } else if (saving) {
+    status.textContent = "Applying mix…";
+  } else if (settings && card.dataset.mixDirty === "true") {
+    status.textContent = "Unapplied changes";
+  } else if (settings) {
+    status.textContent = "Mix ready";
+  } else {
+    status.textContent = "Loading mix settings…";
+  }
+
+  if (serviceActive && !unavailable && !settings && !loading && !error) {
+    void loadLoopSettings(loopIndex);
   }
 }
 
-async function saveTrackSettings(event) {
-  event.preventDefault();
-  if (activeSettingsLoop === null) return;
-  const pan = Number(document.querySelector("#track-pan-knob").getAttribute("aria-valuenow"));
-  const wet = Number(document.querySelector("#track-volume").value);
+async function loadLoopSettings(loopIndex) {
+  const generation = serviceGeneration;
+  loopMixLoading.add(loopIndex);
+  const card = document.querySelector(`.loop-card[data-loop-index="${loopIndex}"]`);
+  if (card) syncLoopMixControls(card);
   try {
-    await request("/api/looper/settings", {
+    const settings = await request(`/api/looper/settings?loop=${loopIndex}`);
+    if (generation === serviceGeneration) loopMixSettings.set(loopIndex, settings);
+  } catch (error) {
+    if (generation === serviceGeneration) loopMixErrors.set(loopIndex, error.message);
+  } finally {
+    if (generation === serviceGeneration) {
+      loopMixLoading.delete(loopIndex);
+      const currentCard = document.querySelector(
+        `.loop-card[data-loop-index="${loopIndex}"]`,
+      );
+      if (currentCard) syncLoopMixControls(currentCard);
+    }
+  }
+}
+
+async function saveLoopMixSettings(loopIndex) {
+  const card = document.querySelector(`.loop-card[data-loop-index="${loopIndex}"]`);
+  if (!card || !loopMixSettings.has(loopIndex) || loopMixSaving.has(loopIndex)) return;
+  const pan = Number(card.querySelector(".loop-pan-knob").getAttribute("aria-valuenow"));
+  const wet = Number(card.querySelector(".loop-volume").value);
+  const generation = serviceGeneration;
+  loopMixSaving.add(loopIndex);
+  syncLoopMixControls(card);
+  try {
+    const settings = await request("/api/looper/settings", {
       method: "POST",
-      body: JSON.stringify({ loop: activeSettingsLoop, wet, pan }),
+      body: JSON.stringify({ loop: loopIndex, wet, pan }),
     });
-    document.querySelector("#loop-settings-dialog").close();
-    showMessage(`Loop ${activeSettingsLoop + 1} mix settings applied.`);
-    await refreshStatus();
+    if (generation === serviceGeneration) {
+      loopMixSettings.set(loopIndex, settings);
+      card.dataset.mixDirty = "false";
+      card.dataset.mixLoaded = "false";
+      showMessage(`Loop ${loopIndex + 1} mix settings applied.`);
+    }
   } catch (error) {
     showMessage(error.message, true);
+  } finally {
+    if (generation === serviceGeneration) {
+      loopMixSaving.delete(loopIndex);
+      syncLoopMixControls(card);
+    }
   }
 }
 
 async function refreshStatus() {
   try {
     const status = await request("/api/status");
-    const active = status.audio_service.state === "active";
-    serviceActive = active;
-    const audioServiceState = status.audio_service.state.toLowerCase();
-    const looperStatus = audioServiceState === "active"
+    const serviceState = status.audio_service.state.toLowerCase();
+    setAudioServiceState(serviceState);
+    const looperStatus = serviceState === "active"
       ? { label: "Running", state: "running" }
-      : audioServiceState === "inactive"
+      : serviceState === "inactive"
         ? { label: "Stopped", state: "stopped" }
-        : audioServiceState === "failed"
+        : serviceState === "failed"
           ? { label: "Error", state: "error" }
-          : { label: "Unknown", state: "unknown" };
+          : serviceState === "activating"
+            ? { label: "Starting", state: "unknown" }
+            : serviceState === "deactivating"
+              ? { label: "Stopping", state: "unknown" }
+              : { label: "Unknown", state: "unknown" };
     const jackState = status.jack.state.toLowerCase();
     const jackStatus = jackState.includes("started")
       ? { label: "Running", state: "running" }
@@ -507,11 +644,62 @@ async function refreshStatus() {
     document.querySelector("#last-updated").textContent =
       `Last updated ${new Date().toLocaleTimeString()}`;
   } catch (error) {
+    setAudioServiceState("unknown");
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     updateSystemMeters(null);
     updateXrunMeter(null);
     showMessage(error.message, true);
+  }
+}
+
+function setAudioServiceState(state) {
+  const nextActive = state === "active";
+  if (nextActive !== serviceActive) {
+    resetLoopMixSettings();
+  }
+  serviceActive = nextActive;
+  audioServiceState = state;
+  updateServiceButtons();
+  for (const card of document.querySelectorAll(".loop-card")) {
+    syncLoopMixControls(card);
+  }
+}
+
+function resetLoopMixSettings() {
+  serviceGeneration += 1;
+  loopMixSettings.clear();
+  loopMixLoading.clear();
+  loopMixErrors.clear();
+  loopMixSaving.clear();
+  for (const card of document.querySelectorAll(".loop-card")) {
+    card.dataset.mixLoaded = "false";
+    card.dataset.mixDirty = "false";
+  }
+}
+
+function updateServiceButtons() {
+  const action = audioServiceState === "active"
+    ? "STOP"
+    : ["inactive", "failed"].includes(audioServiceState)
+      ? "START"
+      : audioServiceState === "activating"
+        ? "STARTING"
+        : audioServiceState === "deactivating"
+          ? "STOPPING"
+          : "—";
+  const canToggle = ["active", "inactive", "failed"].includes(audioServiceState);
+  for (const name of ["looper", "jack"]) {
+    const button = document.querySelector(`#${name}-indicator`);
+    const actionLabel = document.querySelector(`#${name}-action`);
+    button.disabled = audioServiceBusy || !canToggle;
+    actionLabel.textContent = audioServiceBusy ? "WAIT" : action;
+    const stateLabel = audioServiceState === "active" ? "running" : audioServiceState;
+    button.setAttribute(
+      "aria-label",
+      `${action === "STOP" ? "Stop" : "Start"} the combined JACK and SooperLooper audio service; currently ${stateLabel}.`,
+    );
+    button.title = `${action === "STOP" ? "Stop" : "Start"} JACK and SooperLooper together`;
   }
 }
 
@@ -589,6 +777,7 @@ async function persistSettings(event, includeAudioSettings) {
       method: "POST",
       body: JSON.stringify({ settings }),
     });
+    resetLoopMixSettings();
     currentSettings = result.settings;
     showMessage("Settings saved; JACK and SooperLooper are running.");
     await refreshStatus();
@@ -597,41 +786,46 @@ async function persistSettings(event, includeAudioSettings) {
   }
 }
 
-async function stopAudio() {
-  if (!window.confirm(
-    "Stop JACK and SooperLooper? Loops in memory will be lost. The service will remain enabled for the next Pi startup.",
+async function changeAudioService(action) {
+  if (audioServiceBusy) return;
+  if (action === "stop" && !window.confirm(
+    "Stop JACK and SooperLooper together? Loops in memory will be lost. The service remains enabled for the next Pi startup.",
   )) return;
+  audioServiceBusy = true;
+  updateServiceButtons();
+  showMessage(action === "stop" ? "Stopping the audio engine…" : "Starting the audio engine…");
   try {
     await request("/api/audio/service", {
       method: "POST",
-      body: JSON.stringify({ action: "stop" }),
+      body: JSON.stringify({ action }),
     });
-    showMessage("The audio engine is stopped. It will restart the next time the Pi boots.");
+    showMessage(action === "stop"
+      ? "JACK and SooperLooper are stopped. The service remains enabled for the next Pi startup."
+      : "Starting JACK and SooperLooper…");
     await refreshStatus();
   } catch (error) {
     showMessage(error.message, true);
+  } finally {
+    audioServiceBusy = false;
+    updateServiceButtons();
   }
+}
+
+async function toggleAudioService() {
+  const action = audioServiceState === "active" ? "stop" : "start";
+  await changeAudioService(action);
+}
+
+async function stopAudio() {
+  await changeAudioService("stop");
 }
 
 async function initialize() {
   setupTabs();
   document.querySelector("#audio-form").addEventListener("submit", saveAudioSettings);
   document.querySelector("#loop-settings-form").addEventListener("submit", saveLoopSettings);
-  document.querySelector("#track-settings-form").addEventListener("submit", saveTrackSettings);
-  document.querySelector("#close-loop-settings").addEventListener("click", () => {
-    document.querySelector("#loop-settings-dialog").close();
-  });
-  document.querySelector("#cancel-loop-settings").addEventListener("click", () => {
-    document.querySelector("#loop-settings-dialog").close();
-  });
-  document.querySelector("#loop-settings-dialog").addEventListener("click", (event) => {
-    if (event.target === event.currentTarget) event.currentTarget.close();
-  });
-  document.querySelector("#track-volume").addEventListener("input", (event) => {
-    document.querySelector("#track-volume-value").textContent =
-      `${Math.round(Number(event.target.value) * 100)}%`;
-  });
-  setupPanKnob();
+  document.querySelector("#looper-indicator").addEventListener("click", toggleAudioService);
+  document.querySelector("#jack-indicator").addEventListener("click", toggleAudioService);
   for (const control of ["#sample-rate", "#period-frames", "#periods"]) {
     document.querySelector(control).addEventListener("change", updateTheoreticalLatency);
   }
@@ -652,13 +846,13 @@ async function initialize() {
     showMessage(error.message, true);
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
+    updateServiceButtons();
     updateSystemMeters(null);
     updateXrunMeter(null);
   }
 }
 
-function setupPanKnob() {
-  const knob = document.querySelector("#track-pan-knob");
+function setupPanKnob(knob) {
   let dragStart = null;
 
   knob.addEventListener("pointerdown", (event) => {
@@ -672,7 +866,8 @@ function setupPanKnob() {
   });
   knob.addEventListener("pointermove", (event) => {
     if (!dragStart || event.pointerId !== dragStart.pointerId) return;
-    setPanControl(dragStart.value + (dragStart.y - event.clientY) / 120);
+    setPanControl(knob, dragStart.value + (dragStart.y - event.clientY) / 120);
+    knob.closest(".loop-card").dataset.mixDirty = "true";
   });
   knob.addEventListener("pointerup", () => {
     dragStart = null;
@@ -689,7 +884,8 @@ function setupPanKnob() {
     else if (event.key === "End") nextValue = 1;
     else return;
     event.preventDefault();
-    setPanControl(nextValue);
+    setPanControl(knob, nextValue);
+    knob.closest(".loop-card").dataset.mixDirty = "true";
   });
 }
 

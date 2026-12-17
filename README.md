@@ -146,7 +146,10 @@ The first local control panel provides:
   memory use.
 - JACK xrun counter since the web monitor connects, plus theoretical JACK
   buffer latency estimates (not a measured round-trip latency).
-- Per-loop volume and pan controls in a SooperLooper mix dialog.
+- Start/stop controls in the SooperLooper and JACK status cards; both operate
+  the same audio service. The Drummer card remains unavailable until its engine
+  is implemented.
+- Per-loop volume and pan controls directly in each loop card.
 - ALSA full-duplex device selection, available mixer controls, and JACK sample
   rate/buffer configuration.
 - Audio service status and configuration diagnostics.
