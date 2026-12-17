@@ -332,10 +332,11 @@ bash install-drummer.sh
 ```
 
 This installs Hydrogen and its demo data, the Drummer runtime, and its user
-service. It does not enable automatic playback; start the audio service first,
-then click Drummer in the web interface. Run `bash install-ble-midi.sh` to
-install or update the pedal gateway; channel 10 Drummer controls are handled
-when the Drummer runtime is installed.
+service. The service runs Hydrogen offscreen with JACK and configures its OSC
+server for web and MIDI controls. It does not enable automatic playback; start
+the audio service first, then click Drummer in the web interface. Run
+`bash install-ble-midi.sh` to install or update the pedal gateway; channel 10
+Drummer controls are handled when the Drummer runtime is installed.
 
 ### Configure the POD Studio UX1 for JACK2
 

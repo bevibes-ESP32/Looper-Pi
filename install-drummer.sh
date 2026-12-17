@@ -126,8 +126,8 @@ fetch_file "drummer/__init__.py" "Hydrogen"
 fetch_file "drummer/hydrogen.py" "class HydrogenOscClient"
 fetch_file "systemd/looper-pi-drummer.service" "ExecStart=/usr/bin/python3 /opt/looper-pi/audio/run_drummer.py"
 
-if ! command -v h2cli >/dev/null 2>&1; then
-    fail "Hydrogen installed, but h2cli is not available."
+if ! command -v hydrogen >/dev/null 2>&1; then
+    fail "Hydrogen installed, but the hydrogen executable is not available."
 fi
 if [[ ! -f /usr/share/hydrogen/data/demo_songs/GM_kit_demo1.h2song ]]; then
     fail "Hydrogen demo song is missing after installing hydrogen-data."

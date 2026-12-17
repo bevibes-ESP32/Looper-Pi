@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-import signal
+import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 HYDROGEN_SONG = Path("/usr/share/hydrogen/data/demo_songs/GM_kit_demo1.h2song")
+HYDROGEN_CONFIG = Path.home() / ".hydrogen" / "hydrogen.conf"
+HYDROGEN_DEFAULT_CONFIG = Path("/usr/share/hydrogen/data/hydrogen.default.conf")
 HYDROGEN_OSC_PORT = 9952
 _stop_requested = False
 
@@ -38,6 +42,57 @@ def _jack_command(arguments: list[str]) -> subprocess.CompletedProcess[str]:
         if details:
             message = f"{message}: {details}"
         raise RuntimeError(message) from exc
+
+
+def configure_hydrogen_osc(
+    config_path: Path = HYDROGEN_CONFIG,
+    default_config_path: Path = HYDROGEN_DEFAULT_CONFIG,
+) -> None:
+    if not config_path.exists():
+        if not default_config_path.is_file():
+            raise RuntimeError(
+                f"Hydrogen default preferences are missing: {default_config_path}"
+            )
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(default_config_path, config_path)
+
+    try:
+        contents = config_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"Could not read Hydrogen preferences: {exc}") from exc
+
+    osc_section = re.search(
+        r"(<osc_configuration\b[^>]*>)(.*?)(</osc_configuration>)",
+        contents,
+        re.DOTALL,
+    )
+    if osc_section is None:
+        raise RuntimeError("Hydrogen preferences have no OSC configuration section.")
+
+    section_contents = osc_section.group(2)
+    for tag, value in (
+        ("oscEnabled", "true"),
+        ("oscServerPort", str(HYDROGEN_OSC_PORT)),
+    ):
+        pattern = re.compile(rf"(<{tag}\b[^>]*>).*?(</{tag}>)", re.DOTALL)
+        section_contents, replacements = pattern.subn(
+            lambda match: f"{match.group(1)}{value}{match.group(2)}",
+            section_contents,
+            count=1,
+        )
+        if replacements != 1:
+            raise RuntimeError(f"Hydrogen OSC preference is missing: {tag}")
+
+    updated = (
+        contents[: osc_section.start(2)]
+        + section_contents
+        + contents[osc_section.end(2) :]
+    )
+    if updated != contents:
+        try:
+            config_path.write_text(updated, encoding="utf-8")
+        except OSError as exc:
+            raise RuntimeError(f"Could not update Hydrogen preferences: {exc}") from exc
 
 
 def connect_hydrogen_outputs(timeout: float = 10.0) -> None:
@@ -80,9 +135,9 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
 
-    executable = shutil.which("h2cli")
+    executable = shutil.which("hydrogen")
     if executable is None:
-        print("Hydrogen CLI (h2cli) is not installed.", file=sys.stderr, flush=True)
+        print("Hydrogen is not installed.", file=sys.stderr, flush=True)
         return 1
     if not HYDROGEN_SONG.is_file():
         print(
@@ -92,21 +147,24 @@ def main() -> int:
         )
         return 1
 
+    try:
+        configure_hydrogen_osc()
+    except (OSError, RuntimeError) as exc:
+        print(f"Could not configure Hydrogen OSC: {exc}", file=sys.stderr, flush=True)
+        return 1
+
     command = [
         executable,
-        "--driver",
-        "jack",
-        "--song",
-        str(HYDROGEN_SONG),
-        "--kit",
-        "GMRockKit",
-        "--osc-port",
-        str(HYDROGEN_OSC_PORT),
+        f"--driver=jack",
+        f"--song={HYDROGEN_SONG}",
+        "--nosplash",
         "--verbose=Warning",
     ]
+    environment = os.environ.copy()
+    environment["QT_QPA_PLATFORM"] = "offscreen"
     process: subprocess.Popen[bytes] | None = None
     try:
-        process = subprocess.Popen(command)
+        process = subprocess.Popen(command, env=environment)
         connect_hydrogen_outputs()
         while process.poll() is None and not _stop_requested:
             try:

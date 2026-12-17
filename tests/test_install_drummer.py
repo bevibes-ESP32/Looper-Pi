@@ -28,3 +28,6 @@ class InstallDrummerTests(unittest.TestCase):
             with self.subTest(path=relative_path):
                 source = (ROOT / relative_path).read_text(encoding="utf-8")
                 self.assertIn(marker, source)
+
+        self.assertIn("command -v hydrogen", installer)
+        self.assertNotIn("command -v h2cli", installer)

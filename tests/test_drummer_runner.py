@@ -1,11 +1,13 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from audio import run_drummer
 
 
 class DrummerRunnerTests(unittest.TestCase):
-    def test_hydrogen_driver_and_verbose_level_use_supported_values(self):
+    def test_runtime_uses_hydrogen_offscreen_with_jack(self):
         process = Mock()
         process.poll.return_value = 0
         process.returncode = 0
@@ -13,7 +15,8 @@ class DrummerRunnerTests(unittest.TestCase):
         with (
             patch.object(run_drummer, "_stop_requested", False),
             patch.object(run_drummer, "HYDROGEN_SONG") as song,
-            patch.object(run_drummer.shutil, "which", return_value="/usr/bin/h2cli"),
+            patch.object(run_drummer.shutil, "which", return_value="/usr/bin/hydrogen") as which,
+            patch.object(run_drummer, "configure_hydrogen_osc"),
             patch.object(run_drummer.signal, "signal"),
             patch.object(run_drummer, "connect_hydrogen_outputs"),
             patch.object(run_drummer.subprocess, "Popen", return_value=process) as popen,
@@ -21,9 +24,54 @@ class DrummerRunnerTests(unittest.TestCase):
             song.is_file.return_value = True
             self.assertEqual(run_drummer.main(), 0)
 
+        which.assert_called_once_with("hydrogen")
         command = popen.call_args.args[0]
-        self.assertEqual(command[command.index("--driver") + 1], "jack")
+        self.assertIn("--driver=jack", command)
+        self.assertIn("--nosplash", command)
+        self.assertNotIn("--osc-port", command)
         self.assertEqual(command[-1], "--verbose=Warning")
+        self.assertEqual(popen.call_args.kwargs["env"]["QT_QPA_PLATFORM"], "offscreen")
+
+    def test_osc_preferences_are_enabled_without_changing_other_settings(self):
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / "hydrogen.conf"
+            default_config = Path(directory) / "hydrogen.default.conf"
+            config.write_text(
+                "<hydrogen_preferences><audio_engine>"
+                "<audio_driver>ALSA</audio_driver><osc_configuration>"
+                "<oscEnabled>false</oscEnabled><oscServerPort>9000</oscServerPort>"
+                "</osc_configuration></audio_engine></hydrogen_preferences>",
+                encoding="utf-8",
+            )
+
+            run_drummer.configure_hydrogen_osc(config, default_config)
+
+            updated = config.read_text(encoding="utf-8")
+            self.assertIn("<audio_driver>ALSA</audio_driver>", updated)
+            self.assertIn("<oscEnabled>true</oscEnabled>", updated)
+            self.assertIn(
+                f"<oscServerPort>{run_drummer.HYDROGEN_OSC_PORT}</oscServerPort>",
+                updated,
+            )
+
+    def test_osc_preferences_start_from_hydrogen_default_when_missing(self):
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / ".hydrogen" / "hydrogen.conf"
+            default_config = Path(directory) / "hydrogen.default.conf"
+            default_config.write_text(
+                "<hydrogen_preferences><audio_engine><osc_configuration>"
+                "<oscEnabled>false</oscEnabled><oscServerPort>9000</oscServerPort>"
+                "</osc_configuration></audio_engine></hydrogen_preferences>",
+                encoding="utf-8",
+            )
+
+            run_drummer.configure_hydrogen_osc(config, default_config)
+
+            self.assertTrue(config.is_file())
+            self.assertIn(
+                "<oscEnabled>true</oscEnabled>",
+                config.read_text(encoding="utf-8"),
+            )
 
 
 if __name__ == "__main__":
