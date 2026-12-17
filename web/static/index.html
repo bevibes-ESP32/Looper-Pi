@@ -96,7 +96,12 @@
           <p class="eyebrow">PERFORMANCE</p>
           <h2>Looper</h2>
         </div>
-        <span class="muted">Live loop status</span>
+        <div class="looper-heading-actions">
+          <span class="muted">Live loop status</span>
+          <button id="open-looper-options" class="button button-secondary" type="button">
+            SooperLooper Settings
+          </button>
+        </div>
       </div>
       <div class="looper-controls">
         <form id="loop-settings-form" class="loop-settings-form">
@@ -197,5 +202,87 @@
     </section>
     <p id="action-message" class="message global-message" aria-live="polite"></p>
   </main>
+  <dialog id="looper-options-dialog" class="settings-dialog"
+          aria-labelledby="looper-options-title">
+    <form id="looper-options-form">
+      <header class="dialog-heading">
+        <div>
+          <p class="eyebrow">ENGINE CONFIGURATION</p>
+          <h2 id="looper-options-title">SooperLooper Settings</h2>
+        </div>
+        <button id="close-looper-options" class="dialog-close" type="button"
+                aria-label="Close SooperLooper settings">×</button>
+      </header>
+      <fieldset id="global-options" class="options-fieldset" disabled>
+        <legend>Global</legend>
+        <div class="options-grid">
+          <label class="field">
+            <span>Tempo (BPM)</span>
+            <input id="option-tempo" type="number" min="20" max="300" step="0.1" required>
+          </label>
+          <label class="field">
+            <span>Sync source</span>
+            <select id="option-sync-source" required>
+              <option value="0">None</option>
+              <option value="-3">Internal</option>
+              <option value="-2">MIDI</option>
+              <option value="-1">JACK</option>
+            </select>
+          </label>
+        </div>
+      </fieldset>
+      <fieldset id="track-options" class="options-fieldset" disabled>
+        <legend>Track</legend>
+        <label class="field options-track-select">
+          <span>Loop</span>
+          <select id="option-loop" required></select>
+        </label>
+        <div class="options-grid">
+          <label class="field">
+            <span>Quantize</span>
+            <select id="option-quantize">
+              <option value="0">Off</option>
+              <option value="1">Cycle</option>
+              <option value="2">Eighth</option>
+              <option value="3">Loop</option>
+            </select>
+          </label>
+          <label class="field options-toggle">
+            <input id="option-round" type="checkbox">
+            <span>Round actions to quantize</span>
+          </label>
+          <label class="field options-toggle">
+            <input id="option-sync" type="checkbox">
+            <span>Sync loop to source</span>
+          </label>
+          <label class="field options-toggle">
+            <input id="option-playback-sync" type="checkbox">
+            <span>Sync playback</span>
+          </label>
+          <label class="field options-toggle">
+            <input id="option-overdub-quantized" type="checkbox">
+            <span>Quantize overdubs</span>
+          </label>
+          <label class="field option-level">
+            <span>Feedback <output id="option-feedback-value" for="option-feedback">80%</output></span>
+            <input id="option-feedback" type="range" min="0" max="1" step="0.01">
+          </label>
+          <label class="field option-level">
+            <span>Input gain <output id="option-input-gain-value" for="option-input-gain">100%</output></span>
+            <input id="option-input-gain" type="range" min="0" max="1" step="0.01">
+          </label>
+        </div>
+      </fieldset>
+      <p id="looper-options-message" class="dialog-message" aria-live="polite">
+        Settings are sent to SooperLooper and reset when the audio engine restarts.
+      </p>
+      <div class="dialog-actions">
+        <button id="cancel-looper-options" class="button button-secondary" type="button">Cancel</button>
+        <button id="apply-looper-options" class="button button-primary" type="submit" disabled>
+          Apply settings
+        </button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

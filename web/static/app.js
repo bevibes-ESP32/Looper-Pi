@@ -32,6 +32,8 @@ let serviceActive = false;
 let audioServiceState = "unknown";
 let audioServiceBusy = false;
 let serviceGeneration = 0;
+let optionsLoadGeneration = 0;
+let optionsSaving = false;
 const loopMixSettings = new Map();
 const loopMixLoading = new Set();
 const loopMixErrors = new Map();
@@ -180,7 +182,120 @@ function populateSettings(settings) {
   document.querySelector("#periods").value = String(settings.periods);
   document.querySelector("#channels").value = String(settings.channels);
   document.querySelector("#loop-count").value = String(settings.loop_count);
+  const loopSelect = document.querySelector("#option-loop");
+  loopSelect.replaceChildren();
+  for (let loop = 0; loop < settings.loop_count; loop += 1) {
+    addOption(loopSelect, String(loop), `Loop ${loop + 1}`);
+  }
+  const syncSource = document.querySelector("#option-sync-source");
+  for (let loop = 1; loop <= settings.loop_count; loop += 1) {
+    addOption(syncSource, String(loop), `Loop ${loop}`);
+  }
   updateTheoreticalLatency();
+}
+
+async function openLooperOptions() {
+  if (!serviceActive) {
+    showMessage("Start the audio engine before editing SooperLooper settings.", true);
+    return;
+  }
+  const dialog = document.querySelector("#looper-options-dialog");
+  dialog.showModal();
+  await loadLooperOptions(Number(document.querySelector("#option-loop").value));
+}
+
+async function loadLooperOptions(loopIndex) {
+  const generation = ++optionsLoadGeneration;
+  const loopSelect = document.querySelector("#option-loop");
+  const globalFields = document.querySelector("#global-options");
+  const trackFields = document.querySelector("#track-options");
+  const applyButton = document.querySelector("#apply-looper-options");
+  const message = document.querySelector("#looper-options-message");
+  loopSelect.disabled = true;
+  globalFields.disabled = true;
+  trackFields.disabled = true;
+  applyButton.disabled = true;
+  message.dataset.error = "false";
+  message.textContent = "Reading settings from SooperLooper…";
+
+  try {
+    const options = await request(`/api/looper/options?loop=${loopIndex}`);
+    if (generation !== optionsLoadGeneration) return;
+    document.querySelector("#option-loop").value = String(options.loop);
+    document.querySelector("#option-tempo").value = String(options.global.tempo);
+    document.querySelector("#option-sync-source").value =
+      String(options.global.sync_source);
+    document.querySelector("#option-quantize").value =
+      String(options.track.quantize);
+    document.querySelector("#option-round").checked = options.track.round;
+    document.querySelector("#option-sync").checked = options.track.sync;
+    document.querySelector("#option-playback-sync").checked =
+      options.track.playback_sync;
+    document.querySelector("#option-overdub-quantized").checked =
+      options.track.overdub_quantized;
+    for (const [name, value] of [
+      ["feedback", options.track.feedback],
+      ["input-gain", options.track.input_gain],
+    ]) {
+      document.querySelector(`#option-${name}`).value = String(value);
+      document.querySelector(`#option-${name}-value`).textContent =
+        `${Math.round(value * 100)}%`;
+    }
+    globalFields.disabled = false;
+    trackFields.disabled = false;
+    applyButton.disabled = false;
+    message.textContent =
+      "Settings are sent to SooperLooper and reset when the audio engine restarts.";
+  } catch (error) {
+    if (generation !== optionsLoadGeneration) return;
+    message.dataset.error = "true";
+    message.textContent = `Could not load SooperLooper settings: ${error.message}`;
+  } finally {
+    if (generation === optionsLoadGeneration) loopSelect.disabled = false;
+  }
+}
+
+async function saveLooperOptions(event) {
+  event.preventDefault();
+  if (optionsSaving || document.querySelector("#apply-looper-options").disabled) return;
+  optionsSaving = true;
+  const applyButton = document.querySelector("#apply-looper-options");
+  const message = document.querySelector("#looper-options-message");
+  applyButton.disabled = true;
+  message.dataset.error = "false";
+  message.textContent = "Applying SooperLooper settings…";
+  const payload = {
+    loop: Number(document.querySelector("#option-loop").value),
+    global: {
+      tempo: Number(document.querySelector("#option-tempo").value),
+      sync_source: Number(document.querySelector("#option-sync-source").value),
+    },
+    track: {
+      quantize: Number(document.querySelector("#option-quantize").value),
+      round: document.querySelector("#option-round").checked,
+      sync: document.querySelector("#option-sync").checked,
+      playback_sync: document.querySelector("#option-playback-sync").checked,
+      overdub_quantized: document.querySelector("#option-overdub-quantized").checked,
+      feedback: Number(document.querySelector("#option-feedback").value),
+      input_gain: Number(document.querySelector("#option-input-gain").value),
+    },
+  };
+  try {
+    await request("/api/looper/options", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    document.querySelector("#looper-options-dialog").close();
+    showMessage(
+      "SooperLooper settings applied. They reset when the audio engine restarts.",
+    );
+  } catch (error) {
+    message.dataset.error = "true";
+    message.textContent = `Could not apply SooperLooper settings: ${error.message}`;
+  } finally {
+    optionsSaving = false;
+    applyButton.disabled = false;
+  }
 }
 
 function renderLoops(loops) {
@@ -824,6 +939,29 @@ async function initialize() {
   setupTabs();
   document.querySelector("#audio-form").addEventListener("submit", saveAudioSettings);
   document.querySelector("#loop-settings-form").addEventListener("submit", saveLoopSettings);
+  document.querySelector("#open-looper-options").addEventListener("click", openLooperOptions);
+  document.querySelector("#looper-options-form").addEventListener("submit", saveLooperOptions);
+  document.querySelector("#close-looper-options").addEventListener("click", () => {
+    document.querySelector("#looper-options-dialog").close();
+  });
+  document.querySelector("#cancel-looper-options").addEventListener("click", () => {
+    document.querySelector("#looper-options-dialog").close();
+  });
+  document.querySelector("#looper-options-dialog").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  document.querySelector("#option-loop").addEventListener("change", (event) => {
+    void loadLooperOptions(Number(event.target.value));
+  });
+  for (const [control, output] of [
+    ["#option-feedback", "#option-feedback-value"],
+    ["#option-input-gain", "#option-input-gain-value"],
+  ]) {
+    document.querySelector(control).addEventListener("input", (event) => {
+      document.querySelector(output).textContent =
+        `${Math.round(Number(event.target.value) * 100)}%`;
+    });
+  }
   document.querySelector("#looper-indicator").addEventListener("click", toggleAudioService);
   document.querySelector("#jack-indicator").addEventListener("click", toggleAudioService);
   for (const control of ["#sample-rate", "#period-frames", "#periods"]) {

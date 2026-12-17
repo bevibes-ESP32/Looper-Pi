@@ -172,12 +172,12 @@ class SooperLooperOscClient:
         _validate_loop_index(loop_index)
         if not control or "\0" in control:
             raise ValueError("SooperLooper control name must be non-empty and contain no NUL")
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise TypeError("SooperLooper parameter value must be numeric")
-        numeric_value = float(value)
-        if not math.isfinite(numeric_value):
-            raise ValueError("SooperLooper parameter value must be finite")
-        self._send(f"/sl/{loop_index}/set", control, numeric_value)
+        self._send_parameter(f"/sl/{loop_index}/set", control, value)
+
+    def set_global_parameter(self, control: str, value: float) -> None:
+        if not control or "\0" in control:
+            raise ValueError("SooperLooper control name must be non-empty and contain no NUL")
+        self._send_parameter("/set", control, value)
 
     def get_parameter(
         self,
@@ -188,6 +188,23 @@ class SooperLooperOscClient:
         _validate_loop_index(loop_index)
         if loop_index < 0:
             raise ValueError("Parameter queries require a concrete loop index")
+        return self._get_parameter_value(
+            f"/sl/{loop_index}/get",
+            loop_index,
+            control,
+            timeout,
+        )
+
+    def get_global_parameter(self, control: str, timeout: float = 1.0) -> float:
+        return self._get_parameter_value("/get", -2, control, timeout)
+
+    def _get_parameter_value(
+        self,
+        address: str,
+        expected_instance: int,
+        control: str,
+        timeout: float,
+    ) -> float:
         if not control or "\0" in control:
             raise ValueError("SooperLooper control name must be non-empty and contain no NUL")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
@@ -202,17 +219,17 @@ class SooperLooperOscClient:
             receiver.settimeout(timeout_seconds)
             reply_host, reply_port = receiver.getsockname()
             return_url = f"osc.udp://{reply_host}:{reply_port}"
-            self._send(
-                f"/sl/{loop_index}/get",
-                control,
-                return_url,
-                return_path,
-            )
+            self._send(address, control, return_url, return_path)
             try:
                 packet, _sender = receiver.recvfrom(65535)
             except socket.timeout as exc:
+                target = (
+                    "global settings"
+                    if expected_instance == -2
+                    else f"loop {expected_instance}"
+                )
                 raise TimeoutError(
-                    f"SooperLooper did not return {control!r} for loop {loop_index}"
+                    f"SooperLooper did not return {control!r} for {target}"
                 ) from exc
 
         response_path, arguments = decode_osc_message(packet)
@@ -220,13 +237,21 @@ class SooperLooperOscClient:
             raise ValueError(f"Unexpected SooperLooper response path: {response_path!r}")
         if (
             len(arguments) != 3
-            or arguments[0] != loop_index
+            or arguments[0] != expected_instance
             or arguments[1] != control
             or isinstance(arguments[2], bool)
             or not isinstance(arguments[2], (int, float))
         ):
             raise ValueError(f"Unexpected SooperLooper {control!r} response: {arguments!r}")
         return float(arguments[2])
+
+    def _send_parameter(self, address: str, control: str, value: float) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError("SooperLooper parameter value must be numeric")
+        numeric_value = float(value)
+        if not math.isfinite(numeric_value):
+            raise ValueError("SooperLooper parameter value must be finite")
+        self._send(address, control, numeric_value)
 
     def close(self) -> None:
         self._transport.close()

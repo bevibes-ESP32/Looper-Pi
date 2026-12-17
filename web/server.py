@@ -67,6 +67,16 @@ LOOP_ACTIONS = {
     "mute": "mute",
     "clear": "undo_all",
 }
+GLOBAL_LOOPER_OPTIONS = ("tempo", "sync_source")
+TRACK_LOOPER_OPTIONS = (
+    "quantize",
+    "round",
+    "sync",
+    "playback_sync",
+    "overdub_quantized",
+    "feedback",
+    "input_gain",
+)
 ALLOWED_HOSTS = {
     "looper-pi.local",
     "localhost",
@@ -212,6 +222,86 @@ def _pan_channel_positions(pan: float, channels: int) -> dict[str, float]:
         "pan_1": max(0.0, 2 * pan - 1),
         "pan_2": min(1.0, 2 * pan),
     }
+
+
+def _validate_looper_options(
+    payload: dict[str, Any],
+    loop_count: int,
+) -> tuple[int, dict[str, float | int], dict[str, Any]]:
+    if set(payload) != {"loop", "global", "track"}:
+        raise RequestError("Looper options require loop, global, and track values.")
+
+    loop_index = payload["loop"]
+    if (
+        isinstance(loop_index, bool)
+        or not isinstance(loop_index, int)
+        or not 0 <= loop_index < loop_count
+    ):
+        raise RequestError("Loop index is outside the configured loop range.")
+
+    global_options = payload["global"]
+    track_options = payload["track"]
+    if not isinstance(global_options, dict) or set(global_options) != set(GLOBAL_LOOPER_OPTIONS):
+        raise RequestError("Global options require tempo and sync_source.")
+    if not isinstance(track_options, dict) or set(track_options) != set(TRACK_LOOPER_OPTIONS):
+        raise RequestError("Track options contain missing or unsupported values.")
+
+    tempo = global_options["tempo"]
+    if (
+        isinstance(tempo, bool)
+        or not isinstance(tempo, (int, float))
+    ):
+        raise RequestError("Tempo must be a number from 20 to 300 BPM.")
+    try:
+        numeric_tempo = float(tempo)
+    except OverflowError as exc:
+        raise RequestError("Tempo must be a number from 20 to 300 BPM.") from exc
+    if not math.isfinite(numeric_tempo) or not 20 <= numeric_tempo <= 300:
+        raise RequestError("Tempo must be a number from 20 to 300 BPM.")
+
+    sync_source = global_options["sync_source"]
+    if (
+        isinstance(sync_source, bool)
+        or not isinstance(sync_source, int)
+        or (
+            sync_source not in (-3, -2, -1, 0)
+            and not 1 <= sync_source <= loop_count
+        )
+    ):
+        raise RequestError("Sync source must be none, internal, MIDI, JACK, or a configured loop.")
+
+    quantize = track_options["quantize"]
+    if isinstance(quantize, bool) or not isinstance(quantize, int) or quantize not in range(4):
+        raise RequestError("Quantize must be Off, Cycle, Eighth, or Loop.")
+
+    for name in ("round", "sync", "playback_sync", "overdub_quantized"):
+        if not isinstance(track_options[name], bool):
+            raise RequestError(f"{name} must be a boolean.")
+
+    normalized_track = {
+        "quantize": quantize,
+        "round": track_options["round"],
+        "sync": track_options["sync"],
+        "playback_sync": track_options["playback_sync"],
+        "overdub_quantized": track_options["overdub_quantized"],
+    }
+    for name in ("feedback", "input_gain"):
+        value = track_options[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RequestError(f"{name} must be a number from 0 to 1.")
+        try:
+            numeric_value = float(value)
+        except OverflowError as exc:
+            raise RequestError(f"{name} must be a number from 0 to 1.") from exc
+        if not math.isfinite(numeric_value) or not 0 <= numeric_value <= 1:
+            raise RequestError(f"{name} must be a number from 0 to 1.")
+        normalized_track[name] = numeric_value
+
+    return (
+        loop_index,
+        {"tempo": float(tempo), "sync_source": sync_source},
+        normalized_track,
+    )
 
 
 def _is_local_address(address: str) -> bool:
@@ -480,6 +570,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/config": self._config,
             "/api/audio/devices": self._devices,
             "/api/looper/settings": self._loop_settings,
+            "/api/looper/options": self._loop_options,
         }
         route = routes.get(path)
         if route is None:
@@ -494,6 +585,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/audio/service": self._audio_service,
             "/api/looper/command": self._looper_command,
             "/api/looper/settings": self._save_loop_settings,
+            "/api/looper/options": self._save_loop_options,
         }
         route = routes.get(path)
         if route is None:
@@ -566,6 +658,70 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         pan = sum(pan_positions) / len(pan_positions)
         return {"loop": loop_index, "wet": wet, "pan": pan}
 
+    def _loop_options(self) -> dict[str, Any]:
+        if _service_state()["state"] != "active":
+            raise RequestError("Start the audio engine before editing SooperLooper options.", 503)
+
+        settings = load_settings(SETTINGS_PATH)
+        try:
+            query = parse_qs(urlsplit(self.path).query, strict_parsing=True)
+            loop_values = query.get("loop", [])
+            if len(loop_values) != 1:
+                raise ValueError
+            loop_index = int(loop_values[0])
+        except (ValueError, KeyError) as exc:
+            raise RequestError("A valid loop index is required.") from exc
+        if not 0 <= loop_index < settings["loop_count"]:
+            raise RequestError("Loop index is outside the configured loop range.")
+
+        client = SooperLooperOscClient()
+        try:
+            try:
+                tempo = client.get_global_parameter("tempo", timeout=0.2)
+                raw_sync_source = client.get_global_parameter("sync_source", timeout=0.2)
+                raw_track_options = {
+                    name: client.get_parameter(loop_index, name, timeout=0.2)
+                    for name in TRACK_LOOPER_OPTIONS
+                }
+            except (TimeoutError, ValueError) as exc:
+                raise RuntimeError(f"Could not read SooperLooper options: {exc}") from exc
+        finally:
+            client.close()
+
+        if not math.isfinite(tempo) or not 20 <= tempo <= 300:
+            raise RuntimeError(f"SooperLooper returned an unsupported tempo: {tempo}.")
+        if (
+            not math.isfinite(raw_sync_source)
+            or not raw_sync_source.is_integer()
+        ):
+            raise RuntimeError("SooperLooper returned an invalid sync source.")
+        sync_source = int(raw_sync_source)
+        if (
+            sync_source not in (-3, -2, -1, 0)
+            and not 1 <= sync_source <= settings["loop_count"]
+        ):
+            raise RuntimeError("SooperLooper returned a sync source outside the configured range.")
+
+        quantize = raw_track_options["quantize"]
+        if not math.isfinite(quantize) or not quantize.is_integer() or int(quantize) not in range(4):
+            raise RuntimeError("SooperLooper returned an unsupported quantize setting.")
+        track_options: dict[str, Any] = {"quantize": int(quantize)}
+        for name in ("round", "sync", "playback_sync", "overdub_quantized"):
+            value = raw_track_options[name]
+            if not math.isfinite(value):
+                raise RuntimeError(f"SooperLooper returned an invalid {name} setting.")
+            track_options[name] = value != 0
+        for name in ("feedback", "input_gain"):
+            value = raw_track_options[name]
+            if not math.isfinite(value) or not 0 <= value <= 1:
+                raise RuntimeError(f"SooperLooper returned an invalid {name} level.")
+            track_options[name] = value
+        return {
+            "loop": loop_index,
+            "global": {"tempo": tempo, "sync_source": sync_source},
+            "track": track_options,
+        }
+
     def _save_loop_settings(self) -> dict[str, Any]:
         if _service_state()["state"] != "active":
             raise RequestError("Start the audio engine before editing loop settings.", 503)
@@ -583,6 +739,32 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         finally:
             client.close()
         return {"loop": loop_index, "wet": wet, "pan": pan}
+
+    def _save_loop_options(self) -> dict[str, Any]:
+        if _service_state()["state"] != "active":
+            raise RequestError("Start the audio engine before editing SooperLooper options.", 503)
+        settings = load_settings(SETTINGS_PATH)
+        loop_index, global_options, track_options = _validate_looper_options(
+            self._read_json(),
+            settings["loop_count"],
+        )
+        client = SooperLooperOscClient()
+        try:
+            client.set_global_parameter("tempo", global_options["tempo"])
+            client.set_global_parameter("sync_source", global_options["sync_source"])
+            for name, value in track_options.items():
+                client.set_parameter(
+                    loop_index,
+                    name,
+                    float(value) if isinstance(value, bool) else value,
+                )
+        finally:
+            client.close()
+        return {
+            "loop": loop_index,
+            "global": global_options,
+            "track": track_options,
+        }
 
     def _save_config(self) -> dict[str, Any]:
         payload = self._read_json()

@@ -15,6 +15,7 @@ from web.server import (
     _parse_cpu_counters,
     _parse_memory_metrics,
     _validate_loop_settings,
+    _validate_looper_options,
     create_server,
 )
 
@@ -36,13 +37,31 @@ class FakeLooperClient:
             "wet": {0: 0.75, 1: 0.5, 2: 0.5, 3: 0.5},
             "pan_1": {0: 0.5, 1: 0.3, 2: 0.5, 3: 0.5},
             "pan_2": {0: 0.5, 1: 0.7, 2: 0.5, 3: 0.5},
+            "quantize": {0: 0.0, 1: 2.0, 2: 0.0, 3: 0.0},
+            "round": {0: 1.0, 1: 0.0, 2: 0.0, 3: 0.0},
+            "sync": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
+            "playback_sync": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
+            "overdub_quantized": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
+            "feedback": {0: 0.8, 1: 0.75, 2: 0.5, 3: 0.5},
+            "input_gain": {0: 0.6, 1: 0.8, 2: 0.5, 3: 0.5},
         }
         return values[control][loop_index]
+
+    def get_global_parameter(self, control, timeout):
+        if not hasattr(self, "global_calls"):
+            self.global_calls = []
+        self.global_calls.append((control, timeout))
+        return {"tempo": 120.0, "sync_source": -1.0}[control]
 
     def set_parameter(self, loop_index, control, value):
         if not hasattr(self, "set_calls"):
             self.set_calls = []
         self.set_calls.append((loop_index, control, value))
+
+    def set_global_parameter(self, control, value):
+        if not hasattr(self, "global_set_calls"):
+            self.global_set_calls = []
+        self.global_set_calls.append((control, value))
 
     def close(self):
         self.closed = True
@@ -244,6 +263,111 @@ class WebServerTests(unittest.TestCase):
             with self.subTest(payload=payload):
                 with self.assertRaises(ValueError):
                     _validate_loop_settings(payload, loop_count=4)
+
+    def test_looper_options_get_reads_global_and_per_loop_controls(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler.path = "/api/looper/options?loop=1"
+        client = FakeLooperClient()
+        with (
+            patch("web.server._service_state", return_value={"state": "active"}),
+            patch("web.server.load_settings", return_value={"loop_count": 4}),
+            patch("web.server.SooperLooperOscClient", return_value=client),
+        ):
+            options = handler._loop_options()
+
+        self.assertEqual(
+            options,
+            {
+                "loop": 1,
+                "global": {"tempo": 120.0, "sync_source": -1},
+                "track": {
+                    "quantize": 2,
+                    "round": False,
+                    "sync": True,
+                    "playback_sync": True,
+                    "overdub_quantized": True,
+                    "feedback": 0.75,
+                    "input_gain": 0.8,
+                },
+            },
+        )
+        self.assertEqual(
+            client.global_calls,
+            [("tempo", 0.2), ("sync_source", 0.2)],
+        )
+        self.assertTrue(client.closed)
+
+    def test_looper_options_post_sets_global_and_per_loop_controls(self):
+        client = FakeLooperClient()
+        payload = {
+            "loop": 1,
+            "global": {"tempo": 128.0, "sync_source": 3},
+            "track": {
+                "quantize": 2,
+                "round": False,
+                "sync": True,
+                "playback_sync": True,
+                "overdub_quantized": False,
+                "feedback": 0.9,
+                "input_gain": 0.7,
+            },
+        }
+        with (
+            patch("web.server._service_state", return_value={"state": "active"}),
+            patch("web.server.load_settings", return_value={"loop_count": 4}),
+            patch("web.server.SooperLooperOscClient", return_value=client),
+        ):
+            response = self._post(
+                "/api/looper/options",
+                payload,
+                (("X-Looper-Pi-Request", "web-ui"),),
+            )
+
+        self.assertIn(b"HTTP/1.0 200", response)
+        self.assertEqual(
+            client.global_set_calls,
+            [("tempo", 128.0), ("sync_source", 3)],
+        )
+        self.assertEqual(
+            client.set_calls,
+            [
+                (1, "quantize", 2),
+                (1, "round", 0.0),
+                (1, "sync", 1.0),
+                (1, "playback_sync", 1.0),
+                (1, "overdub_quantized", 0.0),
+                (1, "feedback", 0.9),
+                (1, "input_gain", 0.7),
+            ],
+        )
+        self.assertTrue(client.closed)
+
+    def test_looper_options_reject_unsupported_values(self):
+        payload = {
+            "loop": 0,
+            "global": {"tempo": 120, "sync_source": 0},
+            "track": {
+                "quantize": 0,
+                "round": False,
+                "sync": False,
+                "playback_sync": False,
+                "overdub_quantized": False,
+                "feedback": 0.5,
+                "input_gain": 0.5,
+            },
+        }
+        invalid_updates = (
+            {"global": {"tempo": 301, "sync_source": 0}},
+            {"global": {"tempo": 120, "sync_source": 5}},
+            {"track": {**payload["track"], "quantize": 4}},
+            {"track": {**payload["track"], "feedback": float("nan")}},
+            {"track": {**payload["track"], "sync": 1}},
+        )
+        for update in invalid_updates:
+            invalid_payload = {**payload, **update}
+            with self.subTest(update=update):
+                with self.assertRaises(ValueError):
+                    _validate_looper_options(invalid_payload, loop_count=4)
 
     def test_action_mapping_uses_documented_engine_commands(self):
         self.assertEqual(LOOP_ACTIONS["play"], "trigger")

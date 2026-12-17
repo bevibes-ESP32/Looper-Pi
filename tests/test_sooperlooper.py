@@ -32,9 +32,10 @@ class FakeReplyingTransport(FakeDatagramTransport):
         if request_path.endswith("/get"):
             control, return_url, return_path = arguments
             destination = urlparse(return_url)
+            instance = -2 if request_path == "/get" else int(request_path.split("/")[2])
             response = encode_osc_message(
                 return_path,
-                int(request_path.split("/")[2]),
+                instance,
                 control,
                 4.0,
             )
@@ -82,6 +83,15 @@ class SooperLooperOscClientTests(unittest.TestCase):
         self.assertEqual(packet[16:20], b"wet\0")
         self.assertEqual(struct.unpack(">f", packet[-4:])[0], 0.5)
 
+    def test_set_global_parameter_uses_documented_global_path(self):
+        transport = FakeDatagramTransport()
+        client = SooperLooperOscClient(transport=transport)
+
+        client.set_global_parameter("tempo", 120.0)
+
+        packet, _address = transport.datagrams[0]
+        self.assertEqual(decode_osc_message(packet), ("/set", ("tempo", 120.0)))
+
     def test_get_parameter_sends_query_and_decodes_response(self):
         transport = FakeReplyingTransport()
         client = SooperLooperOscClient(transport=transport)
@@ -96,6 +106,27 @@ class SooperLooperOscClientTests(unittest.TestCase):
         self.assertEqual(request_arguments[0], "state")
         self.assertTrue(request_arguments[1].startswith("osc.udp://127.0.0.1:"))
         self.assertTrue(request_arguments[2].startswith("/looper/reply/"))
+
+    def test_get_global_parameter_sends_query_and_decodes_response(self):
+        transport = FakeReplyingTransport()
+        client = SooperLooperOscClient(transport=transport)
+
+        tempo = client.get_global_parameter("tempo")
+
+        self.assertEqual(tempo, 4.0)
+        request_path, request_arguments = decode_osc_message(
+            transport.datagrams[0][0]
+        )
+        self.assertEqual(request_path, "/get")
+        self.assertEqual(request_arguments[0], "tempo")
+        self.assertTrue(request_arguments[1].startswith("osc.udp://127.0.0.1:"))
+        self.assertTrue(request_arguments[2].startswith("/looper/reply/"))
+
+    def test_global_parameter_timeout_reports_global_settings(self):
+        client = SooperLooperOscClient(transport=FakeDatagramTransport())
+
+        with self.assertRaisesRegex(TimeoutError, "global settings"):
+            client.get_global_parameter("tempo", timeout=0.001)
 
     def test_decode_osc_message_rejects_truncated_numeric_arguments(self):
         with self.assertRaises(ValueError):

@@ -150,6 +150,8 @@ The first local control panel provides:
   the same audio service. The Drummer card remains unavailable until its engine
   is implemented.
 - Per-loop volume and pan controls directly in each loop card.
+- A SooperLooper settings dialog for global tempo/sync source and per-loop
+  quantization, synchronization, overdub, feedback, and input-gain options.
 - ALSA full-duplex device selection, available mixer controls, and JACK sample
   rate/buffer configuration.
 - Audio service status and configuration diagnostics.
