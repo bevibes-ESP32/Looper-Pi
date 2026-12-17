@@ -284,9 +284,10 @@ bash install-all.sh
 The orchestrator downloads and caches the component installers. The first run
 prepares the OS and audio permissions, then stops and asks you to reboot
 manually. After reconnecting, run `bash ~/install-all.sh` again; it installs
-the BLE MIDI gateway, headless SooperLooper, and web interface. It does not
-assume the UX1 is the audio device. Open `http://looper-pi.local/`, select a
-detected ALSA device, configure its mixer and JACK parameters, and save. This
+the BLE MIDI gateway, headless SooperLooper, web interface, and Hydrogen
+Drummer. It does not assume the UX1 is the audio device. Open
+`http://looper-pi.local/`, select a detected ALSA device, configure its mixer
+and JACK parameters, and save. This
 starts JACK and SooperLooper together and enables their service for automatic
 startup on subsequent boots. It never reboots automatically. One overall
 confirmation is requested, while sudo authentication remains interactive.
@@ -297,6 +298,18 @@ the log is `~/.local/state/looper-pi-install-all/install.log`. Until audio
 settings are saved in the web interface, the audio service remains disabled.
 The complete bootstrap/resume flow still needs a final run from a clean OS
 image; see `TODO.md`.
+
+To rerun the software component installers after the initial setup, use:
+
+```bash
+bash ~/install-all.sh --repair
+```
+
+Repair refreshes the cached installers and reruns the BLE MIDI, SooperLooper,
+web interface, and Drummer installers without repeating system audio
+preparation or requesting another reboot. It restarts the audio service if
+active, which clears loops currently in memory; the script asks for
+confirmation first.
 
 ### Update an existing web installation
 
@@ -347,9 +360,9 @@ branch. On its first run it performs system preparation and then pauses for a
 reboot. After rebooting and reconnecting, run `bash install-audio.sh` again; it
 then configures the UX1 for JACK2 and runs the non-invasive diagnostic.
 The all-in-one `install-all.sh` pauses after system preparation for a manual
-reboot, then installs BLE MIDI, SooperLooper, and the web interface. Device
-selection and JACK/ALSA configuration are performed in the web interface, so
-the all-in-one path is not pinned to the UX1.
+reboot, then installs BLE MIDI, SooperLooper, the web interface, and Hydrogen
+Drummer. Device selection and JACK/ALSA configuration are performed in the web
+interface, so the all-in-one path is not pinned to the UX1.
 
 The configuration step may prompt for the sudo password to save the ALSA
 state. The diagnostic reports device detection, ALSA playback/capture

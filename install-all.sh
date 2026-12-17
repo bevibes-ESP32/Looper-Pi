@@ -12,6 +12,8 @@ AUDIO_STATE_DIR="${HOME:-}/.local/state/looper-pi-audio-installer"
 AUDIO_PREPARED_MARKER="$AUDIO_STATE_DIR/system-prepared"
 AUDIO_BOOT_ID_FILE="$AUDIO_STATE_DIR/boot-id-before-preparation"
 AUTO_CONFIRM=false
+REPAIR=false
+REFRESH_INSTALLERS=false
 TEMP_DOWNLOAD_DIR=""
 TEMP_STAGE_FILE=""
 
@@ -96,12 +98,12 @@ download_installer() {
 }
 
 prepare_installers() {
-    local names=(install-audio.sh install-ble-midi.sh install-sooperlooper.sh install-web.sh)
+    local names=(install-audio.sh install-ble-midi.sh install-sooperlooper.sh install-web.sh install-drummer.sh)
     local local_sources=true
     local cached_set_complete=true
     local name
 
-    if [[ -f "$MANIFEST" ]]; then
+    if [[ "$REFRESH_INSTALLERS" != true && -f "$MANIFEST" ]]; then
         if ! (cd "$CACHE_DIR" && sha256sum --check --status installers.sha256); then
             fail "Cached installer files do not match their checksums: $CACHE_DIR"
         fi
@@ -118,6 +120,7 @@ prepare_installers() {
             echo "Using the verified installer set cached from the first run."
             return
         fi
+    elif [[ "$REFRESH_INSTALLERS" == true ]]; then
         echo "Refreshing the installer cache to include newly added components."
     fi
 
@@ -162,12 +165,17 @@ while (($#)); do
         --yes)
             AUTO_CONFIRM=true
             ;;
+        --repair)
+            REPAIR=true
+            ;;
         -h|--help)
-            echo "Usage: bash install-all.sh [--yes]"
+            echo "Usage: bash install-all.sh [--yes] [--repair]"
+            echo "  --repair  Refresh and rerun component installers without repeating system preparation."
+            echo "            Restarts active audio and clears loops currently in memory."
             exit 0
             ;;
         *)
-            fail "Usage: bash install-all.sh [--yes]"
+            fail "Usage: bash install-all.sh [--yes] [--repair]"
             ;;
     esac
     shift
@@ -208,26 +216,39 @@ if [[ -f "$STAGE_FILE" ]]; then
 fi
 
 if [[ "$stage" == "complete" ]]; then
-    web_service="looper-pi-web@$(id -un).service"
-    if systemctl is-active --quiet "$web_service"; then
-        echo "Installation is already complete."
-        echo "Web interface: http://looper-pi.local/"
-        echo "Log: $INSTALL_LOG"
-        exit 0
+    if [[ "$REPAIR" == true ]]; then
+        if ! confirm "Refresh and rerun BLE MIDI, SooperLooper, the web interface, and Hydrogen Drummer installers? If audio is active, it will restart and erase loops currently in memory."; then
+            echo "Cancelled; installed components and state were not changed."
+            exit 0
+        fi
+        REFRESH_INSTALLERS=true
+        stage="ble-midi"
+        write_stage "$stage"
+    else
+        web_service="looper-pi-web@$(id -un).service"
+        if systemctl is-active --quiet "$web_service"; then
+            echo "Installation is already complete."
+            echo "To refresh the installed components, run: bash $SCRIPT_DIR/$(basename "$0") --repair"
+            echo "Web interface: http://looper-pi.local/"
+            echo "Log: $INSTALL_LOG"
+            exit 0
+        fi
+        stage="web-interface"
+        write_stage "$stage"
     fi
-    stage="web-interface"
-    write_stage "$stage"
+elif [[ "$REPAIR" == true ]]; then
+    fail "The --repair option is only available after the initial installation is complete. Resume the current stage without --repair."
 fi
 
 case "$stage" in
-    audio-preparation|awaiting-audio-reboot|audio-configuration|ble-midi|sooperlooper|web-interface) ;;
+    audio-preparation|awaiting-audio-reboot|audio-configuration|ble-midi|sooperlooper|web-interface|drummer) ;;
     *)
         fail "Unknown installation stage '$stage' in $STAGE_FILE"
         ;;
 esac
 
 if [[ ! -f "$STAGE_FILE" ]]; then
-    if ! confirm "Prepare audio/JACK, install BLE MIDI, SooperLooper and the local web interface? A manual reboot will be required after system preparation."; then
+    if ! confirm "Prepare audio/JACK, install BLE MIDI, SooperLooper, Hydrogen Drummer, and the local web interface? A manual reboot will be required after system preparation."; then
         echo "Cancelled; no installers were run."
         exit 0
     fi
@@ -240,7 +261,7 @@ while true; do
     case "$stage" in
         audio-preparation)
             echo
-            echo "[1/4] Preparing the system audio permissions"
+            echo "[1/5] Preparing the system audio permissions"
             run_audio_installer
             if [[ ! -f "$AUDIO_PREPARED_MARKER" || ! -s "$AUDIO_BOOT_ID_FILE" ]]; then
                 fail "Audio preparation did not save its completion state."
@@ -285,21 +306,21 @@ while true; do
                 exit 0
             fi
             echo
-            echo "[1/4] Completing system audio preparation after reboot"
+            echo "[1/5] Completing system audio preparation after reboot"
             run_audio_installer
             stage="ble-midi"
             write_stage "$stage"
             ;;
         ble-midi)
             echo
-            echo "[2/4] Installing the BLE MIDI gateway"
+            echo "[2/5] Installing the BLE MIDI gateway"
             bash "$CACHE_DIR/install-ble-midi.sh" --yes
             stage="sooperlooper"
             write_stage "$stage"
             ;;
         sooperlooper)
             echo
-            echo "[3/4] Installing headless SooperLooper"
+            echo "[3/5] Installing headless SooperLooper"
             bash "$CACHE_DIR/install-sooperlooper.sh" --yes
 
             if ! command -v jack_control >/dev/null 2>&1; then
@@ -327,7 +348,7 @@ while true; do
             ;;
         web-interface)
             echo
-            echo "[4/4] Installing the local web interface and audio service"
+            echo "[4/5] Installing the local web interface and audio service"
             LOOPER_PI_SOURCE_DIR="$SCRIPT_DIR" bash "$CACHE_DIR/install-web.sh" --yes
 
             web_service="looper-pi-web@$(id -un).service"
@@ -337,6 +358,25 @@ while true; do
             fi
             if ! systemctl is-active --quiet avahi-daemon.service; then
                 fail "Avahi is not active; looper-pi.local may not resolve."
+            fi
+
+            stage="drummer"
+            write_stage "$stage"
+            ;;
+        drummer)
+            echo
+            echo "[5/5] Installing Hydrogen Drummer"
+            LOOPER_PI_SOURCE_DIR="$SCRIPT_DIR" bash "$CACHE_DIR/install-drummer.sh" --yes
+
+            if [[ ! -f /etc/systemd/user/looper-pi-drummer.service ]]; then
+                fail "The Hydrogen Drummer user service was not installed."
+            fi
+            if systemctl --user is-active --quiet looper-pi-audio.service; then
+                echo "Restarting the active audio service to load the updated audio runner."
+                systemctl --user restart looper-pi-audio.service
+                if ! systemctl --user is-active --quiet looper-pi-audio.service; then
+                    fail "The audio service did not return to active after restart."
+                fi
             fi
 
             write_stage "complete"
