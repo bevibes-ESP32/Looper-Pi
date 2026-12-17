@@ -102,8 +102,7 @@ def main() -> int:
         "GMRockKit",
         "--osc-port",
         str(HYDROGEN_OSC_PORT),
-        "--verbose",
-        "Warning",
+        "--verbose=Warning",
     ]
     process: subprocess.Popen[bytes] | None = None
     try:
