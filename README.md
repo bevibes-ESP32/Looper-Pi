@@ -287,6 +287,18 @@ settings are saved in the web interface, the audio service remains disabled.
 The complete bootstrap/resume flow still needs a final run from a clean OS
 image; see `TODO.md`.
 
+### Update an existing web installation
+
+After pushing the changes to GitHub, run the web installer from the regular Pi
+user account (not with `sudo`). It downloads the current web application files
+and restarts the web service:
+
+```bash
+wget -O install-web.sh \
+  https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main/install-web.sh
+bash install-web.sh
+```
+
 ### Configure the POD Studio UX1 for JACK2
 
 Run the audio installer as your regular Raspberry Pi user (do not use `sudo`
