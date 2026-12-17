@@ -144,6 +144,9 @@ The first local control panel provides:
   updates to keep animation work off the Raspberry Pi.
 - CPU and memory meters in the header, with red alerts above 80% CPU and 90%
   memory use.
+- JACK xrun counter since the web monitor connects, plus theoretical JACK
+  buffer latency estimates (not a measured round-trip latency).
+- Per-loop volume and pan controls in a SooperLooper mix dialog.
 - ALSA full-duplex device selection, available mixer controls, and JACK sample
   rate/buffer configuration.
 - Audio service status and configuration diagnostics.

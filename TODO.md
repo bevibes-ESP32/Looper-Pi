@@ -169,6 +169,9 @@ validation of the new service and web workflow remains outstanding.
   desktop.
 - [x] Provide persisted, validated ALSA/JACK and SooperLooper settings with
   live device discovery.
+- [x] Show CPU, memory, JACK xrun, and theoretical buffer-latency diagnostics.
+- [x] Add per-loop volume and pan controls in a mix dialog, including linked
+  stereo panning that preserves the stereo image at center.
 - [ ] Add editable MIDI mappings, drum settings, and richer system diagnostics.
 - [ ] Ensure web actions and physical pedal actions update the same application
   state and are reflected consistently in the interface.

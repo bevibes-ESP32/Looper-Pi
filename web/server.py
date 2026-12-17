@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import socket
 import subprocess
@@ -12,7 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from looper.audio import (
     AudioSettingsError,
@@ -24,6 +25,7 @@ from looper.audio import (
     validate_mixer_setting,
 )
 from looper.sooperlooper import SooperLooperOscClient
+from web.jack_monitor import JackXrunMonitor
 
 WEB_ROOT = Path(__file__).resolve().parent / "static"
 SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
@@ -36,6 +38,7 @@ _cpu_sample_lock = threading.Lock()
 _previous_cpu_counters: tuple[int, ...] | None = None
 _previous_cpu_sample_time: float | None = None
 _last_cpu_percent: float | None = None
+_jack_xrun_monitor: JackXrunMonitor | None = None
 LOOP_STATES = {
     -1: "Unknown",
     0: "Off",
@@ -161,6 +164,54 @@ def _memory_metrics() -> dict[str, Any]:
 
 def _system_resources() -> dict[str, dict[str, Any]]:
     return {"cpu": _cpu_metrics(), "memory": _memory_metrics()}
+
+
+def _jack_xruns(jack_state: dict[str, Any]) -> dict[str, Any]:
+    global _jack_xrun_monitor
+
+    if "started" not in jack_state.get("state", "").lower():
+        return {"count": None, "error": "JACK is not running."}
+    try:
+        if _jack_xrun_monitor is None:
+            _jack_xrun_monitor = JackXrunMonitor()
+    except OSError as exc:
+        return {"count": None, "error": f"Could not load the JACK xrun monitor: {exc}"}
+    except RuntimeError as exc:
+        return {"count": None, "error": str(exc)}
+    return _jack_xrun_monitor.status(jack_running=True)
+
+
+def _validate_loop_settings(payload: dict[str, Any], loop_count: int) -> tuple[int, float, float]:
+    if set(payload) != {"loop", "wet", "pan"}:
+        raise RequestError("Loop settings require loop, wet, and pan values.")
+
+    loop_index = payload["loop"]
+    if (
+        isinstance(loop_index, bool)
+        or not isinstance(loop_index, int)
+        or not 0 <= loop_index < loop_count
+    ):
+        raise RequestError("Loop index is outside the configured loop range.")
+
+    values = []
+    for name in ("wet", "pan"):
+        value = payload[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RequestError(f"{name} must be a number from 0 to 1.")
+        numeric_value = float(value)
+        if not math.isfinite(numeric_value) or not 0 <= numeric_value <= 1:
+            raise RequestError(f"{name} must be a number from 0 to 1.")
+        values.append(numeric_value)
+    return loop_index, values[0], values[1]
+
+
+def _pan_channel_positions(pan: float, channels: int) -> dict[str, float]:
+    if channels == 1:
+        return {"pan_1": pan}
+    return {
+        "pan_1": max(0.0, 2 * pan - 1),
+        "pan_2": min(1.0, 2 * pan),
+    }
 
 
 def _is_local_address(address: str) -> bool:
@@ -428,6 +479,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/status": self._status,
             "/api/config": self._config,
             "/api/audio/devices": self._devices,
+            "/api/looper/settings": self._loop_settings,
         }
         route = routes.get(path)
         if route is None:
@@ -441,6 +493,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/config": self._save_config,
             "/api/audio/service": self._audio_service,
             "/api/looper/command": self._looper_command,
+            "/api/looper/settings": self._save_loop_settings,
         }
         route = routes.get(path)
         if route is None:
@@ -476,10 +529,60 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         return {
             "audio_service": service,
             "jack": jack,
+            "xruns": _jack_xruns(jack),
             "loops": loops,
             "system_resources": _system_resources(),
             "settings": settings,
         }
+
+    def _loop_settings(self) -> dict[str, Any]:
+        if _service_state()["state"] != "active":
+            raise RequestError("Start the audio engine before editing loop settings.", 503)
+
+        settings = load_settings(SETTINGS_PATH)
+        try:
+            query = parse_qs(urlsplit(self.path).query, strict_parsing=True)
+            loop_values = query.get("loop", [])
+            if len(loop_values) != 1:
+                raise ValueError
+            loop_index = int(loop_values[0])
+        except (ValueError, KeyError) as exc:
+            raise RequestError("A valid loop index is required.") from exc
+        if not 0 <= loop_index < settings["loop_count"]:
+            raise RequestError("Loop index is outside the configured loop range.")
+
+        client = SooperLooperOscClient()
+        try:
+            try:
+                wet = client.get_parameter(loop_index, "wet", timeout=0.2)
+                pan_positions = [
+                    client.get_parameter(loop_index, f"pan_{channel}", timeout=0.2)
+                    for channel in range(1, settings["channels"] + 1)
+                ]
+            except ValueError as exc:
+                raise RuntimeError(f"Could not read SooperLooper loop settings: {exc}") from exc
+        finally:
+            client.close()
+        pan = sum(pan_positions) / len(pan_positions)
+        return {"loop": loop_index, "wet": wet, "pan": pan}
+
+    def _save_loop_settings(self) -> dict[str, Any]:
+        if _service_state()["state"] != "active":
+            raise RequestError("Start the audio engine before editing loop settings.", 503)
+        payload = self._read_json()
+        settings = load_settings(SETTINGS_PATH)
+        loop_index, wet, pan = _validate_loop_settings(
+            payload,
+            settings["loop_count"],
+        )
+        client = SooperLooperOscClient()
+        try:
+            client.set_parameter(loop_index, "wet", wet)
+            for control, value in _pan_channel_positions(pan, settings["channels"]).items():
+                client.set_parameter(loop_index, control, value)
+        finally:
+            client.close()
+        return {"loop": loop_index, "wet": wet, "pan": pan}
 
     def _save_config(self) -> dict[str, Any]:
         payload = self._read_json()

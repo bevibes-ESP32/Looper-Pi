@@ -14,6 +14,7 @@ from web.server import (
     _cpu_percent_from_counters,
     _parse_cpu_counters,
     _parse_memory_metrics,
+    _validate_loop_settings,
     create_server,
 )
 
@@ -32,8 +33,16 @@ class FakeLooperClient:
             "state": {0: 0.0, 1: 2.0, 2: 4.0, 3: 10.0},
             "loop_pos": {1: 1.25, 2: 2.5, 3: 0.5},
             "loop_len": {1: 4.0, 2: 5.0, 3: 2.0},
+            "wet": {0: 0.75, 1: 0.5, 2: 0.5, 3: 0.5},
+            "pan_1": {0: 0.5, 1: 0.3, 2: 0.5, 3: 0.5},
+            "pan_2": {0: 0.5, 1: 0.7, 2: 0.5, 3: 0.5},
         }
         return values[control][loop_index]
+
+    def set_parameter(self, loop_index, control, value):
+        if not hasattr(self, "set_calls"):
+            self.set_calls = []
+        self.set_calls.append((loop_index, control, value))
 
     def close(self):
         self.closed = True
@@ -150,6 +159,91 @@ class WebServerTests(unittest.TestCase):
 
         self.assertEqual(status["system_resources"], resources)
         looper_states.assert_called_once_with(2, audio_active=False)
+
+    def test_loop_settings_get_reads_documented_wet_and_pan_parameters(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler.path = "/api/looper/settings?loop=1"
+        client = FakeLooperClient()
+        with (
+            patch("web.server._service_state", return_value={"state": "active"}),
+            patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 1}),
+            patch("web.server.SooperLooperOscClient", return_value=client),
+        ):
+            settings = handler._loop_settings()
+
+        self.assertEqual(settings, {"loop": 1, "wet": 0.5, "pan": 0.3})
+        self.assertEqual(
+            [control for _, control, _ in client.calls],
+            ["wet", "pan_1"],
+        )
+        self.assertTrue(client.closed)
+
+    def test_stereo_loop_settings_use_linked_pan_parameters(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler.path = "/api/looper/settings?loop=1"
+        client = FakeLooperClient()
+        with (
+            patch("web.server._service_state", return_value={"state": "active"}),
+            patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 2}),
+            patch("web.server.SooperLooperOscClient", return_value=client),
+        ):
+            settings = handler._loop_settings()
+
+        self.assertEqual(settings, {"loop": 1, "wet": 0.5, "pan": 0.5})
+        self.assertEqual(
+            [control for _, control, _ in client.calls],
+            ["wet", "pan_1", "pan_2"],
+        )
+
+    def test_loop_settings_post_updates_only_supported_parameters(self):
+        client = FakeLooperClient()
+        with (
+            patch("web.server._service_state", return_value={"state": "active"}),
+            patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 1}),
+            patch("web.server.SooperLooperOscClient", return_value=client),
+        ):
+            response = self._post(
+                "/api/looper/settings",
+                {"loop": 2, "wet": 0.7, "pan": 0.25},
+                (("X-Looper-Pi-Request", "web-ui"),),
+            )
+
+        self.assertIn(b"HTTP/1.0 200", response)
+        self.assertEqual(
+            client.set_calls,
+            [(2, "wet", 0.7), (2, "pan_1", 0.25)],
+        )
+        self.assertTrue(client.closed)
+
+    def test_stereo_loop_pan_preserves_width_at_center_and_moves_both_channels(self):
+        client = FakeLooperClient()
+        with (
+            patch("web.server._service_state", return_value={"state": "active"}),
+            patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 2}),
+            patch("web.server.SooperLooperOscClient", return_value=client),
+        ):
+            response = self._post(
+                "/api/looper/settings",
+                {"loop": 2, "wet": 0.7, "pan": 0.25},
+                (("X-Looper-Pi-Request", "web-ui"),),
+            )
+
+        self.assertIn(b"HTTP/1.0 200", response)
+        self.assertEqual(
+            client.set_calls,
+            [(2, "wet", 0.7), (2, "pan_1", 0.0), (2, "pan_2", 0.5)],
+        )
+
+    def test_loop_settings_reject_invalid_ranges_and_unknown_parameters(self):
+        for payload in (
+            {"loop": 4, "wet": 0.5, "pan": 0.5},
+            {"loop": 0, "wet": 1.1, "pan": 0.5},
+            {"loop": 0, "wet": 0.5, "pan": float("nan")},
+            {"loop": 0, "wet": 0.5, "pan": 0.5, "rate": 1.0},
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    _validate_loop_settings(payload, loop_count=4)
 
     def test_action_mapping_uses_documented_engine_commands(self):
         self.assertEqual(LOOP_ACTIONS["play"], "trigger")

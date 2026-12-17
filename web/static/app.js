@@ -29,6 +29,7 @@ const LOOP_PALETTE = shuffleLoopPalette([
 let cards = [];
 let currentSettings = null;
 let serviceActive = false;
+let activeSettingsLoop = null;
 
 function shuffleLoopPalette(palette) {
   for (let index = palette.length - 1; index > 0; index -= 1) {
@@ -173,6 +174,7 @@ function populateSettings(settings) {
   document.querySelector("#periods").value = String(settings.periods);
   document.querySelector("#channels").value = String(settings.channels);
   document.querySelector("#loop-count").value = String(settings.loop_count);
+  updateTheoreticalLatency();
 }
 
 function renderLoops(loops) {
@@ -235,6 +237,7 @@ function createLoopCard(loopIndex) {
     ["pause", "Pause / Resume"],
     ["mute", "Mute"],
     ["clear", "Clear"],
+    ["settings", "Mix"],
   ];
   for (const [action, label] of buttons) {
     const button = document.createElement("button");
@@ -242,7 +245,10 @@ function createLoopCard(loopIndex) {
     button.className = `button ${action === "clear" ? "button-danger" : "button-secondary"}`;
     button.textContent = label;
     button.disabled = !serviceActive;
-    button.addEventListener("click", () => sendLoopCommand(loopIndex, action));
+    button.addEventListener("click", () => {
+      if (action === "settings") openLoopSettings(loopIndex);
+      else sendLoopCommand(loopIndex, action);
+    });
     actions.append(button);
   }
   card.append(progressFill, heading, timeline, message, actions);
@@ -332,6 +338,19 @@ function updateSystemMeters(resources) {
   );
 }
 
+function updateXrunMeter(xruns) {
+  const meter = document.querySelector("#xrun-meter");
+  const value = document.querySelector("#xrun-value");
+  const detail = document.querySelector("#xrun-detail");
+  const hasCount = Number.isInteger(xruns?.count) && xruns.count >= 0;
+  meter.dataset.state = hasCount
+    ? xruns.count > 0 ? "alert" : "normal"
+    : "unknown";
+  value.textContent = hasCount ? String(xruns.count) : "--";
+  detail.textContent = hasCount ? xruns.scope || "Since monitor connected" : "Unavailable";
+  meter.title = xruns?.error || "";
+}
+
 function updateSystemMeter(name, metrics, alertThreshold, idleMessage) {
   const meter = document.querySelector(`#${name}-meter`);
   const gauge = document.querySelector(`#${name}-gauge`);
@@ -374,6 +393,88 @@ function formatMemory(bytes) {
     : `${Math.round(bytes / (1024 ** 2))} MB`;
 }
 
+function updateTheoreticalLatency() {
+  const sampleRate = Number(document.querySelector("#sample-rate").value);
+  const periodFrames = Number(document.querySelector("#period-frames").value);
+  const periods = Number(document.querySelector("#periods").value);
+  const directionLabel = document.querySelector("#latency-direction");
+  const roundTripLabel = document.querySelector("#latency-round-trip");
+
+  if (
+    !Number.isFinite(sampleRate) || sampleRate <= 0
+    || !Number.isFinite(periodFrames) || periodFrames <= 0
+    || !Number.isFinite(periods) || periods <= 0
+  ) {
+    directionLabel.textContent = "Unavailable";
+    roundTripLabel.textContent = "Unavailable";
+    return;
+  }
+
+  const directionMilliseconds = (periodFrames * periods * 1000) / sampleRate;
+  directionLabel.textContent = `~${directionMilliseconds.toFixed(1)} ms`;
+  roundTripLabel.textContent = `~${(directionMilliseconds * 2).toFixed(1)} ms`;
+}
+
+function panPositionLabel(value) {
+  if (Math.abs(value - 0.5) < 0.005) return "Center";
+  return value < 0.5
+    ? `L ${Math.round((0.5 - value) * 200)}%`
+    : `R ${Math.round((value - 0.5) * 200)}%`;
+}
+
+function setPanControl(value) {
+  const numericValue = Number(value);
+  if (!Number.isFinite(numericValue)) return;
+  const pan = Math.max(0, Math.min(1, numericValue));
+  const knob = document.querySelector("#track-pan-knob");
+  const label = panPositionLabel(pan);
+  knob.setAttribute("aria-valuenow", pan.toFixed(2));
+  knob.setAttribute("aria-valuetext", label);
+  document.querySelector("#track-pan-value").textContent = label;
+
+  const marker = knob.querySelector(".pan-knob-marker");
+  for (const animation of marker.getAnimations()) animation.cancel();
+  marker.animate(
+    [{ transform: `rotate(${pan * 270 - 135}deg)` }],
+    { duration: 0, fill: "forwards" },
+  );
+}
+
+async function openLoopSettings(loopIndex) {
+  try {
+    const settings = await request(`/api/looper/settings?loop=${loopIndex}`);
+    activeSettingsLoop = settings.loop;
+    const volume = document.querySelector("#track-volume");
+    volume.value = String(settings.wet);
+    document.querySelector("#track-volume-value").textContent =
+      `${Math.round(settings.wet * 100)}%`;
+    document.querySelector("#loop-settings-title").textContent =
+      `Loop ${settings.loop + 1} mix`;
+    setPanControl(settings.pan);
+    document.querySelector("#loop-settings-dialog").showModal();
+  } catch (error) {
+    showMessage(error.message, true);
+  }
+}
+
+async function saveTrackSettings(event) {
+  event.preventDefault();
+  if (activeSettingsLoop === null) return;
+  const pan = Number(document.querySelector("#track-pan-knob").getAttribute("aria-valuenow"));
+  const wet = Number(document.querySelector("#track-volume").value);
+  try {
+    await request("/api/looper/settings", {
+      method: "POST",
+      body: JSON.stringify({ loop: activeSettingsLoop, wet, pan }),
+    });
+    document.querySelector("#loop-settings-dialog").close();
+    showMessage(`Loop ${activeSettingsLoop + 1} mix settings applied.`);
+    await refreshStatus();
+  } catch (error) {
+    showMessage(error.message, true);
+  }
+}
+
 async function refreshStatus() {
   try {
     const status = await request("/api/status");
@@ -398,6 +499,7 @@ async function refreshStatus() {
     setHeaderStatus("looper", looperStatus);
     setHeaderStatus("jack", jackStatus);
     updateSystemMeters(status.system_resources);
+    updateXrunMeter(status.xruns);
     const systemError = status.audio_service.error || status.jack.error;
     if (systemError) showMessage(systemError, true);
     else showMessage("");
@@ -408,6 +510,7 @@ async function refreshStatus() {
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     updateSystemMeters(null);
+    updateXrunMeter(null);
     showMessage(error.message, true);
   }
 }
@@ -514,11 +617,30 @@ async function initialize() {
   setupTabs();
   document.querySelector("#audio-form").addEventListener("submit", saveAudioSettings);
   document.querySelector("#loop-settings-form").addEventListener("submit", saveLoopSettings);
+  document.querySelector("#track-settings-form").addEventListener("submit", saveTrackSettings);
+  document.querySelector("#close-loop-settings").addEventListener("click", () => {
+    document.querySelector("#loop-settings-dialog").close();
+  });
+  document.querySelector("#cancel-loop-settings").addEventListener("click", () => {
+    document.querySelector("#loop-settings-dialog").close();
+  });
+  document.querySelector("#loop-settings-dialog").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  document.querySelector("#track-volume").addEventListener("input", (event) => {
+    document.querySelector("#track-volume-value").textContent =
+      `${Math.round(Number(event.target.value) * 100)}%`;
+  });
+  setupPanKnob();
+  for (const control of ["#sample-rate", "#period-frames", "#periods"]) {
+    document.querySelector(control).addEventListener("change", updateTheoreticalLatency);
+  }
   document.querySelector("#stop-audio").addEventListener("click", stopAudio);
   document.querySelector("#alsa-device").addEventListener("change", () => {
     renderMixerControls(cards.find((card) => card.id === selectedCard().cardId), currentSettings);
   });
   document.querySelector("#mixer-control").addEventListener("change", () => updateMixerValues());
+  updateTheoreticalLatency();
 
   try {
     const result = await request("/api/config");
@@ -530,7 +652,45 @@ async function initialize() {
     showMessage(error.message, true);
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
+    updateSystemMeters(null);
+    updateXrunMeter(null);
   }
+}
+
+function setupPanKnob() {
+  const knob = document.querySelector("#track-pan-knob");
+  let dragStart = null;
+
+  knob.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    knob.setPointerCapture(event.pointerId);
+    dragStart = {
+      pointerId: event.pointerId,
+      y: event.clientY,
+      value: Number(knob.getAttribute("aria-valuenow")),
+    };
+  });
+  knob.addEventListener("pointermove", (event) => {
+    if (!dragStart || event.pointerId !== dragStart.pointerId) return;
+    setPanControl(dragStart.value + (dragStart.y - event.clientY) / 120);
+  });
+  knob.addEventListener("pointerup", () => {
+    dragStart = null;
+  });
+  knob.addEventListener("pointercancel", () => {
+    dragStart = null;
+  });
+  knob.addEventListener("keydown", (event) => {
+    const currentValue = Number(knob.getAttribute("aria-valuenow"));
+    let nextValue = currentValue;
+    if (event.key === "ArrowLeft" || event.key === "ArrowDown") nextValue -= 0.01;
+    else if (event.key === "ArrowRight" || event.key === "ArrowUp") nextValue += 0.01;
+    else if (event.key === "Home") nextValue = 0;
+    else if (event.key === "End") nextValue = 1;
+    else return;
+    event.preventDefault();
+    setPanControl(nextValue);
+  });
 }
 
 initialize();
