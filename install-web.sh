@@ -141,6 +141,7 @@ fetch_file "audio/run_audio.py" "configure_jack(settings)"
 fetch_file "looper/audio.py" "def configure_jack"
 fetch_file "looper/__init__.py" "Looper engine integrations"
 fetch_file "looper/sooperlooper.py" "class SooperLooperOscClient"
+fetch_file "looper/sooperlooper_settings.py" "def load_sooperlooper_settings"
 fetch_file "web/server.py" "class LooperRequestHandler"
 fetch_file "web/jack_monitor.py" "class JackXrunMonitor"
 fetch_file "web/static/index.html" "<title>Looper Pi</title>"
@@ -164,6 +165,8 @@ sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/__init__.py" \
     /opt/looper-pi/looper/__init__.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/sooperlooper.py" \
     /opt/looper-pi/looper/sooperlooper.py
+sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/sooperlooper_settings.py" \
+    /opt/looper-pi/looper/sooperlooper_settings.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/server.py" \
     /opt/looper-pi/web/server.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/jack_monitor.py" \

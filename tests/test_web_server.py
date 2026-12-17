@@ -1,10 +1,13 @@
 import json
 import socket
 import subprocess
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from looper.sooperlooper_settings import load_sooperlooper_settings
 from web.server import (
     LOOP_ACTIONS,
     LooperRequestHandler,
@@ -170,6 +173,7 @@ class WebServerTests(unittest.TestCase):
         with (
             patch("web.server.load_settings", return_value={"loop_count": 2}),
             patch("web.server._service_state", return_value={"state": "inactive"}),
+            patch("web.server._drummer_service_state", return_value={"state": "inactive"}),
             patch("web.server._jack_state", return_value={"state": "stopped"}),
             patch("web.server._looper_states", return_value=[]) as looper_states,
             patch("web.server._system_resources", return_value=resources),
@@ -177,6 +181,7 @@ class WebServerTests(unittest.TestCase):
             status = handler._status()
 
         self.assertEqual(status["system_resources"], resources)
+        self.assertEqual(status["drummer_service"], {"state": "inactive"})
         looper_states.assert_called_once_with(2, audio_active=False)
 
     def test_loop_settings_get_reads_documented_wet_and_pan_parameters(self):
@@ -216,18 +221,23 @@ class WebServerTests(unittest.TestCase):
 
     def test_loop_settings_post_updates_only_supported_parameters(self):
         client = FakeLooperClient()
-        with (
-            patch("web.server._service_state", return_value={"state": "active"}),
-            patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 1}),
-            patch("web.server.SooperLooperOscClient", return_value=client),
-        ):
-            response = self._post(
-                "/api/looper/settings",
-                {"loop": 2, "wet": 0.7, "pan": 0.25},
-                (("X-Looper-Pi-Request", "web-ui"),),
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sooperlooper.json"
+            with (
+                patch("web.server._service_state", return_value={"state": "active"}),
+                patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 1}),
+                patch("web.server.SooperLooperOscClient", return_value=client),
+                patch("web.server.SOOPERLOOPER_SETTINGS_PATH", path),
+            ):
+                response = self._post(
+                    "/api/looper/settings",
+                    {"loop": 2, "wet": 0.7, "pan": 0.25},
+                    (("X-Looper-Pi-Request", "web-ui"),),
+                )
+            saved = load_sooperlooper_settings(path)
 
         self.assertIn(b"HTTP/1.0 200", response)
+        self.assertEqual(saved["loops"]["2"], {"wet": 0.7, "pan": 0.25})
         self.assertEqual(
             client.set_calls,
             [(2, "wet", 0.7), (2, "pan_1", 0.25)],
@@ -236,16 +246,21 @@ class WebServerTests(unittest.TestCase):
 
     def test_stereo_loop_pan_preserves_width_at_center_and_moves_both_channels(self):
         client = FakeLooperClient()
-        with (
-            patch("web.server._service_state", return_value={"state": "active"}),
-            patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 2}),
-            patch("web.server.SooperLooperOscClient", return_value=client),
-        ):
-            response = self._post(
-                "/api/looper/settings",
-                {"loop": 2, "wet": 0.7, "pan": 0.25},
-                (("X-Looper-Pi-Request", "web-ui"),),
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch("web.server._service_state", return_value={"state": "active"}),
+                patch("web.server.load_settings", return_value={"loop_count": 4, "channels": 2}),
+                patch("web.server.SooperLooperOscClient", return_value=client),
+                patch(
+                    "web.server.SOOPERLOOPER_SETTINGS_PATH",
+                    Path(directory) / "sooperlooper.json",
+                ),
+            ):
+                response = self._post(
+                    "/api/looper/settings",
+                    {"loop": 2, "wet": 0.7, "pan": 0.25},
+                    (("X-Looper-Pi-Request", "web-ui"),),
+                )
 
         self.assertIn(b"HTTP/1.0 200", response)
         self.assertEqual(
@@ -312,18 +327,24 @@ class WebServerTests(unittest.TestCase):
                 "input_gain": 0.7,
             },
         }
-        with (
-            patch("web.server._service_state", return_value={"state": "active"}),
-            patch("web.server.load_settings", return_value={"loop_count": 4}),
-            patch("web.server.SooperLooperOscClient", return_value=client),
-        ):
-            response = self._post(
-                "/api/looper/options",
-                payload,
-                (("X-Looper-Pi-Request", "web-ui"),),
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sooperlooper.json"
+            with (
+                patch("web.server._service_state", return_value={"state": "active"}),
+                patch("web.server.load_settings", return_value={"loop_count": 4}),
+                patch("web.server.SooperLooperOscClient", return_value=client),
+                patch("web.server.SOOPERLOOPER_SETTINGS_PATH", path),
+            ):
+                response = self._post(
+                    "/api/looper/options",
+                    payload,
+                    (("X-Looper-Pi-Request", "web-ui"),),
+                )
+            saved = load_sooperlooper_settings(path)
 
         self.assertIn(b"HTTP/1.0 200", response)
+        self.assertEqual(saved["global"], payload["global"])
+        self.assertEqual(saved["loops"]["1"], payload["track"])
         self.assertEqual(
             client.global_set_calls,
             [("tempo", 128.0), ("sync_source", 3)],
@@ -412,6 +433,39 @@ class WebServerTests(unittest.TestCase):
         rejected = self._post("/api/looper/command", {"loop": 0, "action": "record"})
         self.assertIn(b"HTTP/1.0 403", rejected)
         self.assertIn(b"Missing web-interface request header.", rejected)
+
+    @patch("web.server._drummer_service_state", return_value={"state": "active"})
+    @patch("drummer.hydrogen.HydrogenOscClient")
+    def test_drummer_command_sends_validated_hydrogen_controls(
+        self,
+        client_class,
+        _service_state,
+    ):
+        response = self._post(
+            "/api/drummer/command",
+            {"command": "tempo", "value": 140},
+            headers=(("X-Looper-Pi-Request", "web-ui"),),
+        )
+
+        self.assertIn(b"HTTP/1.0 200", response)
+        client_class.return_value.set_tempo.assert_called_once_with(140)
+        client_class.return_value.close.assert_called_once_with()
+
+    @patch("web.server._drummer_service_state", return_value={"state": "inactive"})
+    @patch("drummer.hydrogen.HydrogenOscClient")
+    def test_drummer_command_requires_running_service(
+        self,
+        client_class,
+        _service_state,
+    ):
+        response = self._post(
+            "/api/drummer/command",
+            {"command": "play"},
+            headers=(("X-Looper-Pi-Request", "web-ui"),),
+        )
+
+        self.assertIn(b"HTTP/1.0 503", response)
+        client_class.assert_not_called()
 
     def test_static_page_is_served_once_with_security_headers(self):
         server = create_server("127.0.0.1", 0)

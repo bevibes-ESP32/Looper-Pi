@@ -5,14 +5,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import logging
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 BLE_MIDI_SERVICE_UUID = "03B80E5A-EDE8-4B33-A751-6CE34EC4C700"
 BLE_MIDI_CHARACTERISTIC_UUID = "7772E5DB-3868-4112-A1A9-F2669D106BF3"
 DEFAULT_DEVICE_NAME = "FBVtoMIDI"
 APPLICATION_CHANNELS = frozenset((2, 10))
+DRUMMER_CHANNEL = 10
 LOGGER = logging.getLogger("looperpi.midi.ble")
 
 
@@ -336,25 +344,87 @@ class BleMidiGateway:
             LOGGER.info("BLE MIDI state: %s", state)
 
 
-async def _print_events(event_queue: asyncio.Queue[MidiEvent]) -> None:
-    while True:
-        event = await event_queue.get()
-        if event.kind == "control_change":
-            message = f"CC {event.data1}={event.data2}"
-        else:
-            message = f"PC {event.data1}"
-        LOGGER.info("CH %d %s (BLE timestamp %s ms)", event.channel, message, event.timestamp_ms)
+def _drummer_command_for_event(event: MidiEvent) -> tuple[str, float | None] | None:
+    if event.channel != DRUMMER_CHANNEL or event.kind != "control_change":
+        return None
+    if event.data2 is None:
+        return None
+    if event.data1 == 3 and event.data2 > 0:
+        return ("play", None)
+    if event.data1 == 4 and event.data2 > 0:
+        return ("stop", None)
+    if event.data1 == 14 and event.data2 > 0:
+        return ("tap_tempo", None)
+    if event.data1 == 15:
+        return ("master_volume", event.data2 / 127)
+    return None
+
+
+async def _control_drummer(event_queue: asyncio.Queue[MidiEvent]) -> None:
+    client = None
+    last_volume: float | None = None
+    missing_module_logged = False
+    try:
+        while True:
+            event = await event_queue.get()
+            message = f"CC {event.data1}={event.data2}" if event.kind == "control_change" else f"PC {event.data1}"
+            LOGGER.info(
+                "CH %d %s (BLE timestamp %s ms)",
+                event.channel,
+                message,
+                event.timestamp_ms,
+            )
+            command = _drummer_command_for_event(event)
+            if command is None:
+                continue
+            name, value = command
+            try:
+                if client is None:
+                    try:
+                        client_type = importlib.import_module(
+                            "drummer.hydrogen"
+                        ).HydrogenOscClient
+                    except ModuleNotFoundError as exc:
+                        if exc.name not in ("drummer", "drummer.hydrogen"):
+                            raise
+                        if not missing_module_logged:
+                            LOGGER.warning(
+                                "Hydrogen control module is not installed; run install-drummer.sh."
+                            )
+                            missing_module_logged = True
+                        continue
+                    client = client_type()
+                if name == "master_volume":
+                    if value == last_volume:
+                        continue
+                    if value is None:
+                        raise ValueError("Hydrogen volume mapping has no value.")
+                    client.set_master_volume(value)
+                    last_volume = value
+                elif name == "play":
+                    client.play()
+                elif name == "stop":
+                    client.stop()
+                else:
+                    client.tap_tempo()
+            except (OSError, ValueError, ImportError) as exc:
+                LOGGER.error("Could not send Hydrogen %s command: %s", name, exc)
+                continue
+            LOGGER.info("Hydrogen command from channel %d: %s", event.channel, name)
+    finally:
+        if client is not None:
+            client.close()
 
 
 async def _run_cli(device_name: str) -> None:
     event_queue: asyncio.Queue[MidiEvent] = asyncio.Queue(maxsize=1024)
     gateway = BleMidiGateway(event_queue, device_name=device_name)
-    consumer = asyncio.create_task(_print_events(event_queue))
+    drummer = asyncio.create_task(_control_drummer(event_queue))
     try:
         await gateway.run_forever()
     finally:
-        consumer.cancel()
-        await asyncio.gather(consumer, return_exceptions=True)
+        drummer.cancel()
+        await asyncio.gather(drummer, return_exceptions=True)
 
 
 def main() -> None:

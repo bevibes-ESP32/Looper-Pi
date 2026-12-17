@@ -146,12 +146,17 @@ The first local control panel provides:
   memory use.
 - JACK xrun counter since the web monitor connects, plus theoretical JACK
   buffer latency estimates (not a measured round-trip latency).
-- Start/stop controls in the SooperLooper and JACK status cards; both operate
-  the same audio service. The Drummer card remains unavailable until its engine
-  is implemented.
+- Start/stop controls for the shared JACK/SooperLooper audio service and the
+  Hydrogen Drummer service.
+- A starter Hydrogen groove with web Play/Stop, tempo, and master-volume
+  controls. The BLE pedal mapping on channel 10 supports A/CC3 for Play,
+  B/CC4 for Stop, Tap/CC14, and Expression/CC15 for master volume.
 - Per-loop volume and pan controls directly in each loop card.
 - A SooperLooper settings dialog for global tempo/sync source and per-loop
   quantization, synchronization, overdub, feedback, and input-gain options.
+- Saved SooperLooper tempo, track, volume, and pan settings are restored when
+  the JACK/SooperLooper service starts. They are stored in the user's private
+  `~/.config/looper-pi/sooperlooper.json` configuration file.
 - ALSA full-duplex device selection, available mixer controls, and JACK sample
   rate/buffer configuration.
 - Audio service status and configuration diagnostics.
@@ -160,7 +165,8 @@ It is a responsive first version for phones, tablets, and desktop computers at
 `http://looper-pi.local/`. The page has no password and accepts local-network
 clients only. Anyone on that network can control loops and audio settings; do
 not expose port 80 to the Internet. Applying settings restarts JACK and
-SooperLooper, which discards loops held in memory.
+SooperLooper, which discards loops held in memory. Start the audio service
+first, then click the Drummer status in the header to start Hydrogen.
 
 ---
 
@@ -173,7 +179,7 @@ Operating System| Raspberry Pi OS Lite 64-bit| System platform
 Audio System| ALSA / JACK2| Audio management
 Audio Engine| SooperLooper via JACK2| Loop recording and playback
 Looper| SooperLooper| Loop management
-Drum Engine| Sample engine / Hydrogen evaluation| Drum playback and generation
+Drum Engine| Hydrogen (headless starter groove)| Drum playback
 Musical Logic| Python| Sections, variations, and musical rules
 MIDI| BlueZ / ALSA MIDI / JACK MIDI| MIDI control
 Backend| Python standard library HTTP server| Local control API
@@ -304,6 +310,20 @@ wget -O install-web.sh \
 bash install-web.sh
 ```
 
+Install Hydrogen separately, after the web/audio services:
+
+```bash
+wget -O install-drummer.sh \
+  https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main/install-drummer.sh
+bash install-drummer.sh
+```
+
+This installs Hydrogen and its demo data, the Drummer runtime, and its user
+service. It does not enable automatic playback; start the audio service first,
+then click Drummer in the web interface. Run `bash install-ble-midi.sh` to
+install or update the pedal gateway; channel 10 Drummer controls are handled
+when the Drummer runtime is installed.
+
 ### Configure the POD Studio UX1 for JACK2
 
 Run the audio installer as your regular Raspberry Pi user (do not use `sudo`
@@ -355,15 +375,15 @@ probes avoided that level but still did not validate the measured delay. Treat
 round-trip latency as unverified. No test audio was written to disk, and these
 signal tests are not run by the installer or diagnostic script.
 
-### BLE MIDI gateway (initial receive monitor)
+### BLE MIDI gateway and Drummer controls
 
 The initial gateway discovers the `FBVtoMIDI` peripheral by its advertised
 name or the standard BLE MIDI service, connects without pairing, and
 automatically retries after disconnection. It decodes Program Change and
-Control Change messages on channels 2 and 10 into an application queue, without
-filtering CC controller numbers or PC program numbers; other channels and MIDI
-message types are ignored. It currently logs received events only: it does not
-yet bind them to looper/drummer actions.
+Control Change messages on channels 2 and 10 into an application queue; other
+channels and MIDI message types are ignored. Drummer channel 10 CC3 starts the
+starter groove, CC4 stops it, CC14 sends tap tempo, and CC15 controls Hydrogen
+master volume. Other controls are logged but not yet bound to actions.
 
 The system preparation script installs `python3-bleak`; the BLE installer
 checks for it and installs it if missing. For manual monitor use without the
@@ -380,10 +400,11 @@ bash install-ble-midi.sh
 ```
 
 The installer downloads the gateway and systemd unit from GitHub, installs the
-gateway under `/opt/looper-pi`, ensures Bluetooth is enabled, and runs the
-service as the current unprivileged user. Pairing is not required. Follow the
-logs with `sudo journalctl -u 'looper-pi-ble-midi@pi.service' -f`, replacing
-`pi` with the Raspberry Pi username. To stop it:
+gateway and Hydrogen OSC module under `/opt/looper-pi`, ensures Bluetooth is
+enabled, and runs the service as the current unprivileged user. Pairing is not
+required. Follow the logs with `sudo journalctl -u
+'looper-pi-ble-midi@pi.service' -f`, replacing `pi` with the Raspberry Pi
+username. To stop it:
 
 ```bash
 sudo systemctl disable --now "looper-pi-ble-midi@$(id -un).service"
@@ -406,7 +427,7 @@ deliberately send one Control Change or Program Change for TX diagnostics, add
 transmitted unless one of these options is supplied; the receiving controller
 may act on the message.
 
-On the Raspberry Pi, the monitor received Program Change 0 on channel 2 when
+On the Raspberry Pi, the gateway received Program Change 0 on channel 2 when
 the FBV was switched to Looper mode and switch A was pressed. A live 20-second
 gateway run then decoded channel 2 CC1–CC4 during expression-pedal movement,
 with values spanning 0–127 and no link drop. In Drummer mode, channel 10

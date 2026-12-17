@@ -31,6 +31,8 @@ let currentSettings = null;
 let serviceActive = false;
 let audioServiceState = "unknown";
 let audioServiceBusy = false;
+let drummerServiceState = "unknown";
+let drummerServiceBusy = false;
 let serviceGeneration = 0;
 let optionsLoadGeneration = 0;
 let optionsSaving = false;
@@ -245,7 +247,7 @@ async function loadLooperOptions(loopIndex) {
     trackFields.disabled = false;
     applyButton.disabled = false;
     message.textContent =
-      "Settings are sent to SooperLooper and reset when the audio engine restarts.";
+      "Settings are applied now and saved for future audio-engine starts.";
   } catch (error) {
     if (generation !== optionsLoadGeneration) return;
     message.dataset.error = "true";
@@ -287,7 +289,7 @@ async function saveLooperOptions(event) {
     });
     document.querySelector("#looper-options-dialog").close();
     showMessage(
-      "SooperLooper settings applied. They reset when the audio engine restarts.",
+      "SooperLooper settings applied and saved for future audio-engine starts.",
     );
   } catch (error) {
     message.dataset.error = "true";
@@ -749,6 +751,7 @@ async function refreshStatus() {
           ? { label: "Unknown", state: "unknown" }
           : { label: status.jack.state, state: "unknown" };
     setHeaderStatus("looper", looperStatus);
+    updateDrummerService(status.drummer_service);
     setHeaderStatus("jack", jackStatus);
     updateSystemMeters(status.system_resources);
     updateXrunMeter(status.xruns);
@@ -761,6 +764,7 @@ async function refreshStatus() {
   } catch (error) {
     setAudioServiceState("unknown");
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
+    updateDrummerService({ state: "unknown", error: error.message });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     updateSystemMeters(null);
     updateXrunMeter(null);
@@ -815,6 +819,92 @@ function updateServiceButtons() {
       `${action === "STOP" ? "Stop" : "Start"} the combined JACK and SooperLooper audio service; currently ${stateLabel}.`,
     );
     button.title = `${action === "STOP" ? "Stop" : "Start"} JACK and SooperLooper together`;
+  }
+}
+
+function updateDrummerService(service) {
+  drummerServiceState = service.state;
+  const statuses = {
+    active: { label: "Running", state: "running", action: "STOP" },
+    inactive: { label: "Stopped", state: "stopped", action: "START" },
+    failed: { label: "Error", state: "error", action: "START" },
+    activating: { label: "Starting", state: "unknown", action: "STARTING" },
+    deactivating: { label: "Stopping", state: "unknown", action: "STOPPING" },
+    "not-installed": { label: "Unavailable", state: "offline", action: "—" },
+  };
+  const status = statuses[service.state] || {
+    label: "Unknown",
+    state: "unknown",
+    action: "—",
+  };
+  const indicator = document.querySelector("#drummer-indicator");
+  setHeaderStatus("drummer", status);
+  const canToggle = ["active", "inactive", "failed"].includes(service.state);
+  indicator.disabled = drummerServiceBusy || !canToggle;
+  indicator.querySelector("#drummer-action").textContent =
+    drummerServiceBusy ? "WAIT" : status.action;
+  indicator.setAttribute(
+    "aria-label",
+    `${status.action === "STOP" ? "Stop" : "Start"} Hydrogen Drummer; currently ${status.label.toLowerCase()}.`,
+  );
+  indicator.title = service.error || `${status.action === "STOP" ? "Stop" : "Start"} Hydrogen Drummer`;
+  document.querySelector("#drummer-engine-state").textContent =
+    service.error || `Hydrogen service is ${status.label.toLowerCase()}.`;
+
+  const controlsEnabled = service.state === "active";
+  for (const selector of [
+    "#drummer-play",
+    "#drummer-stop",
+    "#drummer-tempo",
+    "#drummer-set-tempo",
+    "#drummer-volume",
+  ]) {
+    document.querySelector(selector).disabled = !controlsEnabled;
+  }
+}
+
+async function changeDrummerService() {
+  if (drummerServiceBusy) return;
+  const action = drummerServiceState === "active" ? "stop" : "start";
+  drummerServiceBusy = true;
+  updateDrummerService({ state: drummerServiceState });
+  showDrummerMessage(action === "stop" ? "Stopping Hydrogen…" : "Starting Hydrogen…");
+  try {
+    await request("/api/drummer/service", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    await refreshStatus();
+    showDrummerMessage(action === "stop" ? "Hydrogen stopped." : "Hydrogen is starting.");
+  } catch (error) {
+    showDrummerMessage(error.message, true);
+  } finally {
+    drummerServiceBusy = false;
+    updateDrummerService({ state: drummerServiceState });
+  }
+}
+
+function showDrummerMessage(message, isError = false) {
+  const element = document.querySelector("#drummer-message");
+  element.textContent = message;
+  element.dataset.error = String(isError);
+}
+
+async function sendDrummerCommand(command, value) {
+  const payload = value === undefined ? { command } : { command, value };
+  try {
+    await request("/api/drummer/command", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    showDrummerMessage(command === "play" ? "Playback started."
+      : command === "stop" ? "Playback stopped."
+        : command === "tempo" ? `Tempo set to ${value} BPM.`
+          : command === "master_volume"
+            ? `Master volume set to ${Math.round(value * 100)}%.`
+            : "Tap tempo sent.");
+  } catch (error) {
+    showDrummerMessage(error.message, true);
   }
 }
 
@@ -963,7 +1053,25 @@ async function initialize() {
     });
   }
   document.querySelector("#looper-indicator").addEventListener("click", toggleAudioService);
+  document.querySelector("#drummer-indicator").addEventListener("click", changeDrummerService);
   document.querySelector("#jack-indicator").addEventListener("click", toggleAudioService);
+  document.querySelector("#drummer-play").addEventListener("click", () => {
+    void sendDrummerCommand("play");
+  });
+  document.querySelector("#drummer-stop").addEventListener("click", () => {
+    void sendDrummerCommand("stop");
+  });
+  document.querySelector("#drummer-tempo-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    void sendDrummerCommand("tempo", Number(document.querySelector("#drummer-tempo").value));
+  });
+  document.querySelector("#drummer-volume").addEventListener("input", (event) => {
+    document.querySelector("#drummer-volume-value").textContent =
+      `${Math.round(Number(event.target.value) * 100)}%`;
+  });
+  document.querySelector("#drummer-volume").addEventListener("change", (event) => {
+    void sendDrummerCommand("master_volume", Number(event.target.value));
+  });
   for (const control of ["#sample-rate", "#period-frames", "#periods"]) {
     document.querySelector(control).addEventListener("change", updateTheoreticalLatency);
   }
@@ -983,6 +1091,7 @@ async function initialize() {
   } catch (error) {
     showMessage(error.message, true);
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
+    updateDrummerService({ state: "unknown", error: error.message });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     updateServiceButtons();
     updateSystemMeters(null);

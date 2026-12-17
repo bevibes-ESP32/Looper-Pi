@@ -25,11 +25,18 @@ from looper.audio import (
     validate_mixer_setting,
 )
 from looper.sooperlooper import SooperLooperOscClient
+from looper.sooperlooper_settings import (
+    SooperLooperSettingsError,
+    save_sooperlooper_options,
+    save_loop_settings as save_persisted_loop_settings,
+)
 from web.jack_monitor import JackXrunMonitor
 
 WEB_ROOT = Path(__file__).resolve().parent / "static"
 SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
+SOOPERLOOPER_SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "sooperlooper.json"
 AUDIO_SERVICE = "looper-pi-audio.service"
+DRUMMER_SERVICE = "looper-pi-drummer.service"
 MAX_BODY_SIZE = 8192
 PROC_STAT_PATH = Path("/proc/stat")
 PROC_MEMINFO_PATH = Path("/proc/meminfo")
@@ -359,6 +366,29 @@ def _service_state() -> dict[str, Any]:
     }
 
 
+def _drummer_service_state() -> dict[str, Any]:
+    try:
+        result = _systemctl_user("is-active", DRUMMER_SERVICE)
+    except RuntimeError as exc:
+        return {"state": "unknown", "error": str(exc)}
+    state = result.stdout.strip()
+    if result.returncode == 0:
+        return {"state": state}
+    if state in ("inactive", "failed", "activating", "deactivating"):
+        response: dict[str, Any] = {"state": state}
+        details = (result.stderr or "").strip()
+        if details:
+            response["error"] = details
+        return response
+    details = (result.stderr or result.stdout).strip()
+    if state == "unknown" or "could not be found" in details.lower():
+        return {
+            "state": "not-installed",
+            "error": "Hydrogen drummer service is not installed.",
+        }
+    return {"state": "unknown", "error": details or "Could not query the Drummer service."}
+
+
 def _jack_state() -> dict[str, Any]:
     try:
         result = subprocess.run(
@@ -586,6 +616,8 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/looper/command": self._looper_command,
             "/api/looper/settings": self._save_loop_settings,
             "/api/looper/options": self._save_loop_options,
+            "/api/drummer/service": self._drummer_service,
+            "/api/drummer/command": self._drummer_command,
         }
         route = routes.get(path)
         if route is None:
@@ -620,6 +652,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         )
         return {
             "audio_service": service,
+            "drummer_service": _drummer_service_state(),
             "jack": jack,
             "xruns": _jack_xruns(jack),
             "loops": loops,
@@ -738,6 +771,16 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 client.set_parameter(loop_index, control, value)
         finally:
             client.close()
+        try:
+            save_persisted_loop_settings(
+                SOOPERLOOPER_SETTINGS_PATH,
+                loop_index,
+                {"wet": wet, "pan": pan},
+            )
+        except SooperLooperSettingsError as exc:
+            raise RuntimeError(
+                f"Loop mix was applied, but could not be saved for next startup: {exc}"
+            ) from exc
         return {"loop": loop_index, "wet": wet, "pan": pan}
 
     def _save_loop_options(self) -> dict[str, Any]:
@@ -760,11 +803,80 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 )
         finally:
             client.close()
+        try:
+            save_sooperlooper_options(
+                SOOPERLOOPER_SETTINGS_PATH,
+                global_options,
+                loop_index,
+                track_options,
+            )
+        except SooperLooperSettingsError as exc:
+            raise RuntimeError(
+                "SooperLooper options were applied, but could not be saved for "
+                f"next startup: {exc}"
+            ) from exc
         return {
             "loop": loop_index,
             "global": global_options,
             "track": track_options,
         }
+
+    def _drummer_service(self) -> dict[str, Any]:
+        payload = self._read_json()
+        action = payload.get("action")
+        if action not in ("start", "stop"):
+            raise RequestError("Drummer service action must be start or stop.")
+        result = _systemctl_user(action, DRUMMER_SERVICE)
+        if result.returncode != 0:
+            details = (result.stderr or result.stdout).strip()
+            raise RuntimeError(
+                f"Could not {action} the Hydrogen drummer service: "
+                + (details or "systemctl returned an error.")
+            )
+        return {"drummer_service": _drummer_service_state()}
+
+    def _drummer_command(self) -> dict[str, Any]:
+        if _drummer_service_state()["state"] != "active":
+            raise RequestError("Start the Drummer service before sending controls.", 503)
+        payload = self._read_json()
+        command = payload.get("command")
+        if command in ("play", "stop", "tap_tempo"):
+            if set(payload) != {"command"}:
+                raise RequestError(f"{command} does not accept additional values.")
+        elif command in ("tempo", "master_volume"):
+            if set(payload) != {"command", "value"}:
+                raise RequestError(f"{command} requires a value.")
+            value = payload["value"]
+            minimum, maximum = (20, 300) if command == "tempo" else (0, 1)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not minimum <= value <= maximum
+            ):
+                raise RequestError(
+                    f"{command} must be a number from {minimum} to {maximum}."
+                )
+        else:
+            raise RequestError("Unsupported Drummer command.")
+
+        from drummer.hydrogen import HydrogenOscClient
+
+        client = HydrogenOscClient()
+        try:
+            if command == "play":
+                client.play()
+            elif command == "stop":
+                client.stop()
+            elif command == "tap_tempo":
+                client.tap_tempo()
+            elif command == "tempo":
+                client.set_tempo(value)
+            else:
+                client.set_master_volume(value)
+        finally:
+            client.close()
+        return {"command": command, "value": payload.get("value")}
 
     def _save_config(self) -> dict[str, Any]:
         payload = self._read_json()

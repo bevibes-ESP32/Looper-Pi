@@ -14,8 +14,14 @@ from looper.audio import (
     configure_jack,
     load_settings,
 )
+from looper.sooperlooper import SooperLooperOscClient
+from looper.sooperlooper_settings import (
+    SooperLooperSettingsError,
+    load_sooperlooper_settings,
+)
 
 SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
+SOOPERLOOPER_SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "sooperlooper.json"
 _stop_requested = False
 
 
@@ -94,6 +100,42 @@ def connect_audio_routes(settings: dict[str, object], timeout: float = 10.0) -> 
         _jack_command(["jack_connect", source, destination])
 
 
+def apply_saved_sooperlooper_settings(loop_count: int) -> None:
+    settings = load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)
+    global_settings = dict(settings["global"])
+    sync_source = global_settings.get("sync_source")
+    if isinstance(sync_source, int) and sync_source > loop_count:
+        print(
+            "Saved SooperLooper sync source refers to a loop outside the configured "
+            "range; leaving the engine default.",
+            file=sys.stderr,
+            flush=True,
+        )
+        del global_settings["sync_source"]
+
+    loops = {
+        int(index): values
+        for index, values in settings["loops"].items()
+        if int(index) < loop_count
+    }
+    if not global_settings and not loops:
+        return
+
+    client = SooperLooperOscClient()
+    try:
+        for control, value in global_settings.items():
+            client.set_global_parameter(control, value)
+        for loop_index, values in loops.items():
+            for control, value in values.items():
+                client.set_parameter(
+                    loop_index,
+                    control,
+                    float(value) if isinstance(value, bool) else value,
+                )
+    finally:
+        client.close()
+
+
 def _jack_command(arguments: list[str]) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -157,6 +199,7 @@ def main() -> int:
     try:
         process = subprocess.Popen(command)
         connect_audio_routes(settings)
+        apply_saved_sooperlooper_settings(int(settings["loop_count"]))
         while process.poll() is None and not _stop_requested:
             try:
                 process.wait(timeout=0.5)
@@ -170,7 +213,12 @@ def main() -> int:
                 process.kill()
                 process.wait()
         return process.returncode or 0
-    except (AudioSettingsError, OSError, subprocess.SubprocessError) as exc:
+    except (
+        AudioSettingsError,
+        OSError,
+        SooperLooperSettingsError,
+        subprocess.SubprocessError,
+    ) as exc:
         print(f"Could not start SooperLooper: {exc}", file=sys.stderr, flush=True)
         return 1
     finally:

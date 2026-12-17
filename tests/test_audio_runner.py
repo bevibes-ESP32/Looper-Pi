@@ -1,5 +1,7 @@
+import tempfile
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from audio import run_audio
@@ -12,6 +14,22 @@ class FakeProcess:
 
     def poll(self):
         return self.returncode
+
+
+class FakeLooperClient:
+    def __init__(self):
+        self.global_calls = []
+        self.set_calls = []
+        self.closed = False
+
+    def set_global_parameter(self, control, value):
+        self.global_calls.append((control, value))
+
+    def set_parameter(self, loop_index, control, value):
+        self.set_calls.append((loop_index, control, value))
+
+    def close(self):
+        self.closed = True
 
 
 class AudioRunnerTests(unittest.TestCase):
@@ -32,6 +50,7 @@ class AudioRunnerTests(unittest.TestCase):
             patch.object(run_audio, "load_settings", return_value=settings),
             patch.object(run_audio, "configure_jack") as configure_jack,
             patch.object(run_audio, "connect_audio_routes") as connect_audio_routes,
+            patch.object(run_audio, "apply_saved_sooperlooper_settings") as apply_saved,
             patch.object(run_audio, "apply_mixer_setting") as apply_mixer,
             patch.object(run_audio.signal, "signal"),
             patch.object(run_audio.subprocess, "Popen", return_value=process) as popen,
@@ -46,6 +65,7 @@ class AudioRunnerTests(unittest.TestCase):
         self.assertEqual(result, 0)
         configure_jack.assert_called_once_with(settings)
         connect_audio_routes.assert_called_once_with(settings)
+        apply_saved.assert_called_once_with(4)
         apply_mixer.assert_not_called()
         popen.assert_called_once_with(
             [
@@ -63,6 +83,34 @@ class AudioRunnerTests(unittest.TestCase):
                 ["jack_control", "stop"],
             ],
         )
+
+    def test_applies_persisted_options_to_configured_loops(self):
+        from looper.sooperlooper_settings import save_sooperlooper_options
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sooperlooper.json"
+            save_sooperlooper_options(
+                path,
+                {"tempo": 125, "sync_source": 1},
+                0,
+                {"quantize": 2, "round": True, "wet": 0.6},
+            )
+            client = FakeLooperClient()
+            with (
+                patch.object(run_audio, "SOOPERLOOPER_SETTINGS_PATH", path),
+                patch.object(run_audio, "SooperLooperOscClient", return_value=client),
+            ):
+                run_audio.apply_saved_sooperlooper_settings(2)
+
+        self.assertEqual(
+            client.global_calls,
+            [("tempo", 125.0), ("sync_source", 1)],
+        )
+        self.assertEqual(
+            client.set_calls,
+            [(0, "quantize", 2), (0, "round", 1.0), (0, "wet", 0.6)],
+        )
+        self.assertTrue(client.closed)
 
     def test_audio_configuration_failure_is_reported_without_starting_sooperlooper(self):
         with (

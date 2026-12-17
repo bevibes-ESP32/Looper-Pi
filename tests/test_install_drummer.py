@@ -1,0 +1,30 @@
+import re
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class InstallDrummerTests(unittest.TestCase):
+    def test_installer_fetches_runtime_and_service_files(self):
+        installer = (ROOT / "install-drummer.sh").read_text(encoding="utf-8")
+        downloads = re.findall(
+            r'^fetch_file "([^"]+)" "([^"]+)"$',
+            installer,
+            re.MULTILINE,
+        )
+
+        self.assertEqual(
+            {path for path, _ in downloads},
+            {
+                "audio/run_drummer.py",
+                "drummer/__init__.py",
+                "drummer/hydrogen.py",
+                "systemd/looper-pi-drummer.service",
+            },
+        )
+        for relative_path, marker in downloads:
+            with self.subTest(path=relative_path):
+                source = (ROOT / relative_path).read_text(encoding="utf-8")
+                self.assertIn(marker, source)

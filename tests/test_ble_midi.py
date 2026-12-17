@@ -6,6 +6,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -18,6 +19,8 @@ from midi.ble_gateway import (
     BleMidiGateway,
     BleMidiParser,
     MidiEvent,
+    _control_drummer,
+    _drummer_command_for_event,
     is_application_event,
     matches_ble_midi_device,
 )
@@ -287,6 +290,27 @@ class BleMidiParserTests(unittest.TestCase):
             [(2, 2), (10, 3)],
         )
 
+    def test_drummer_controls_map_only_press_edges_on_channel_ten(self):
+        mapped = [
+            _drummer_command_for_event(MidiEvent(0, "control_change", 10, 3, 127)),
+            _drummer_command_for_event(MidiEvent(1, "control_change", 10, 4, 127)),
+            _drummer_command_for_event(MidiEvent(2, "control_change", 10, 14, 127)),
+            _drummer_command_for_event(MidiEvent(3, "control_change", 10, 15, 64)),
+        ]
+
+        self.assertEqual(mapped, [
+            ("play", None),
+            ("stop", None),
+            ("tap_tempo", None),
+            ("master_volume", 64 / 127),
+        ])
+        self.assertIsNone(
+            _drummer_command_for_event(MidiEvent(4, "control_change", 10, 3, 0))
+        )
+        self.assertIsNone(
+            _drummer_command_for_event(MidiEvent(5, "control_change", 2, 3, 127))
+        )
+
     def test_all_cc_and_pc_values_pass_on_application_channels(self):
         parser = BleMidiParser()
         events = parser.feed(
@@ -339,6 +363,31 @@ class BleMidiParserTests(unittest.TestCase):
 
 
 class BleMidiGatewayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_drummer_controls_load_the_osc_client_on_demand(self):
+        played = asyncio.Event()
+
+        class FakeHydrogenClient:
+            def __init__(self):
+                self.closed = False
+
+            def play(self):
+                played.set()
+
+            def close(self):
+                self.closed = True
+
+        client = FakeHydrogenClient()
+        queue = asyncio.Queue()
+        task = asyncio.create_task(_control_drummer(queue))
+        with patch("drummer.hydrogen.HydrogenOscClient", return_value=client):
+            queue.put_nowait(MidiEvent(0, "control_change", 10, 3, 127))
+            await asyncio.wait_for(played.wait(), timeout=1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertTrue(client.closed)
+
     async def test_receive_loop_detects_disconnect_without_bleak_callback(self):
         class FakeServices:
             @staticmethod

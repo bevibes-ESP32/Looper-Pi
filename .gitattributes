@@ -2,6 +2,7 @@
 install-audio.sh text eol=lf
 install-all.sh text eol=lf
 install-ble-midi.sh text eol=lf
+install-drummer.sh text eol=lf
 install-sooperlooper.sh text eol=lf
 scripts/system/01-prepare-audio.sh text eol=lf
 scripts/audio/02-configure-ux1-jack.sh text eol=lf

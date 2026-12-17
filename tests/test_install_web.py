@@ -20,3 +20,10 @@ class InstallWebTests(unittest.TestCase):
             with self.subTest(path=relative_path):
                 source = (ROOT / relative_path).read_text(encoding="utf-8")
                 self.assertIn(marker, source)
+
+    def test_hydrogen_install_is_separate_from_web_installer(self):
+        installer = (ROOT / "install-web.sh").read_text(encoding="utf-8")
+
+        self.assertNotIn("hydrogen", installer.lower())
+        self.assertNotIn("run_drummer.py", installer)
+        self.assertNotIn("looper-pi-drummer.service", installer)

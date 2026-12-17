@@ -110,6 +110,8 @@ validation of the new service and web workflow remains outstanding.
   systemd startup.
 - [x] Confirm live channel 2 CC1–CC4 during expression movement and channel 10
   CC2/CC3 switch press/release plus CC15 expression events.
+- [x] Bind channel 10 CC3/CC4 to Hydrogen Play/Stop, CC14 to Tap Tempo, and
+  CC15 to master volume.
 - [x] Verify BLE MIDI event reception during simultaneous JACK audio playback;
   no audio or BLE defects were observed.
 - [x] Verify all channel 10 Drummer controls, including CC16.
@@ -150,12 +152,15 @@ validation of the new service and web workflow remains outstanding.
 
 ### 7. Virtual drummer
 
-- [ ] Select and integrate the initial drum playback/generation engine.
+- [x] Select Hydrogen and integrate a headless, JACK-routed starter groove with
+  web Play/Stop, tempo, and master-volume controls.
+- [ ] Integrate the starter groove on Raspberry Pi hardware and verify sound,
+  service restart behavior, and pedal control.
 - [ ] Implement licensed acoustic/electronic kits and a documented method to
   add user-provided libraries without redistributing unlicensed samples.
 - [ ] Implement sections (intro, verse, pre-chorus, chorus, bridge, break,
   outro), transitions/fills, density, accents, and humanization.
-- [ ] Bind all documented channel 10 switch and expression events to drummer
+- [ ] Bind the remaining channel 10 switch and expression events to drummer
   actions; provide useful defaults and configurable mappings.
 - [ ] Keep drummer timing locked to the shared tempo and looper transport.
 
@@ -167,8 +172,9 @@ validation of the new service and web workflow remains outstanding.
   tempo/position, sections, drummer controls, MIDI/BLE state, and diagnostics.
 - [x] Build the first responsive four-loop panel for mobile, tablet, and
   desktop.
-- [x] Provide persisted, validated ALSA/JACK and SooperLooper settings with
-  live device discovery.
+- [x] Persist validated ALSA/JACK configuration and SooperLooper global,
+  per-loop, volume, and pan settings; restore SooperLooper settings on
+  audio-service start.
 - [x] Show CPU, memory, JACK xrun, and theoretical buffer-latency diagnostics.
 - [x] Add per-loop volume and pan controls in a mix dialog, including linked
   stereo panning that preserves the stereo image at center.
@@ -183,6 +189,8 @@ validation of the new service and web workflow remains outstanding.
   service runs as the invoking user and starts after Bluetooth.
 - [x] Add a user service that starts JACK before SooperLooper and stops JACK
   with the engine.
+- [x] Add an optional Hydrogen Drummer user service tied to the audio service
+  and install its starter kit and song.
 - [x] Add a local web service on port 80 and an Avahi hostname for
   `looper-pi.local`.
 - [ ] Validate boot-time startup, service restart behavior, mDNS access, and

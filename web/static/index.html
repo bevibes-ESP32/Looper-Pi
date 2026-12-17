@@ -26,12 +26,12 @@
             <strong id="looper-status">Checking</strong>
             <span id="looper-action" class="status-action">—</span>
           </button>
-          <button id="drummer-indicator" class="status-item" data-state="offline"
-                  type="button" aria-label="Drummer service not installed" disabled>
+          <button id="drummer-indicator" class="status-item" data-state="unknown"
+                  type="button" aria-label="Hydrogen drummer service" disabled>
             <span class="status-dot" aria-hidden="true"></span>
             <span class="status-name">Drummer</span>
-            <strong id="drummer-status">Not installed</strong>
-            <span class="status-action">—</span>
+            <strong id="drummer-status">Checking</strong>
+            <span id="drummer-action" class="status-action">—</span>
           </button>
           <button id="jack-indicator" class="status-item" data-state="unknown"
                   type="button" aria-label="JACK audio service" disabled>
@@ -121,12 +121,50 @@
 
     <section id="panel-drummer" class="tab-panel" role="tabpanel"
              aria-labelledby="tab-drummer" hidden>
-      <div class="empty-state">
-        <span class="empty-state-mark" aria-hidden="true">D</span>
-        <p class="eyebrow">DRUMMER</p>
-        <h2>Coming soon</h2>
-        <p class="muted">Drummer controls will appear here.</p>
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">HYDROGEN PERFORMANCE</p>
+          <h2>Drummer</h2>
+        </div>
+        <p id="drummer-engine-state" class="muted">Engine status is unavailable.</p>
       </div>
+      <section class="drummer-panel" aria-label="Drummer controls">
+        <div class="drummer-engine-info">
+          <span class="drummer-engine-mark" aria-hidden="true">H₂</span>
+          <div>
+            <p class="eyebrow">STARTER GROOVE</p>
+            <h3>GM Rock Kit · Hydrogen demo song</h3>
+            <p class="muted">Audio is routed through JACK. Start the Drummer service in the header.</p>
+          </div>
+        </div>
+        <div class="drummer-transport">
+          <button id="drummer-play" class="button button-primary" type="button" disabled>
+            Play
+          </button>
+          <button id="drummer-stop" class="button button-secondary" type="button" disabled>
+            Stop
+          </button>
+        </div>
+        <form id="drummer-tempo-form" class="drummer-settings">
+          <label class="field drummer-tempo">
+            <span>Tempo (BPM)</span>
+            <input id="drummer-tempo" type="number" min="20" max="300" step="1"
+                   value="120" required disabled>
+          </label>
+          <button id="drummer-set-tempo" class="button button-secondary" type="submit" disabled>
+            Set tempo
+          </button>
+          <label class="field drummer-volume">
+            <span>Master volume <output id="drummer-volume-value">80%</output></span>
+            <input id="drummer-volume" type="range" min="0" max="1" step="0.01"
+                   value="0.8" disabled>
+          </label>
+        </form>
+        <p class="drummer-midi-note">
+          FBV Drummer mode: A plays, B stops, Tap updates Hydrogen tap tempo, and Expression controls master volume.
+        </p>
+      </section>
+      <p id="drummer-message" class="message" aria-live="polite"></p>
     </section>
 
     <section id="panel-audio" class="tab-panel" role="tabpanel"
@@ -274,7 +312,7 @@
         </div>
       </fieldset>
       <p id="looper-options-message" class="dialog-message" aria-live="polite">
-        Settings are sent to SooperLooper and reset when the audio engine restarts.
+        Settings are applied now and saved for future audio-engine starts.
       </p>
       <div class="dialog-actions">
         <button id="cancel-looper-options" class="button button-secondary" type="button">Cancel</button>
