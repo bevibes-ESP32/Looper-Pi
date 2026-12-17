@@ -170,7 +170,8 @@ while (($#)); do
             ;;
         -h|--help)
             echo "Usage: bash install-all.sh [--yes] [--repair]"
-            echo "  --repair  Refresh and rerun component installers without repeating system preparation."
+            echo "  --repair  Refresh installers and resume from the current component stage,"
+            echo "            or rerun all components after completion, without repeating system preparation."
             echo "            Restarts active audio and clears loops currently in memory."
             exit 0
             ;;
@@ -215,29 +216,38 @@ if [[ -f "$STAGE_FILE" ]]; then
     fi
 fi
 
-if [[ "$stage" == "complete" ]]; then
-    if [[ "$REPAIR" == true ]]; then
-        if ! confirm "Refresh and rerun BLE MIDI, SooperLooper, the web interface, and Hydrogen Drummer installers? If audio is active, it will restart and erase loops currently in memory."; then
-            echo "Cancelled; installed components and state were not changed."
-            exit 0
-        fi
-        REFRESH_INSTALLERS=true
-        stage="ble-midi"
-        write_stage "$stage"
-    else
-        web_service="looper-pi-web@$(id -un).service"
-        if systemctl is-active --quiet "$web_service"; then
-            echo "Installation is already complete."
-            echo "To refresh the installed components, run: bash $SCRIPT_DIR/$(basename "$0") --repair"
-            echo "Web interface: http://looper-pi.local/"
-            echo "Log: $INSTALL_LOG"
-            exit 0
-        fi
-        stage="web-interface"
-        write_stage "$stage"
+if [[ "$REPAIR" == true ]]; then
+    case "$stage" in
+        complete)
+            if ! confirm "Refresh and rerun BLE MIDI, SooperLooper, the web interface, and Hydrogen Drummer installers? If audio is active, it will restart and erase loops currently in memory."; then
+                echo "Cancelled; installed components and state were not changed."
+                exit 0
+            fi
+            stage="ble-midi"
+            write_stage "$stage"
+            ;;
+        ble-midi|sooperlooper|web-interface|drummer)
+            if ! confirm "Refresh installer files and resume from '$stage'? If audio is active, it may restart and erase loops currently in memory."; then
+                echo "Cancelled; installed components and state were not changed."
+                exit 0
+            fi
+            ;;
+        *)
+            fail "--repair cannot run during system audio preparation. Resume the current stage without --repair."
+            ;;
+    esac
+    REFRESH_INSTALLERS=true
+elif [[ "$stage" == "complete" ]]; then
+    web_service="looper-pi-web@$(id -un).service"
+    if systemctl is-active --quiet "$web_service"; then
+        echo "Installation is already complete."
+        echo "To refresh the installed components, run: bash $SCRIPT_DIR/$(basename "$0") --repair"
+        echo "Web interface: http://looper-pi.local/"
+        echo "Log: $INSTALL_LOG"
+        exit 0
     fi
-elif [[ "$REPAIR" == true ]]; then
-    fail "The --repair option is only available after the initial installation is complete. Resume the current stage without --repair."
+    stage="web-interface"
+    write_stage "$stage"
 fi
 
 case "$stage" in

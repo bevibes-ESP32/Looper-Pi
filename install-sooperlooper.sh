@@ -7,6 +7,27 @@ SOURCE_COMMIT="92515b21cba27b7db29b06d3afc8396c43a031d4"
 BUILD_ROOT="${HOME:-}/.cache/looper-pi-sooperlooper"
 BUILD_DIR=""
 AUTO_CONFIRM=false
+BUILD_PACKAGES=(
+    autoconf
+    autoconf-archive
+    automake
+    autopoint
+    build-essential
+    gettext
+    jackd2
+    libasound2-dev
+    libfftw3-dev
+    libjack-jackd2-dev
+    liblo-dev
+    libncurses-dev
+    librubberband-dev
+    libsamplerate0-dev
+    libsigc++-2.0-dev
+    libsndfile1-dev
+    libtool
+    libtool-bin
+    libxml2-dev
+)
 
 fail() {
     printf 'ERROR: %s\n' "$1" >&2
@@ -80,26 +101,22 @@ fi
 
 sudo -v
 sudo apt-get update
+if ! package_plan="$(
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get --simulate install -y \
+        "${BUILD_PACKAGES[@]}" 2>&1
+)"; then
+    printf '%s\n' "$package_plan" >&2
+    fail "Could not safely simulate the SooperLooper build dependencies."
+fi
+
+if grep -Eq '^(Remv (jackd2|libjack-jackd2-0|libjack-jackd2-dev)|Inst (jackd1|libjack0|libjack-dev))([[:space:]]|$)' \
+    <<<"$package_plan"; then
+    printf '%s\n' "$package_plan" >&2
+    fail "APT would replace JACK2 with JACK1. No build dependencies were installed."
+fi
+
 sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    autoconf \
-    autoconf-archive \
-    automake \
-    autopoint \
-    build-essential \
-    gettext \
-    jackd2 \
-    libasound2-dev \
-    libfftw3-dev \
-    libjack-jackd2-dev \
-    liblo-dev \
-    libncurses-dev \
-    librubberband-dev \
-    libsamplerate0-dev \
-    libsigc++-2.0-dev \
-    libsndfile1-dev \
-    libtool \
-    libtool-bin \
-    libxml2-dev
+    "${BUILD_PACKAGES[@]}"
 
 if [[ -x /usr/local/bin/sooperlooper ]]; then
     if version_output="$(/usr/local/bin/sooperlooper -V 2>&1)"; then
