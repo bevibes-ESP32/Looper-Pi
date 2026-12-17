@@ -95,7 +95,7 @@ def main() -> int:
     command = [
         executable,
         "--driver",
-        "JACK",
+        "jack",
         "--song",
         str(HYDROGEN_SONG),
         "--kit",

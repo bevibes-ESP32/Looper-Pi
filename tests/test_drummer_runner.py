@@ -5,7 +5,7 @@ from audio import run_drummer
 
 
 class DrummerRunnerTests(unittest.TestCase):
-    def test_hydrogen_verbose_level_is_passed_as_an_optional_argument(self):
+    def test_hydrogen_driver_and_verbose_level_use_supported_values(self):
         process = Mock()
         process.poll.return_value = 0
         process.returncode = 0
@@ -22,6 +22,7 @@ class DrummerRunnerTests(unittest.TestCase):
             self.assertEqual(run_drummer.main(), 0)
 
         command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("--driver") + 1], "jack")
         self.assertEqual(command[-1], "--verbose=Warning")
 
 
