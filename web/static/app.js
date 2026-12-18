@@ -229,8 +229,11 @@ async function loadLooperOptions(loopIndex) {
     if (generation !== optionsLoadGeneration) return;
     document.querySelector("#option-loop").value = String(options.loop);
     document.querySelector("#option-tempo").value = String(options.global.tempo);
+    document.querySelector("#drummer-tempo").value = String(options.global.tempo);
     document.querySelector("#option-sync-source").value =
       String(options.global.sync_source);
+    document.querySelector("#option-time-signature").value =
+      options.global.time_signature;
     document.querySelector("#option-quantize").value =
       String(options.track.quantize);
     document.querySelector("#option-round").checked = options.track.round;
@@ -275,6 +278,7 @@ async function saveLooperOptions(event) {
     global: {
       tempo: Number(document.querySelector("#option-tempo").value),
       sync_source: Number(document.querySelector("#option-sync-source").value),
+      time_signature: document.querySelector("#option-time-signature").value,
     },
     track: {
       quantize: Number(document.querySelector("#option-quantize").value),
@@ -291,6 +295,7 @@ async function saveLooperOptions(event) {
       method: "POST",
       body: JSON.stringify(payload),
     });
+    document.querySelector("#drummer-tempo").value = String(payload.global.tempo);
     document.querySelector("#looper-options-dialog").close();
     showMessage(
       "SooperLooper settings applied and saved for future audio-engine starts.",
@@ -938,6 +943,7 @@ async function loadDrummerOptions() {
   try {
     const result = await request("/api/drummer/options");
     drummerOptions = result;
+    document.querySelector("#drummer-tempo").value = String(result.shared_tempo);
     for (const [selector, options] of [
       ["#drummer-song", result.songs],
       ["#drummer-kit", result.kits],
@@ -964,6 +970,9 @@ async function sendDrummerCommand(command, value) {
       body: JSON.stringify(payload),
     });
     if (result.selection) updateDrummerSelection(result.selection);
+    if (command === "tempo" || command === "tap_tempo") {
+      document.querySelector("#drummer-tempo").value = String(result.value);
+    }
     const messages = {
       play: "Playback started.",
       stop: "Playback stopped.",

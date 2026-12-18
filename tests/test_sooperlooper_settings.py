@@ -5,6 +5,7 @@ from pathlib import Path
 
 from looper.sooperlooper_settings import (
     SooperLooperSettingsError,
+    eighths_per_cycle,
     load_sooperlooper_settings,
     save_loop_settings,
     save_sooperlooper_options,
@@ -12,13 +13,21 @@ from looper.sooperlooper_settings import (
 
 
 class SooperLooperSettingsTests(unittest.TestCase):
+    def test_time_signature_maps_to_sooperlooper_cycle_length(self):
+        self.assertEqual(eighths_per_cycle("4/4"), 8)
+        self.assertEqual(eighths_per_cycle("3/4"), 6)
+        self.assertEqual(eighths_per_cycle("9/8"), 9)
+
+        with self.assertRaises(SooperLooperSettingsError):
+            eighths_per_cycle("13/4")
+
     def test_saves_and_merges_settings_atomically(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sooperlooper.json"
             save_loop_settings(path, 0, {"wet": 0.6, "pan": 0.3})
             save_sooperlooper_options(
                 path,
-                {"tempo": 128, "sync_source": -1},
+                {"tempo": 128, "sync_source": -3, "time_signature": "3/4"},
                 1,
                 {
                     "quantize": 2,
@@ -33,7 +42,10 @@ class SooperLooperSettingsTests(unittest.TestCase):
 
             settings = load_sooperlooper_settings(path)
 
-            self.assertEqual(settings["global"], {"tempo": 128.0, "sync_source": -1})
+            self.assertEqual(
+                settings["global"],
+                {"tempo": 128.0, "sync_source": -3, "time_signature": "3/4"},
+            )
             self.assertEqual(settings["loops"]["0"], {"wet": 0.6, "pan": 0.3})
             self.assertEqual(
                 settings["loops"]["1"],
@@ -73,7 +85,11 @@ class SooperLooperSettingsTests(unittest.TestCase):
             with self.assertRaises(SooperLooperSettingsError):
                 save_sooperlooper_options(
                     path,
-                    {"tempo": 120, "sync_source": 0},
+                    {
+                        "tempo": 120,
+                        "sync_source": -3,
+                        "time_signature": "4/4",
+                    },
                     0,
                     {"quantize": 4},
                 )

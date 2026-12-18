@@ -17,6 +17,7 @@ from looper.audio import (
 from looper.sooperlooper import SooperLooperOscClient
 from looper.sooperlooper_settings import (
     SooperLooperSettingsError,
+    eighths_per_cycle,
     load_sooperlooper_settings,
 )
 
@@ -103,15 +104,10 @@ def connect_audio_routes(settings: dict[str, object], timeout: float = 10.0) -> 
 def apply_saved_sooperlooper_settings(loop_count: int) -> None:
     settings = load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)
     global_settings = dict(settings["global"])
-    sync_source = global_settings.get("sync_source")
-    if isinstance(sync_source, int) and sync_source > loop_count:
-        print(
-            "Saved SooperLooper sync source refers to a loop outside the configured "
-            "range; leaving the engine default.",
-            file=sys.stderr,
-            flush=True,
-        )
-        del global_settings["sync_source"]
+    global_settings["sync_source"] = -3
+    global_settings["eighth_per_cycle"] = eighths_per_cycle(
+        global_settings.pop("time_signature")
+    )
 
     loops = {
         int(index): values

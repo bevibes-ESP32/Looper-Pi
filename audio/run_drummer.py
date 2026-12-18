@@ -14,8 +14,10 @@ from pathlib import Path
 from drummer.hydrogen import HydrogenOscClient
 from drummer.humanization import prepare_hydrogen_song
 from drummer.options import discover_drummer_options, load_drummer_selection, option_by_id
+from looper.sooperlooper_settings import load_sooperlooper_settings
 
 HYDROGEN_CONFIG = Path.home() / ".hydrogen" / "hydrogen.conf"
+SOOPERLOOPER_SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "sooperlooper.json"
 HYDROGEN_DEFAULT_CONFIG = Path("/usr/share/hydrogen/data/hydrogen.default.conf")
 HYDROGEN_OSC_PORT = 9952
 _stop_requested = False
@@ -190,6 +192,10 @@ def main() -> int:
             if kit is not None:
                 client.load_drumkit(kit["path"])
             client.set_loop_mode(selection["loop"])
+            tempo = load_sooperlooper_settings(
+                SOOPERLOOPER_SETTINGS_PATH
+            )["global"]["tempo"]
+            client.set_tempo(tempo)
         finally:
             client.close()
         while process.poll() is None and not _stop_requested:

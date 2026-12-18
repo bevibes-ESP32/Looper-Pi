@@ -29,6 +29,10 @@ class InstallWebTests(unittest.TestCase):
             downloads,
         )
         self.assertIn(
+            ("looper/shared_tempo.py", "def tap_shared_tempo"),
+            downloads,
+        )
+        self.assertIn(
             'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py"',
             installer,
         )
@@ -39,3 +43,31 @@ class InstallWebTests(unittest.TestCase):
         self.assertNotIn("apt-get install -y hydrogen hydrogen-data", installer)
         self.assertNotIn("run_drummer.py", installer)
         self.assertNotIn("looper-pi-drummer.service", installer)
+
+    def test_ble_installer_deploys_shared_tempo_dependencies(self):
+        installer = (ROOT / "install-ble-midi.sh").read_text(encoding="utf-8")
+
+        downloads = {
+            "looper/__init__.py": '"""Looper engine integrations."""',
+            "looper/sooperlooper.py": '"""UDP OSC control client for SooperLooper."""',
+            "looper/sooperlooper_settings.py": (
+                '"""Persist validated SooperLooper parameters across audio-engine restarts."""'
+            ),
+            "looper/shared_tempo.py": (
+                '"""Synchronize SooperLooper and Hydrogen to one persisted tempo."""'
+            ),
+        }
+        for path, marker in downloads.items():
+            with self.subTest(path=path):
+                self.assertIn(
+                    f'download_file "{path}" "$CACHE_DIR/{path}" \\\n    \'{marker}\'',
+                    installer,
+                )
+                self.assertEqual(
+                    (ROOT / path).read_text(encoding="utf-8").splitlines()[0],
+                    marker,
+                )
+        self.assertIn(
+            '/opt/looper-pi/looper/shared_tempo.py',
+            installer,
+        )

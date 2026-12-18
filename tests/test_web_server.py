@@ -67,6 +67,11 @@ class FakeLooperClient:
             self.global_set_calls = []
         self.global_set_calls.append((control, value))
 
+    def hit(self, loop_index, command):
+        if not hasattr(self, "hit_calls"):
+            self.hit_calls = []
+        self.hit_calls.append((loop_index, command))
+
     def close(self):
         self.closed = True
 
@@ -287,6 +292,17 @@ class WebServerTests(unittest.TestCase):
         with (
             patch("web.server._service_state", return_value={"state": "active"}),
             patch("web.server.load_settings", return_value={"loop_count": 4}),
+            patch(
+                "web.server.load_sooperlooper_settings",
+                return_value={
+                    "global": {
+                        "tempo": 120.0,
+                        "sync_source": -3,
+                        "time_signature": "4/4",
+                    },
+                    "loops": {},
+                },
+            ),
             patch("web.server.SooperLooperOscClient", return_value=client),
         ):
             options = handler._loop_options()
@@ -295,7 +311,11 @@ class WebServerTests(unittest.TestCase):
             options,
             {
                 "loop": 1,
-                "global": {"tempo": 120.0, "sync_source": -1},
+                "global": {
+                    "tempo": 120.0,
+                    "sync_source": -3,
+                    "time_signature": "4/4",
+                },
                 "track": {
                     "quantize": 2,
                     "round": False,
@@ -317,7 +337,11 @@ class WebServerTests(unittest.TestCase):
         client = FakeLooperClient()
         payload = {
             "loop": 1,
-            "global": {"tempo": 128.0, "sync_source": 3},
+            "global": {
+                "tempo": 128.0,
+                "sync_source": -3,
+                "time_signature": "3/4",
+            },
             "track": {
                 "quantize": 2,
                 "round": False,
@@ -334,6 +358,7 @@ class WebServerTests(unittest.TestCase):
                 patch("web.server._service_state", return_value={"state": "active"}),
                 patch("web.server.load_settings", return_value={"loop_count": 4}),
                 patch("web.server.SooperLooperOscClient", return_value=client),
+                patch("drummer.hydrogen.HydrogenOscClient") as hydrogen_client,
                 patch("web.server.SOOPERLOOPER_SETTINGS_PATH", path),
             ):
                 response = self._post(
@@ -348,8 +373,13 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(saved["loops"]["1"], payload["track"])
         self.assertEqual(
             client.global_set_calls,
-            [("tempo", 128.0), ("sync_source", 3)],
+            [
+                ("tempo", 128.0),
+                ("sync_source", -3),
+                ("eighth_per_cycle", 6),
+            ],
         )
+        hydrogen_client.return_value.set_tempo.assert_called_once_with(128.0)
         self.assertEqual(
             client.set_calls,
             [
@@ -367,7 +397,11 @@ class WebServerTests(unittest.TestCase):
     def test_looper_options_reject_unsupported_values(self):
         payload = {
             "loop": 0,
-            "global": {"tempo": 120, "sync_source": 0},
+            "global": {
+                "tempo": 120,
+                "sync_source": -3,
+                "time_signature": "4/4",
+            },
             "track": {
                 "quantize": 0,
                 "round": False,
@@ -379,8 +413,34 @@ class WebServerTests(unittest.TestCase):
             },
         }
         invalid_updates = (
-            {"global": {"tempo": 301, "sync_source": 0}},
-            {"global": {"tempo": 120, "sync_source": 5}},
+            {
+                "global": {
+                    "tempo": 301,
+                    "sync_source": -3,
+                    "time_signature": "4/4",
+                }
+            },
+            {
+                "global": {
+                    "tempo": 120,
+                    "sync_source": 5,
+                    "time_signature": "4/4",
+                }
+            },
+            {
+                "global": {
+                    "tempo": 120,
+                    "sync_source": -3.0,
+                    "time_signature": "4/4",
+                }
+            },
+            {
+                "global": {
+                    "tempo": 120,
+                    "sync_source": -3,
+                    "time_signature": "13/4",
+                }
+            },
             {"track": {**payload["track"], "quantize": 4}},
             {"track": {**payload["track"], "feedback": float("nan")}},
             {"track": {**payload["track"], "sync": 1}},
@@ -395,6 +455,59 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(LOOP_ACTIONS["play"], "trigger")
         self.assertEqual(LOOP_ACTIONS["pause"], "pause")
         self.assertEqual(LOOP_ACTIONS["clear"], "undo_all")
+
+    def test_record_and_play_commands_apply_shared_bar_quantization(self):
+        shared_settings = {
+            "global": {
+                "tempo": 128.0,
+                "sync_source": -3,
+                "time_signature": "3/4",
+            },
+            "loops": {},
+        }
+        for action in ("record", "play"):
+            with self.subTest(action=action):
+                handler = object.__new__(LooperRequestHandler)
+                handler._read_json = lambda action=action: {
+                    "loop": 1,
+                    "action": action,
+                }
+                client = FakeLooperClient()
+                with (
+                    patch("web.server.load_settings", return_value={"loop_count": 4}),
+                    patch(
+                        "web.server.load_sooperlooper_settings",
+                        return_value=shared_settings,
+                    ),
+                    patch("web.server.SooperLooperOscClient", return_value=client),
+                ):
+                    result = handler._looper_command()
+
+                self.assertEqual(result, {"loop": 1, "action": action})
+                self.assertEqual(
+                    client.global_set_calls,
+                    [
+                        ("tempo", 128.0),
+                        ("sync_source", -3),
+                        ("eighth_per_cycle", 6),
+                    ],
+                )
+                self.assertEqual(
+                    client.set_calls,
+                    [
+                        (1, "quantize", 1),
+                        (1, "round", 1.0),
+                        (1, "sync", 1.0),
+                        (1, "quantize", 2.0),
+                        (1, "round", 0.0),
+                        (1, "sync", 1.0),
+                    ],
+                )
+                self.assertEqual(
+                    client.hit_calls,
+                    [(1, LOOP_ACTIONS[action])],
+                )
+                self.assertTrue(client.closed)
 
     def test_jack_status_uses_the_user_dbus_session(self):
         result = subprocess.CompletedProcess(
@@ -436,10 +549,10 @@ class WebServerTests(unittest.TestCase):
         self.assertIn(b"Missing web-interface request header.", rejected)
 
     @patch("web.server._drummer_service_state", return_value={"state": "active"})
-    @patch("drummer.hydrogen.HydrogenOscClient")
-    def test_drummer_command_sends_validated_hydrogen_controls(
+    @patch("web.server.set_shared_tempo")
+    def test_drummer_tempo_command_uses_the_shared_tempo_controller(
         self,
-        client_class,
+        set_shared_tempo_mock,
         _service_state,
     ):
         response = self._post(
@@ -449,8 +562,7 @@ class WebServerTests(unittest.TestCase):
         )
 
         self.assertIn(b"HTTP/1.0 200", response)
-        client_class.return_value.set_tempo.assert_called_once_with(140)
-        client_class.return_value.close.assert_called_once_with()
+        set_shared_tempo_mock.assert_called_once_with(140.0)
 
     def test_drummer_song_selection_loads_song_kit_and_loop_mode(self):
         handler = object.__new__(LooperRequestHandler)
@@ -475,6 +587,13 @@ class WebServerTests(unittest.TestCase):
                 "web.server.prepare_hydrogen_song",
                 return_value=Path("/cache/prepared.h2song"),
             ) as prepare,
+            patch(
+                "web.server.load_sooperlooper_settings",
+                return_value={
+                    "global": {"tempo": 120.0, "sync_source": -3, "time_signature": "4/4"},
+                    "loops": {},
+                },
+            ),
             patch("drummer.hydrogen.HydrogenOscClient", return_value=client),
         ):
             result = handler._drummer_command()
@@ -486,6 +605,7 @@ class WebServerTests(unittest.TestCase):
         client.open_song.assert_called_once_with(str(Path("/cache/prepared.h2song")))
         client.load_drumkit.assert_called_once_with("/kits/RockKit")
         client.set_loop_mode.assert_called_once_with(True)
+        client.set_tempo.assert_called_once_with(120.0)
         save.assert_called_once()
         client.close.assert_called_once_with()
 
@@ -504,12 +624,24 @@ class WebServerTests(unittest.TestCase):
         with (
             patch("web.server.discover_drummer_options", return_value=options),
             patch("web.server.load_drummer_selection", return_value=selection),
+            patch(
+                "web.server.load_sooperlooper_settings",
+                return_value={
+                    "global": {
+                        "tempo": 120.0,
+                        "sync_source": -3,
+                        "time_signature": "4/4",
+                    },
+                    "loops": {},
+                },
+            ),
         ):
             result = handler._drummer_options()
 
         self.assertEqual(result["songs"], [{"id": "demo.h2song", "name": "Demo"}])
         self.assertEqual(result["kits"], [{"id": "RockKit", "name": "RockKit"}])
         self.assertEqual(result["selection"], selection)
+        self.assertEqual(result["shared_tempo"], 120.0)
 
     def test_drummer_humanization_reloads_prepared_song_and_persists_values(self):
         handler = object.__new__(LooperRequestHandler)

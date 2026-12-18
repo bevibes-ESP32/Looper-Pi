@@ -379,6 +379,17 @@ async def _control_drummer(event_queue: asyncio.Queue[MidiEvent]) -> None:
                 continue
             name, value = command
             try:
+                if name == "tap_tempo":
+                    tap_tempo = importlib.import_module(
+                        "looper.shared_tempo"
+                    ).tap_shared_tempo
+                    tempo = tap_tempo()
+                    LOGGER.info(
+                        "Shared tempo from channel %d: %.1f BPM",
+                        event.channel,
+                        tempo,
+                    )
+                    continue
                 if client is None:
                     try:
                         client_type = importlib.import_module(
@@ -405,10 +416,8 @@ async def _control_drummer(event_queue: asyncio.Queue[MidiEvent]) -> None:
                     client.play()
                 elif name == "stop":
                     client.stop()
-                else:
-                    client.tap_tempo()
-            except (OSError, ValueError, ImportError) as exc:
-                LOGGER.error("Could not send Hydrogen %s command: %s", name, exc)
+            except (OSError, ValueError, ImportError, RuntimeError) as exc:
+                LOGGER.error("Could not send shared %s command: %s", name, exc)
                 continue
             LOGGER.info("Hydrogen command from channel %d: %s", event.channel, name)
     finally:

@@ -142,6 +142,7 @@ fetch_file "looper/audio.py" "def configure_jack"
 fetch_file "looper/__init__.py" "Looper engine integrations"
 fetch_file "looper/sooperlooper.py" "class SooperLooperOscClient"
 fetch_file "looper/sooperlooper_settings.py" "def load_sooperlooper_settings"
+fetch_file "looper/shared_tempo.py" "def tap_shared_tempo"
 fetch_file "drummer/options.py" "def discover_drummer_options"
 fetch_file "drummer/humanization.py" "def prepare_hydrogen_song"
 fetch_file "web/server.py" "class LooperRequestHandler"
@@ -170,6 +171,8 @@ sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/sooperlooper.py" \
     /opt/looper-pi/looper/sooperlooper.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/sooperlooper_settings.py" \
     /opt/looper-pi/looper/sooperlooper_settings.py
+sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/shared_tempo.py" \
+    /opt/looper-pi/looper/shared_tempo.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/options.py" \
     /opt/looper-pi/drummer/options.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py" \

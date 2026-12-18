@@ -161,8 +161,8 @@
         </div>
         <form id="drummer-tempo-form" class="drummer-settings">
           <label class="field drummer-tempo">
-            <span>Tempo (BPM)</span>
-            <input id="drummer-tempo" type="number" min="20" max="300" step="1"
+            <span>Shared tempo (BPM)</span>
+            <input id="drummer-tempo" type="number" min="20" max="300" step="0.1"
                    value="120" required disabled>
           </label>
           <button id="drummer-set-tempo" class="button button-secondary" type="submit" disabled>
@@ -296,19 +296,33 @@
         <legend>Global</legend>
         <div class="options-grid">
           <label class="field">
-            <span>Tempo (BPM)</span>
+            <span>Shared tempo (BPM)</span>
             <input id="option-tempo" type="number" min="20" max="300" step="0.1" required>
           </label>
+          <input id="option-sync-source" type="hidden" value="-3">
           <label class="field">
-            <span>Sync source</span>
-            <select id="option-sync-source" required>
-              <option value="0">None</option>
-              <option value="-3">Internal</option>
-              <option value="-2">MIDI</option>
-              <option value="-1">JACK</option>
+            <span>Time signature</span>
+            <select id="option-time-signature" required>
+              <option value="2/4">2/4</option>
+              <option value="3/4">3/4</option>
+              <option value="4/4" selected>4/4</option>
+              <option value="5/4">5/4</option>
+              <option value="6/4">6/4</option>
+              <option value="7/4">7/4</option>
+              <option value="3/8">3/8</option>
+              <option value="5/8">5/8</option>
+              <option value="6/8">6/8</option>
+              <option value="7/8">7/8</option>
+              <option value="9/8">9/8</option>
+              <option value="12/8">12/8</option>
             </select>
           </label>
         </div>
+        <p class="muted">
+          SooperLooper is the tempo master. The selected signature sets its cycle;
+          Record and Play are aligned to that cycle. Hydrogen follows the BPM,
+          but its playback phase and song time signature are not changed.
+        </p>
       </fieldset>
       <fieldset id="track-options" class="options-fieldset" disabled>
         <legend>Track</legend>
@@ -316,6 +330,10 @@
           <span>Loop</span>
           <select id="option-loop" required></select>
         </label>
+        <p class="muted">
+          Record and Play temporarily use bar quantization, round, and sync;
+          the per-loop controls below still apply to other actions.
+        </p>
         <div class="options-grid">
           <label class="field">
             <span>Quantize</span>
@@ -353,7 +371,8 @@
         </div>
       </fieldset>
       <p id="looper-options-message" class="dialog-message" aria-live="polite">
-        Settings are applied now and saved for future audio-engine starts.
+        Record and Play wait for the next bar; recording ends on a bar boundary.
+        Tempo is shared with Hydrogen.
       </p>
       <div class="dialog-actions">
         <button id="cancel-looper-options" class="button button-secondary" type="button">Cancel</button>

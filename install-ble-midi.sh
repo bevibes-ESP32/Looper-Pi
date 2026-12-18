@@ -138,6 +138,14 @@ fi
 
 download_file "midi/ble_gateway.py" "$CACHE_DIR/ble_gateway.py" \
     "#!/usr/bin/env python3"
+download_file "looper/__init__.py" "$CACHE_DIR/looper/__init__.py" \
+    '"""Looper engine integrations."""'
+download_file "looper/sooperlooper.py" "$CACHE_DIR/looper/sooperlooper.py" \
+    '"""UDP OSC control client for SooperLooper."""'
+download_file "looper/sooperlooper_settings.py" "$CACHE_DIR/looper/sooperlooper_settings.py" \
+    '"""Persist validated SooperLooper parameters across audio-engine restarts."""'
+download_file "looper/shared_tempo.py" "$CACHE_DIR/looper/shared_tempo.py" \
+    '"""Synchronize SooperLooper and Hydrogen to one persisted tempo."""'
 download_file "systemd/$UNIT_TEMPLATE" "$CACHE_DIR/$UNIT_TEMPLATE" "[Unit]"
 download_file "tests/test_ble_midi.py" "$CACHE_DIR/test_ble_midi.py" \
     "#!/usr/bin/env python3"
@@ -163,9 +171,18 @@ if command -v rfkill >/dev/null 2>&1; then
 fi
 sudo systemctl enable --now bluetooth.service
 sudo install -d -o root -g root -m 0755 "$INSTALL_DIR"
+sudo install -d -o root -g root -m 0755 /opt/looper-pi/looper
 sudo install -d -o root -g root -m 0755 /opt/looper-pi/tests
 sudo install -o root -g root -m 0755 \
     "$CACHE_DIR/ble_gateway.py" "$INSTALL_DIR/ble_gateway.py"
+sudo install -o root -g root -m 0644 "$CACHE_DIR/looper/__init__.py" \
+    /opt/looper-pi/looper/__init__.py
+sudo install -o root -g root -m 0644 "$CACHE_DIR/looper/sooperlooper.py" \
+    /opt/looper-pi/looper/sooperlooper.py
+sudo install -o root -g root -m 0644 "$CACHE_DIR/looper/sooperlooper_settings.py" \
+    /opt/looper-pi/looper/sooperlooper_settings.py
+sudo install -o root -g root -m 0644 "$CACHE_DIR/looper/shared_tempo.py" \
+    /opt/looper-pi/looper/shared_tempo.py
 sudo install -o root -g root -m 0644 \
     "$CACHE_DIR/test_ble_midi.py" /opt/looper-pi/tests/test_ble_midi.py
 sudo install -o root -g root -m 0644 "$CACHE_DIR/$UNIT_TEMPLATE" "$UNIT_PATH"

@@ -24,6 +24,11 @@ class DrummerRunnerTests(unittest.TestCase):
                 patch.object(run_drummer, "_stop_requested", False),
                 patch.object(run_drummer.shutil, "which", return_value="/usr/bin/hydrogen") as which,
                 patch.object(run_drummer, "configure_hydrogen_osc"),
+                patch.object(
+                    run_drummer,
+                    "load_sooperlooper_settings",
+                    return_value={"global": {"tempo": 125.0}},
+                ),
                 patch.object(run_drummer, "discover_drummer_options", return_value=options),
                 patch.object(
                     run_drummer,
@@ -57,6 +62,7 @@ class DrummerRunnerTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["QT_QPA_PLATFORM"], "offscreen")
         osc_client.load_drumkit.assert_called_once_with(options["kits"][0]["path"])
         osc_client.set_loop_mode.assert_called_once_with(True)
+        osc_client.set_tempo.assert_called_once_with(125.0)
         osc_client.close.assert_called_once_with()
 
     def test_osc_preferences_are_enabled_without_changing_other_settings(self):

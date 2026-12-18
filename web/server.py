@@ -27,10 +27,14 @@ from looper.audio import (
 )
 from looper.sooperlooper import SooperLooperOscClient
 from looper.sooperlooper_settings import (
+    BAR_QUANTIZATION_SETTINGS,
     SooperLooperSettingsError,
+    eighths_per_cycle,
+    load_sooperlooper_settings,
     save_sooperlooper_options,
     save_loop_settings as save_persisted_loop_settings,
 )
+from looper.shared_tempo import set_shared_tempo, tap_shared_tempo
 from drummer.options import (
     DRUMMER_SETTINGS_PATH,
     DrummerOptionsError,
@@ -84,7 +88,7 @@ LOOP_ACTIONS = {
     "mute": "mute",
     "clear": "undo_all",
 }
-GLOBAL_LOOPER_OPTIONS = ("tempo", "sync_source")
+GLOBAL_LOOPER_OPTIONS = ("tempo", "sync_source", "time_signature")
 TRACK_LOOPER_OPTIONS = (
     "quantize",
     "round",
@@ -244,7 +248,7 @@ def _pan_channel_positions(pan: float, channels: int) -> dict[str, float]:
 def _validate_looper_options(
     payload: dict[str, Any],
     loop_count: int,
-) -> tuple[int, dict[str, float | int], dict[str, Any]]:
+) -> tuple[int, dict[str, Any], dict[str, Any]]:
     if set(payload) != {"loop", "global", "track"}:
         raise RequestError("Looper options require loop, global, and track values.")
 
@@ -259,7 +263,7 @@ def _validate_looper_options(
     global_options = payload["global"]
     track_options = payload["track"]
     if not isinstance(global_options, dict) or set(global_options) != set(GLOBAL_LOOPER_OPTIONS):
-        raise RequestError("Global options require tempo and sync_source.")
+        raise RequestError("Global options require tempo, sync_source, and time_signature.")
     if not isinstance(track_options, dict) or set(track_options) != set(TRACK_LOOPER_OPTIONS):
         raise RequestError("Track options contain missing or unsupported values.")
 
@@ -280,12 +284,15 @@ def _validate_looper_options(
     if (
         isinstance(sync_source, bool)
         or not isinstance(sync_source, int)
-        or (
-            sync_source not in (-3, -2, -1, 0)
-            and not 1 <= sync_source <= loop_count
-        )
+        or sync_source != -3
     ):
-        raise RequestError("Sync source must be none, internal, MIDI, JACK, or a configured loop.")
+        raise RequestError("SooperLooper's internal clock must remain the tempo master.")
+
+    time_signature = global_options["time_signature"]
+    try:
+        eighths_per_cycle(time_signature)
+    except SooperLooperSettingsError as exc:
+        raise RequestError(str(exc)) from exc
 
     quantize = track_options["quantize"]
     if isinstance(quantize, bool) or not isinstance(quantize, int) or quantize not in range(4):
@@ -316,8 +323,18 @@ def _validate_looper_options(
 
     return (
         loop_index,
-        {"tempo": float(tempo), "sync_source": sync_source},
+        {
+            "tempo": float(tempo),
+            "sync_source": -3,
+            "time_signature": time_signature,
+        },
         normalized_track,
+    )
+
+
+def _configured_shared_tempo() -> float:
+    return float(
+        load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)["global"]["tempo"]
     )
 
 
@@ -646,7 +663,9 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
     def _drummer_options(self) -> dict[str, Any]:
         options = discover_drummer_options()
         selection = load_drummer_selection(options)
-        return public_drummer_options(options, selection)
+        public_options = public_drummer_options(options, selection)
+        public_options["shared_tempo"] = _configured_shared_tempo()
+        return public_options
 
     def _devices(self) -> dict[str, Any]:
         cards = discover_alsa_devices()
@@ -712,6 +731,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             raise RequestError("Start the audio engine before editing SooperLooper options.", 503)
 
         settings = load_settings(SETTINGS_PATH)
+        saved_sooperlooper = load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)
         try:
             query = parse_qs(urlsplit(self.path).query, strict_parsing=True)
             loop_values = query.get("loop", [])
@@ -767,7 +787,11 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             track_options[name] = value
         return {
             "loop": loop_index,
-            "global": {"tempo": tempo, "sync_source": sync_source},
+            "global": {
+                "tempo": tempo,
+                "sync_source": -3,
+                "time_signature": saved_sooperlooper["global"]["time_signature"],
+            },
             "track": track_options,
         }
 
@@ -810,7 +834,11 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         client = SooperLooperOscClient()
         try:
             client.set_global_parameter("tempo", global_options["tempo"])
-            client.set_global_parameter("sync_source", global_options["sync_source"])
+            client.set_global_parameter("sync_source", -3)
+            client.set_global_parameter(
+                "eighth_per_cycle",
+                eighths_per_cycle(global_options["time_signature"]),
+            )
             for name, value in track_options.items():
                 client.set_parameter(
                     loop_index,
@@ -819,6 +847,13 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 )
         finally:
             client.close()
+        from drummer.hydrogen import HydrogenOscClient
+
+        hydrogen = HydrogenOscClient()
+        try:
+            hydrogen.set_tempo(global_options["tempo"])
+        finally:
+            hydrogen.close()
         try:
             save_sooperlooper_options(
                 SOOPERLOOPER_SETTINGS_PATH,
@@ -932,6 +967,13 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                     selection["humanization"],
                 )
 
+        if command == "tempo":
+            set_shared_tempo(float(value))
+            return {"command": command, "value": value, "selection": None}
+        if command == "tap_tempo":
+            value = tap_shared_tempo()
+            return {"command": command, "value": value, "selection": None}
+
         from drummer.hydrogen import HydrogenOscClient
 
         client = HydrogenOscClient()
@@ -940,10 +982,6 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 client.play()
             elif command == "stop":
                 client.stop()
-            elif command == "tap_tempo":
-                client.tap_tempo()
-            elif command == "tempo":
-                client.set_tempo(value)
             elif command == "master_volume":
                 client.set_master_volume(value)
             elif command == "loop_mode":
@@ -955,12 +993,14 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 if kit is not None:
                     client.load_drumkit(kit["path"])
                 client.set_loop_mode(selection["loop"])
+                client.set_tempo(_configured_shared_tempo())
             elif command == "select_song":
                 client.open_song(str(prepared_song))
                 kit = option_by_id(options, "kits", selection["kit"])
                 if kit is not None:
                     client.load_drumkit(kit["path"])
                 client.set_loop_mode(selection["loop"])
+                client.set_tempo(_configured_shared_tempo())
             elif command == "select_kit":
                 client.load_drumkit(selected_option["path"])
         finally:
@@ -1056,9 +1096,36 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         settings = load_settings(SETTINGS_PATH)
         if loop_index >= settings["loop_count"]:
             raise RequestError("The requested loop is not configured.")
+        if action in ("record", "play"):
+            shared_global = load_sooperlooper_settings(
+                SOOPERLOOPER_SETTINGS_PATH
+            )["global"]
         client = SooperLooperOscClient()
         try:
-            client.hit(loop_index, command)
+            if action in ("record", "play"):
+                previous_quantization = {
+                    control: client.get_parameter(loop_index, control, timeout=0.2)
+                    for control in BAR_QUANTIZATION_SETTINGS
+                }
+                client.set_global_parameter("tempo", shared_global["tempo"])
+                client.set_global_parameter("sync_source", -3)
+                client.set_global_parameter(
+                    "eighth_per_cycle",
+                    eighths_per_cycle(shared_global["time_signature"]),
+                )
+                try:
+                    for control, value in BAR_QUANTIZATION_SETTINGS.items():
+                        client.set_parameter(
+                            loop_index,
+                            control,
+                            float(value) if isinstance(value, bool) else value,
+                        )
+                    client.hit(loop_index, command)
+                finally:
+                    for control, value in previous_quantization.items():
+                        client.set_parameter(loop_index, control, value)
+            else:
+                client.hit(loop_index, command)
         finally:
             client.close()
         return {"loop": loop_index, "action": action}

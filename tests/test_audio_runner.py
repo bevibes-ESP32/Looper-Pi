@@ -91,7 +91,7 @@ class AudioRunnerTests(unittest.TestCase):
             path = Path(directory) / "sooperlooper.json"
             save_sooperlooper_options(
                 path,
-                {"tempo": 125, "sync_source": 1},
+                {"tempo": 125, "sync_source": 1, "time_signature": "3/4"},
                 0,
                 {"quantize": 2, "round": True, "wet": 0.6},
             )
@@ -104,11 +104,15 @@ class AudioRunnerTests(unittest.TestCase):
 
         self.assertEqual(
             client.global_calls,
-            [("tempo", 125.0), ("sync_source", 1)],
+            [("tempo", 125.0), ("sync_source", -3), ("eighth_per_cycle", 6)],
         )
         self.assertEqual(
             client.set_calls,
-            [(0, "quantize", 2), (0, "round", 1.0), (0, "wet", 0.6)],
+            [
+                (0, "quantize", 2),
+                (0, "round", 1.0),
+                (0, "wet", 0.6),
+            ],
         )
         self.assertTrue(client.closed)
 

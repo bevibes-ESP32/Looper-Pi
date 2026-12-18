@@ -11,7 +11,25 @@ from pathlib import Path
 from typing import Any
 
 MAX_LOOP_COUNT = 16
-GLOBAL_CONTROLS = frozenset(("tempo", "sync_source"))
+DEFAULT_TEMPO = 120.0
+DEFAULT_SYNC_SOURCE = -3
+DEFAULT_TIME_SIGNATURE = "4/4"
+TIME_SIGNATURE_EIGHTHS = {
+    "2/4": 4,
+    "3/4": 6,
+    "4/4": 8,
+    "5/4": 10,
+    "6/4": 12,
+    "7/4": 14,
+    "3/8": 3,
+    "5/8": 5,
+    "6/8": 6,
+    "7/8": 7,
+    "9/8": 9,
+    "12/8": 12,
+}
+BAR_QUANTIZATION_SETTINGS = {"quantize": 1, "round": True, "sync": True}
+GLOBAL_CONTROLS = frozenset(("tempo", "sync_source", "time_signature"))
 TRACK_CONTROLS = frozenset(
     (
         "quantize",
@@ -44,13 +62,15 @@ def _number(value: Any, name: str, minimum: float, maximum: float) -> float:
     return numeric
 
 
-def _validate_global(values: Any, partial: bool = False) -> dict[str, int | float]:
+def _validate_global(values: Any, partial: bool = False) -> dict[str, Any]:
     if not isinstance(values, dict) or set(values) - GLOBAL_CONTROLS:
         raise SooperLooperSettingsError("Saved global SooperLooper settings are invalid.")
     if not partial and set(values) != GLOBAL_CONTROLS:
-        raise SooperLooperSettingsError("Global SooperLooper settings require tempo and sync_source.")
+        raise SooperLooperSettingsError(
+            "Global SooperLooper settings require tempo, sync_source, and time_signature."
+        )
 
-    normalized: dict[str, int | float] = {}
+    normalized: dict[str, Any] = {}
     if "tempo" in values:
         normalized["tempo"] = _number(values["tempo"], "tempo", 20, 300)
     if "sync_source" in values:
@@ -62,7 +82,24 @@ def _validate_global(values: Any, partial: bool = False) -> dict[str, int | floa
         ):
             raise SooperLooperSettingsError("Saved sync_source is invalid.")
         normalized["sync_source"] = source
+    if "time_signature" in values:
+        time_signature = values["time_signature"]
+        if (
+            not isinstance(time_signature, str)
+            or time_signature not in TIME_SIGNATURE_EIGHTHS
+        ):
+            raise SooperLooperSettingsError("Saved time_signature is unsupported.")
+        normalized["time_signature"] = time_signature
     return normalized
+
+
+def eighths_per_cycle(time_signature: str) -> int:
+    try:
+        return TIME_SIGNATURE_EIGHTHS[time_signature]
+    except (KeyError, TypeError) as exc:
+        raise SooperLooperSettingsError(
+            f"Unsupported time signature: {time_signature!r}"
+        ) from exc
 
 
 def _validate_track(values: Any, partial: bool = False) -> dict[str, Any]:
@@ -105,12 +142,22 @@ def _normalize(payload: Any) -> dict[str, Any]:
         if str(loop_index) != raw_index or not 0 <= loop_index < MAX_LOOP_COUNT:
             raise SooperLooperSettingsError("Saved loop index is outside the supported range.")
         loops[raw_index] = _validate_track(values, partial=True)
+    global_values.setdefault("tempo", DEFAULT_TEMPO)
+    global_values.setdefault("sync_source", DEFAULT_SYNC_SOURCE)
+    global_values.setdefault("time_signature", DEFAULT_TIME_SIGNATURE)
     return {"global": global_values, "loops": loops}
 
 
 def load_sooperlooper_settings(path: Path) -> dict[str, Any]:
     if not path.exists():
-        return {"global": {}, "loops": {}}
+        return {
+            "global": {
+                "tempo": DEFAULT_TEMPO,
+                "sync_source": DEFAULT_SYNC_SOURCE,
+                "time_signature": DEFAULT_TIME_SIGNATURE,
+            },
+            "loops": {},
+        }
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -157,6 +204,20 @@ def save_sooperlooper_options(
         settings["global"].update(normalized_global)
         saved_loop = settings["loops"].setdefault(str(loop_index), {})
         saved_loop.update(normalized_track)
+        _write_settings(path, settings)
+    return settings
+
+
+def save_sooperlooper_global_settings(
+    path: Path,
+    global_values: dict[str, Any],
+) -> dict[str, Any]:
+    normalized_global = _validate_global(global_values, partial=True)
+    if not normalized_global:
+        raise SooperLooperSettingsError("At least one global setting is required.")
+    with _settings_lock:
+        settings = load_sooperlooper_settings(path)
+        settings["global"].update(normalized_global)
         _write_settings(path, settings)
     return settings
 
