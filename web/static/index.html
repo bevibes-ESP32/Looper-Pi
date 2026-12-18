@@ -174,11 +174,31 @@
                    value="0.8" disabled>
           </label>
         </form>
+        <div class="drummer-humanization" role="group"
+             aria-labelledby="drummer-humanization-title">
+          <h3 id="drummer-humanization-title">Humanization</h3>
+          <label class="field">
+            <span>Swing <output id="drummer-swing-value">0%</output></span>
+            <input id="drummer-swing" type="range" min="0" max="127" step="1"
+                   value="0" disabled>
+          </label>
+          <label class="field">
+            <span>Timing <output id="drummer-timing-value">0%</output></span>
+            <input id="drummer-timing" type="range" min="0" max="127" step="1"
+                   value="0" disabled>
+          </label>
+          <label class="field">
+            <span>Velocity <output id="drummer-velocity-value">0%</output></span>
+            <input id="drummer-velocity" type="range" min="0" max="127" step="1"
+                   value="0" disabled>
+          </label>
+        </div>
         <p class="drummer-midi-note">
           FBV Drummer mode: A plays, B stops, Tap updates Hydrogen tap tempo, and Expression controls master volume.
         </p>
-        <p class="muted drummer-capability-note">
-          Hydrogen OSC does not expose real-time reverb parameters or humanization controls, so no non-functional controls are shown.
+        <p id="drummer-capability-note" class="muted drummer-capability-note"
+           aria-live="polite">
+          Checking Hydrogen capabilities…
         </p>
       </section>
       <p id="drummer-message" class="message" aria-live="polite"></p>

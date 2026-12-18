@@ -40,7 +40,12 @@ class DrummerOptionsTests(unittest.TestCase):
 
         self.assertEqual(
             load_drummer_selection(options, Path("missing.json")),
-            {"song": "Demo.h2song", "kit": "Kit", "loop": True},
+            {
+                "song": "Demo.h2song",
+                "kit": "Kit",
+                "loop": True,
+                "humanization": {"swing": 0, "timing": 0, "velocity": 0},
+            },
         )
 
     def test_selection_persists_and_public_options_hide_filesystem_paths(self):
@@ -48,7 +53,12 @@ class DrummerOptionsTests(unittest.TestCase):
             "songs": [{"id": "Demo.h2song", "name": "Demo", "path": "/private/demo"}],
             "kits": [{"id": "Kit", "name": "Kit", "path": "/private/kit"}],
         }
-        selection = {"song": "Demo.h2song", "kit": "Kit", "loop": False}
+        selection = {
+            "song": "Demo.h2song",
+            "kit": "Kit",
+            "loop": False,
+            "humanization": {"swing": 40, "timing": 64, "velocity": 127},
+        }
         with TemporaryDirectory() as directory:
             settings_path = Path(directory) / "drummer.json"
             save_drummer_selection(selection, options, settings_path)
@@ -78,6 +88,20 @@ class DrummerOptionsTests(unittest.TestCase):
                     options,
                     settings_path,
                 )
+
+            settings_path.write_text(
+                json.dumps(
+                    {
+                        "song": "Demo.h2song",
+                        "kit": "Kit",
+                        "loop": True,
+                        "humanization": {"swing": 128, "timing": 0, "velocity": 0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(DrummerOptionsError):
+                load_drummer_selection(options, settings_path)
 
 
 if __name__ == "__main__":

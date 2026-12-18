@@ -864,6 +864,17 @@ function updateDrummerService(service) {
   ]) {
     document.querySelector(selector).disabled = !controlsEnabled;
   }
+  const humanizationEnabled = controlsEnabled
+    && drummerOptions !== null
+    && drummerOptions.engine.humanization_supported;
+  for (const selector of [
+    "#drummer-swing",
+    "#drummer-timing",
+    "#drummer-velocity",
+  ]) {
+    document.querySelector(selector).disabled =
+      !humanizationEnabled || drummerSelectionBusy;
+  }
   const selectionControlsEnabled = controlsEnabled
     && !drummerSelectionBusy
     && drummerOptions !== null;
@@ -907,6 +918,12 @@ function updateDrummerSelection(selection) {
   document.querySelector("#drummer-song").value = selection.song || "";
   document.querySelector("#drummer-kit").value = selection.kit || "";
   document.querySelector("#drummer-loop").checked = selection.loop;
+  for (const name of ["swing", "timing", "velocity"]) {
+    const value = selection.humanization[name];
+    document.querySelector(`#drummer-${name}`).value = String(value);
+    document.querySelector(`#drummer-${name}-value`).textContent =
+      `${Math.round(value * 100 / 127)}%`;
+  }
   const song = drummerOptions.songs.find((option) => option.id === selection.song);
   const kit = drummerOptions.kits.find((option) => option.id === selection.kit);
   document.querySelector("#drummer-current-title").textContent =
@@ -927,6 +944,8 @@ async function loadDrummerOptions() {
       if (options.length === 0) addOption(element, "", "None installed");
     }
     updateDrummerSelection(result.selection);
+    document.querySelector("#drummer-capability-note").textContent =
+      `${result.engine.humanization_message} Reverb controls are unavailable because Hydrogen OSC does not expose LADSPA effect parameters.`;
     updateDrummerService({ state: drummerServiceState });
   } catch (error) {
     showDrummerMessage(error.message, true);
@@ -941,18 +960,18 @@ async function sendDrummerCommand(command, value) {
       body: JSON.stringify(payload),
     });
     if (result.selection) updateDrummerSelection(result.selection);
-    showDrummerMessage(command === "play" ? "Playback started."
-      : command === "stop" ? "Playback stopped."
-        : command === "tempo" ? `Tempo set to ${value} BPM.`
-          : command === "master_volume"
-            ? `Master volume set to ${Math.round(value * 100)}%.`
-            : command === "select_song"
-              ? "Demo song loaded."
-              : command === "select_kit"
-                ? "Drumkit loaded."
-                : command === "loop_mode"
-                  ? `Loop playback ${value ? "enabled" : "disabled"}.`
-                  : "Tap tempo sent.");
+    const messages = {
+      play: "Playback started.",
+      stop: "Playback stopped.",
+      tempo: `Tempo set to ${value} BPM.`,
+      master_volume: `Master volume set to ${Math.round(value * 100)}%.`,
+      select_song: "Demo song loaded.",
+      select_kit: "Drumkit loaded.",
+      loop_mode: `Loop playback ${value ? "enabled" : "disabled"}.`,
+      humanization: "Humanization settings applied.",
+      tap_tempo: "Tap tempo sent.",
+    };
+    showDrummerMessage(messages[command] || "Drummer command sent.");
     return result;
   } catch (error) {
     showDrummerMessage(error.message, true);
@@ -978,6 +997,27 @@ async function changeDrummerLoop(control) {
   updateDrummerService({ state: drummerServiceState });
   const result = await sendDrummerCommand("loop_mode", control.checked);
   if (!result) control.checked = previous;
+  drummerSelectionBusy = false;
+  updateDrummerService({ state: drummerServiceState });
+}
+
+async function changeDrummerHumanization() {
+  if (drummerSelectionBusy) return;
+  const value = {};
+  for (const name of ["swing", "timing", "velocity"]) {
+    value[name] = Number(document.querySelector(`#drummer-${name}`).value);
+  }
+  const previous = drummerSelection ? drummerSelection.humanization : null;
+  drummerSelectionBusy = true;
+  updateDrummerService({ state: drummerServiceState });
+  const result = await sendDrummerCommand("humanization", value);
+  if (!result && previous) {
+    for (const [name, amount] of Object.entries(previous)) {
+      document.querySelector(`#drummer-${name}`).value = String(amount);
+      document.querySelector(`#drummer-${name}-value`).textContent =
+        `${Math.round(amount * 100 / 127)}%`;
+    }
+  }
   drummerSelectionBusy = false;
   updateDrummerService({ state: drummerServiceState });
 }
@@ -1155,6 +1195,16 @@ async function initialize() {
   document.querySelector("#drummer-loop").addEventListener("change", (event) => {
     void changeDrummerLoop(event.currentTarget);
   });
+  for (const name of ["swing", "timing", "velocity"]) {
+    const slider = document.querySelector(`#drummer-${name}`);
+    slider.addEventListener("input", (event) => {
+      document.querySelector(`#drummer-${name}-value`).textContent =
+        `${Math.round(Number(event.target.value) * 100 / 127)}%`;
+    });
+    slider.addEventListener("change", () => {
+      void changeDrummerHumanization();
+    });
+  }
   for (const control of ["#sample-rate", "#period-frames", "#periods"]) {
     document.querySelector(control).addEventListener("change", updateTheoreticalLatency);
   }

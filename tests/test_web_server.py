@@ -11,6 +11,7 @@ from looper.sooperlooper_settings import load_sooperlooper_settings
 from web.server import (
     LOOP_ACTIONS,
     LooperRequestHandler,
+    RequestError,
     _jack_state,
     _is_local_address,
     _looper_states,
@@ -458,13 +459,22 @@ class WebServerTests(unittest.TestCase):
             "songs": [{"id": "demo.h2song", "name": "Demo", "path": "/songs/demo.h2song"}],
             "kits": [{"id": "RockKit", "name": "RockKit", "path": "/kits/RockKit"}],
         }
-        selection = {"song": "demo.h2song", "kit": "RockKit", "loop": True}
+        selection = {
+            "song": "demo.h2song",
+            "kit": "RockKit",
+            "loop": True,
+            "humanization": {"swing": 20, "timing": 40, "velocity": 60},
+        }
         client = Mock()
         with (
             patch("web.server._drummer_service_state", return_value={"state": "active"}),
             patch("web.server.discover_drummer_options", return_value=options),
             patch("web.server.load_drummer_selection", return_value=selection.copy()),
             patch("web.server.save_drummer_selection") as save,
+            patch(
+                "web.server.hydrogen_capabilities",
+                return_value={"humanization_supported": True},
+            ),
             patch("drummer.hydrogen.HydrogenOscClient", return_value=client),
         ):
             result = handler._drummer_command()
@@ -473,6 +483,9 @@ class WebServerTests(unittest.TestCase):
         client.open_song.assert_called_once_with("/songs/demo.h2song")
         client.load_drumkit.assert_called_once_with("/kits/RockKit")
         client.set_loop_mode.assert_called_once_with(True)
+        client.set_humanization.assert_called_once_with(
+            swing=20, timing=40, velocity=60
+        )
         save.assert_called_once()
         client.close.assert_called_once_with()
 
@@ -482,16 +495,82 @@ class WebServerTests(unittest.TestCase):
             "songs": [{"id": "demo.h2song", "name": "Demo", "path": "/private/demo.h2song"}],
             "kits": [{"id": "RockKit", "name": "RockKit", "path": "/private/RockKit"}],
         }
-        selection = {"song": "demo.h2song", "kit": "RockKit", "loop": True}
+        selection = {
+            "song": "demo.h2song",
+            "kit": "RockKit",
+            "loop": True,
+            "humanization": {"swing": 0, "timing": 0, "velocity": 0},
+        }
         with (
             patch("web.server.discover_drummer_options", return_value=options),
             patch("web.server.load_drummer_selection", return_value=selection),
+            patch(
+                "web.server.hydrogen_capabilities",
+                return_value={
+                    "version": "1.2.7",
+                    "humanization_supported": True,
+                    "humanization_message": "Hydrogen does not expose LADSPA effect parameters through OSC.",
+                },
+            ),
         ):
             result = handler._drummer_options()
 
         self.assertEqual(result["songs"], [{"id": "demo.h2song", "name": "Demo"}])
         self.assertEqual(result["kits"], [{"id": "RockKit", "name": "RockKit"}])
         self.assertEqual(result["selection"], selection)
+        self.assertTrue(result["engine"]["humanization_supported"])
+
+    def test_drummer_humanization_applies_and_persists_values(self):
+        handler = object.__new__(LooperRequestHandler)
+        value = {"swing": 24, "timing": 48, "velocity": 96}
+        handler._read_json = lambda: {"command": "humanization", "value": value}
+        options = {
+            "songs": [{"id": "demo.h2song", "name": "Demo", "path": "/songs/demo.h2song"}],
+            "kits": [],
+        }
+        selection = {
+            "song": "demo.h2song",
+            "kit": None,
+            "loop": True,
+            "humanization": {"swing": 0, "timing": 0, "velocity": 0},
+        }
+        client = Mock()
+        with (
+            patch("web.server._drummer_service_state", return_value={"state": "active"}),
+            patch("web.server.hydrogen_capabilities", return_value={"humanization_supported": True}),
+            patch("web.server.discover_drummer_options", return_value=options),
+            patch("web.server.load_drummer_selection", return_value=selection),
+            patch("web.server.save_drummer_selection") as save,
+            patch("drummer.hydrogen.HydrogenOscClient", return_value=client),
+        ):
+            result = handler._drummer_command()
+
+        self.assertEqual(result["selection"]["humanization"], value)
+        client.set_humanization.assert_called_once_with(**value)
+        save.assert_called_once()
+
+    def test_drummer_humanization_is_rejected_when_hydrogen_is_too_old(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler._read_json = lambda: {
+            "command": "humanization",
+            "value": {"swing": 1, "timing": 2, "velocity": 3},
+        }
+        with (
+            patch("web.server._drummer_service_state", return_value={"state": "active"}),
+            patch(
+                "web.server.hydrogen_capabilities",
+                return_value={
+                    "humanization_supported": False,
+                    "humanization_message": "Requires Hydrogen 1.2.7.",
+                },
+            ),
+            patch("drummer.hydrogen.HydrogenOscClient") as client_class,
+        ):
+            with self.assertRaises(RequestError) as error:
+                handler._drummer_command()
+
+        self.assertEqual(error.exception.status, 409)
+        client_class.assert_not_called()
 
     def test_drummer_loop_mode_requires_a_boolean(self):
         handler = object.__new__(LooperRequestHandler)

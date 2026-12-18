@@ -28,7 +28,17 @@ class DrummerRunnerTests(unittest.TestCase):
                 patch.object(
                     run_drummer,
                     "load_drummer_selection",
-                    return_value={"song": "demo.h2song", "kit": "Kit", "loop": True},
+                    return_value={
+                        "song": "demo.h2song",
+                        "kit": "Kit",
+                        "loop": True,
+                        "humanization": {"swing": 20, "timing": 40, "velocity": 60},
+                    },
+                ),
+                patch.object(
+                    run_drummer,
+                    "hydrogen_capabilities",
+                    return_value={"humanization_supported": True},
                 ),
                 patch.object(run_drummer, "HydrogenOscClient", return_value=osc_client),
                 patch.object(run_drummer.signal, "signal"),
@@ -47,6 +57,9 @@ class DrummerRunnerTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["QT_QPA_PLATFORM"], "offscreen")
         osc_client.load_drumkit.assert_called_once_with(options["kits"][0]["path"])
         osc_client.set_loop_mode.assert_called_once_with(True)
+        osc_client.set_humanization.assert_called_once_with(
+            swing=20, timing=40, velocity=60
+        )
         osc_client.close.assert_called_once_with()
 
     def test_osc_preferences_are_enabled_without_changing_other_settings(self):

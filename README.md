@@ -152,9 +152,12 @@ The first local control panel provides:
   tempo, and master-volume controls. The BLE pedal mapping on channel 10
   supports A/CC3 for Play, B/CC4 for Stop, Tap/CC14, and Expression/CC15 for
   master volume. The selected song, kit, and loop mode are restored at startup.
-- Hydrogen 1.2.2 has no OSC controls for real-time humanization or LADSPA
-  reverb parameters, so the web interface does not show controls that cannot
-  be applied to the running engine.
+- Humanization sliders for swing, timing, and velocity are enabled when
+  Hydrogen 1.3.0 or later is installed; Hydrogen 1.2.7 includes those settings
+  in its desktop interface but does not expose them over OSC. Older or
+  undetected versions show why the web controls are unavailable. Reverb
+  settings are omitted because Hydrogen OSC does not expose live LADSPA
+  effect parameters.
 - Per-loop volume and pan controls directly in each loop card.
 - A SooperLooper settings dialog for global tempo/sync source and per-loop
   quantization, synchronization, overdub, feedback, and input-gain options.

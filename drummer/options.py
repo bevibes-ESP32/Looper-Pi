@@ -13,6 +13,8 @@ USER_DATA_DIR = Path.home() / ".hydrogen" / "data"
 DRUMMER_SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "drummer.json"
 DEFAULT_SONG_ID = "GM_kit_demo1.h2song"
 DEFAULT_KIT_ID = "GMRockKit"
+DEFAULT_HUMANIZATION = {"swing": 0, "timing": 0, "velocity": 0}
+HUMANIZATION_MAX = 127
 
 
 class DrummerOptionsError(RuntimeError):
@@ -108,6 +110,23 @@ def load_drummer_selection(
     if not isinstance(loop, bool):
         raise DrummerOptionsError("The saved Hydrogen loop setting is invalid.")
     selection["loop"] = loop
+
+    humanization = saved.get("humanization", dict(DEFAULT_HUMANIZATION))
+    if not isinstance(humanization, dict) or set(humanization) != set(
+        DEFAULT_HUMANIZATION
+    ):
+        raise DrummerOptionsError("The saved Hydrogen humanization settings are invalid.")
+    for key, value in humanization.items():
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= HUMANIZATION_MAX
+        ):
+            raise DrummerOptionsError(
+                f"The saved Hydrogen {key} humanization value must be an integer "
+                f"from 0 to {HUMANIZATION_MAX}."
+            )
+    selection["humanization"] = humanization
     return selection
 
 
@@ -125,6 +144,21 @@ def save_drummer_selection(
             raise DrummerOptionsError("A Hydrogen demo song must be selected.")
     if not isinstance(selection.get("loop"), bool):
         raise DrummerOptionsError("The Hydrogen loop setting must be a boolean.")
+    humanization = selection.get("humanization")
+    if not isinstance(humanization, dict) or set(humanization) != set(
+        DEFAULT_HUMANIZATION
+    ):
+        raise DrummerOptionsError("Hydrogen humanization settings are required.")
+    for key, value in humanization.items():
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= HUMANIZATION_MAX
+        ):
+            raise DrummerOptionsError(
+                f"Hydrogen {key} humanization must be an integer "
+                f"from 0 to {HUMANIZATION_MAX}."
+            )
 
     temporary_path: Path | None = None
     try:
