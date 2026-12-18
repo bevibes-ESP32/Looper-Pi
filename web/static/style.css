@@ -536,6 +536,47 @@ select:focus-visible, input:focus-visible {
 .drummer-humanization input { width: 100%; accent-color: var(--orange); }
 .drummer-humanization > button { grid-column: 1 / -1; justify-self: start; }
 .drummer-midi-note { padding-top: 15px; border-top: 1px solid var(--line); }
+.drummer-midi-library {
+  display: grid;
+  gap: 14px;
+  padding: 17px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #191b1d;
+}
+.drummer-midi-library > .section-heading { margin: 0; }
+.drummer-midi-library h3 { font-size: 0.9rem; }
+.drummer-midi-library > .muted,
+.drummer-midi-disclaimer { margin: 0; font-size: 0.72rem; line-height: 1.45; }
+.drummer-midi-filters { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+.drummer-midi-filters select { width: 100%; }
+.drummer-midi-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.drummer-midi-section {
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #222426;
+}
+.drummer-midi-section h4 { font-size: 0.76rem; font-weight: 680; }
+.drummer-midi-variations { display: grid; gap: 7px; max-height: 190px; overflow: auto; }
+.drummer-midi-variation {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  color: #d3d0ca;
+  font-size: 0.7rem;
+}
+.drummer-midi-variation input { margin: 0; accent-color: var(--orange); }
+.drummer-midi-variation-name { overflow-wrap: anywhere; }
+.drummer-midi-variation-bars { color: var(--muted); font-size: 0.64rem; white-space: nowrap; }
+.drummer-midi-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.drummer-midi-actions .muted { margin: 0; font-size: 0.69rem; }
+.drummer-midi-disclaimer { padding-top: 11px; border-top: 1px solid var(--line); }
 .drummer-panel + .message { margin-bottom: 0; }
 
 .field { display: grid; gap: 7px; color: #c5c3be; font-size: 0.81rem; }
@@ -679,6 +720,8 @@ select:disabled, input:disabled { opacity: 0.5; }
   .drummer-volume { grid-column: 1 / -1; }
   .drummer-humanization { grid-template-columns: 1fr; }
   .drummer-humanization h3 { grid-column: auto; }
+  .drummer-midi-filters, .drummer-midi-sections { grid-template-columns: 1fr; }
+  .drummer-midi-actions { align-items: stretch; flex-direction: column; }
   .latency-panel { grid-template-columns: 1fr; gap: 12px; }
   .latency-values { grid-template-columns: 1fr 1fr; }
   .latency-disclaimer { grid-column: auto; }

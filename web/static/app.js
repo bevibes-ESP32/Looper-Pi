@@ -4,6 +4,14 @@ const requestHeader = { "X-Looper-Pi-Request": "web-ui" };
 const STATUS_REFRESH_INTERVAL_MS = 1500;
 const CPU_ALERT_THRESHOLD_PERCENT = 80;
 const MEMORY_ALERT_THRESHOLD_PERCENT = 90;
+const MIDI_LIBRARY_SECTIONS = [
+  { key: "intro", catalogKey: "INTRO", label: "Intro", required: true },
+  { key: "verse_1", catalogKey: "VERSE", label: "Verse 1", required: true },
+  { key: "chorus", catalogKey: "CHORUS", label: "Chorus", required: true },
+  { key: "verse_2", catalogKey: "VERSE", label: "Verse 2", required: true },
+  { key: "outro", catalogKey: "OUTRO", label: "Outro", required: true },
+  { key: "fill", catalogKey: "FILL", label: "Fill (optional)", required: false },
+];
 const LOOP_ANIMATING_STATES = new Set([
   "Recording",
   "Waiting to stop",
@@ -37,6 +45,8 @@ let drummerSelectionBusy = false;
 let drummerOptions = null;
 let drummerSelection = null;
 let drummerHumanizationDraft = null;
+let midiLibraryData = null;
+let midiLibraryBusy = false;
 let serviceGeneration = 0;
 let optionsLoadGeneration = 0;
 let optionsSaving = false;
@@ -296,6 +306,7 @@ async function saveLooperOptions(event) {
       body: JSON.stringify(payload),
     });
     document.querySelector("#drummer-tempo").value = String(payload.global.tempo);
+    await loadMidiLibrary();
     document.querySelector("#looper-options-dialog").close();
     showMessage(
       "SooperLooper settings applied and saved for future audio-engine starts.",
@@ -962,6 +973,236 @@ async function loadDrummerOptions() {
   }
 }
 
+function selectedMidiArrangement() {
+  if (!midiLibraryData) return null;
+  const selectedId = document.querySelector("#drummer-midi-arrangement").value;
+  return midiLibraryData.arrangements.find((group) => group.id === selectedId) || null;
+}
+
+function readMidiSelectionDraft() {
+  const group = selectedMidiArrangement();
+  if (!group) return null;
+  const sections = {};
+  for (const section of MIDI_LIBRARY_SECTIONS) {
+    sections[section.key] = Array.from(
+      document.querySelectorAll(
+        `#drummer-midi-sections input[data-midi-section="${section.key}"]:checked`,
+      ),
+      (input) => input.value,
+    );
+  }
+  return { arrangementId: group.id, sections };
+}
+
+function renderMidiSections(group, savedSelection, draft) {
+  const container = document.querySelector("#drummer-midi-sections");
+  container.replaceChildren();
+  if (!group) {
+    document.querySelector("#drummer-midi-random-note").textContent = "";
+    return;
+  }
+
+  for (const section of MIDI_LIBRARY_SECTIONS) {
+    const variations = group.sections[section.catalogKey] || [];
+    const card = document.createElement("section");
+    card.className = "drummer-midi-section";
+    const heading = document.createElement("h4");
+    heading.textContent = section.label;
+    card.append(heading);
+    const list = document.createElement("div");
+    list.className = "drummer-midi-variations";
+    if (variations.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = section.required ? "No matching variations." : "No matching fills.";
+      list.append(empty);
+    }
+
+    const savedIds = savedSelection?.[section.key];
+    const draftIds = draft?.sections?.[section.key];
+    let selectedIds = Array.isArray(draftIds) ? draftIds : savedIds;
+    if (!Array.isArray(selectedIds)) selectedIds = variations[0] ? [variations[0].id] : [];
+    const validIds = new Set(variations.map((variation) => variation.id));
+    selectedIds = selectedIds.filter((id) => validIds.has(id));
+    if (selectedIds.length === 0 && !Array.isArray(draftIds) && !Array.isArray(savedIds)
+        && variations[0]) {
+      selectedIds = [variations[0].id];
+    }
+
+    variations.forEach((variation, index) => {
+      const label = document.createElement("label");
+      label.className = "drummer-midi-variation";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.id = `drummer-midi-${section.key}-${index}`;
+      checkbox.value = variation.id;
+      checkbox.checked = selectedIds.includes(variation.id);
+      checkbox.dataset.midiSection = section.key;
+      checkbox.addEventListener("change", updateMidiSelectionSummary);
+      const name = document.createElement("span");
+      name.className = "drummer-midi-variation-name";
+      const variationLabel = Number.isInteger(variation.variation)
+        ? `Var ${String(variation.variation).padStart(2, "0")} · `
+        : "";
+      name.textContent = `${variationLabel}${variation.name}`;
+      const bars = document.createElement("small");
+      bars.className = "drummer-midi-variation-bars";
+      bars.textContent = Number.isInteger(variation.bars)
+        ? `${variation.bars} ${variation.bars === 1 ? "bar" : "bars"}`
+        : "Measures unknown";
+      label.append(checkbox, name, bars);
+      list.append(label);
+    });
+    card.append(list);
+    container.append(card);
+  }
+  updateMidiSelectionSummary();
+}
+
+function updateMidiSelectionSummary() {
+  const selectedCounts = MIDI_LIBRARY_SECTIONS.map((section) => (
+    document.querySelectorAll(
+      `#drummer-midi-sections input[data-midi-section="${section.key}"]:checked`,
+    ).length
+  ));
+  const randomSections = selectedCounts.filter((count) => count > 1).length;
+  document.querySelector("#drummer-midi-random-note").textContent = randomSections
+    ? `${randomSections} section${randomSections === 1 ? "" : "s"} with multiple choices will be marked for random-per-loop selection.`
+    : "First variation is selected by default. Choose multiple variations to mark a random-per-loop set.";
+}
+
+function renderMidiLibrary(preferredArrangementId = null, preferredDraft = null) {
+  if (!midiLibraryData) return;
+  const styleSelect = document.querySelector("#drummer-midi-style");
+  const arrangementSelect = document.querySelector("#drummer-midi-arrangement");
+  const currentStyleId = styleSelect.value;
+  const currentArrangementId = arrangementSelect.value;
+  const draft = preferredDraft || readMidiSelectionDraft();
+  const saved = midiLibraryData.saved_selection;
+
+  styleSelect.replaceChildren();
+  addOption(styleSelect, "", `All styles (${midiLibraryData.styles.length})`);
+  for (const style of midiLibraryData.styles) {
+    addOption(styleSelect, style.id, `${style.name} (${style.count})`);
+  }
+  styleSelect.value = midiLibraryData.styles.some((style) => style.id === currentStyleId)
+    ? currentStyleId
+    : "";
+
+  const styleId = styleSelect.value;
+  const groups = midiLibraryData.arrangements.filter((group) => (
+    !styleId || group.styles.some((style) => style.id === styleId)
+  ));
+  arrangementSelect.replaceChildren();
+  if (groups.length === 0) {
+    addOption(arrangementSelect, "", "No matching arrangements");
+    arrangementSelect.disabled = true;
+    document.querySelector("#drummer-midi-status").textContent =
+      "No complete arrangements match the current filters.";
+    renderMidiSections(null, null, null);
+    updateMidiLibraryControls();
+    return;
+  }
+  for (const group of groups) {
+    addOption(
+      arrangementSelect,
+      group.id,
+      `${group.name} · ${group.tempo_bpm} BPM · ${group.time_signature}`,
+    );
+  }
+  const preferredId = preferredArrangementId
+    || (groups.some((group) => group.id === currentArrangementId) ? currentArrangementId : "")
+    || (groups.some((group) => group.id === saved?.arrangement_id) ? saved.arrangement_id : "")
+    || groups[0].id;
+  arrangementSelect.value = preferredId;
+  const selectedGroup = groups.find((group) => group.id === preferredId) || groups[0];
+  const selectedDraft = draft?.arrangementId === selectedGroup.id ? draft : null;
+  const savedSections = saved?.arrangement_id === selectedGroup.id ? saved.sections : null;
+  renderMidiSections(selectedGroup, savedSections, selectedDraft);
+  document.querySelector("#drummer-midi-status").textContent =
+    `${groups.length} complete arrangement${groups.length === 1 ? "" : "s"} match `
+    + `${midiLibraryData.tempo_bpm} BPM ±${midiLibraryData.tempo_tolerance_bpm} and `
+    + `${midiLibraryData.time_signature}.`;
+  updateMidiLibraryControls();
+}
+
+function updateMidiLibraryControls() {
+  const enabled = midiLibraryData !== null && !midiLibraryBusy;
+  document.querySelector("#drummer-midi-style").disabled = !enabled;
+  const arrangementSelect = document.querySelector("#drummer-midi-arrangement");
+  arrangementSelect.disabled = !enabled || !arrangementSelect.value;
+  document.querySelector("#drummer-midi-save").disabled =
+    !enabled || !selectedMidiArrangement();
+  for (const checkbox of document.querySelectorAll("#drummer-midi-sections input")) {
+    checkbox.disabled = midiLibraryBusy;
+  }
+}
+
+async function loadMidiLibrary() {
+  midiLibraryBusy = true;
+  updateMidiLibraryControls();
+  document.querySelector("#drummer-midi-status").textContent = "Loading MIDI catalog…";
+  try {
+    midiLibraryData = await request("/api/drummer/midi-library");
+    const session = document.querySelector("#drummer-midi-session");
+    session.textContent =
+      `${midiLibraryData.time_signature} · ${midiLibraryData.tempo_bpm} BPM `
+      + `(±${midiLibraryData.tempo_tolerance_bpm})`;
+    renderMidiLibrary();
+  } catch (error) {
+    midiLibraryData = null;
+    document.querySelector("#drummer-midi-session").textContent =
+      "Active session filters unavailable.";
+    document.querySelector("#drummer-midi-status").textContent = error.message;
+    document.querySelector("#drummer-midi-sections").replaceChildren();
+    document.querySelector("#drummer-midi-random-note").textContent = "";
+  } finally {
+    midiLibraryBusy = false;
+    updateMidiLibraryControls();
+  }
+}
+
+async function saveMidiLibrarySelection() {
+  const group = selectedMidiArrangement();
+  if (!group || midiLibraryBusy) return;
+  const sections = {};
+  for (const section of MIDI_LIBRARY_SECTIONS) {
+    sections[section.key] = Array.from(
+      document.querySelectorAll(
+        `#drummer-midi-sections input[data-midi-section="${section.key}"]:checked`,
+      ),
+      (input) => input.value,
+    );
+  }
+  midiLibraryBusy = true;
+  updateMidiLibraryControls();
+  try {
+    const result = await request("/api/drummer/midi-library", {
+      method: "POST",
+      body: JSON.stringify({
+        arrangement_id: group.id,
+        style_id: document.querySelector("#drummer-midi-style").value
+          || group.styles[0].id,
+        sections,
+      }),
+    });
+    midiLibraryData.saved_selection = result.selection;
+    document.querySelector("#drummer-midi-status").textContent =
+      `Saved ${result.selection.arrangement_name} for ${result.selection.time_signature} `
+      + `at ${result.selection.tempo_bpm} BPM.`;
+    showDrummerMessage(
+      result.selection.random_each_loop
+        ? "MIDI arrangement saved. Multiple variations are marked for future random-per-loop playback."
+        : "MIDI arrangement selection saved.",
+    );
+  } catch (error) {
+    showDrummerMessage(error.message, true);
+  } finally {
+    midiLibraryBusy = false;
+    updateMidiLibraryControls();
+  }
+}
+
 async function sendDrummerCommand(command, value) {
   const payload = value === undefined ? { command } : { command, value };
   try {
@@ -972,6 +1213,7 @@ async function sendDrummerCommand(command, value) {
     if (result.selection) updateDrummerSelection(result.selection);
     if (command === "tempo" || command === "tap_tempo") {
       document.querySelector("#drummer-tempo").value = String(result.value);
+      await loadMidiLibrary();
     }
     const messages = {
       play: "Playback started.",
@@ -1187,6 +1429,19 @@ async function initialize() {
   document.querySelector("#drummer-stop").addEventListener("click", () => {
     void sendDrummerCommand("stop");
   });
+  document.querySelector("#drummer-midi-style").addEventListener("change", () => {
+    renderMidiLibrary();
+  });
+  document.querySelector("#drummer-midi-arrangement").addEventListener("change", () => {
+    const group = selectedMidiArrangement();
+    const saved = midiLibraryData?.saved_selection;
+    const savedSections = saved?.arrangement_id === group?.id ? saved.sections : null;
+    renderMidiSections(group, savedSections, null);
+    updateMidiLibraryControls();
+  });
+  document.querySelector("#drummer-midi-save").addEventListener("click", () => {
+    void saveMidiLibrarySelection();
+  });
   document.querySelector("#drummer-tempo-form").addEventListener("submit", (event) => {
     event.preventDefault();
     void sendDrummerCommand("tempo", Number(document.querySelector("#drummer-tempo").value));
@@ -1228,6 +1483,7 @@ async function initialize() {
   });
   document.querySelector("#mixer-control").addEventListener("change", () => updateMixerValues());
   updateTheoreticalLatency();
+  void loadMidiLibrary();
 
   try {
     const result = await request("/api/config");

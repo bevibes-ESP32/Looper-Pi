@@ -16,6 +16,14 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from drummer.humanization import prepare_hydrogen_song, validate_humanization
+from drummer.midi_library import (
+    MIDI_CATALOG_PATH,
+    MIDI_SELECTION_PATH,
+    MidiLibraryError,
+    MidiSelectionError,
+    get_midi_library,
+    save_midi_selection,
+)
 from looper.audio import (
     AudioSettingsError,
     apply_mixer_setting,
@@ -630,6 +638,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/looper/settings": self._loop_settings,
             "/api/looper/options": self._loop_options,
             "/api/drummer/options": self._drummer_options,
+            "/api/drummer/midi-library": self._drummer_midi_library,
         }
         route = routes.get(path)
         if route is None:
@@ -647,6 +656,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/looper/options": self._save_loop_options,
             "/api/drummer/service": self._drummer_service,
             "/api/drummer/command": self._drummer_command,
+            "/api/drummer/midi-library": self._save_drummer_midi_selection,
         }
         route = routes.get(path)
         if route is None:
@@ -667,6 +677,51 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         public_options = public_drummer_options(options, selection)
         public_options["shared_tempo"] = _configured_shared_tempo()
         return public_options
+
+    def _drummer_midi_library(self) -> dict[str, Any]:
+        try:
+            query_string = urlsplit(self.path).query
+            query = parse_qs(query_string, strict_parsing=bool(query_string))
+        except ValueError as exc:
+            raise RequestError("Invalid MIDI library query.") from exc
+        if set(query) - {"style"} or len(query.get("style", [])) > 1:
+            raise RequestError("Only one style filter may be supplied.")
+        style_values = query.get("style", [])
+        style_id = style_values[0] if style_values and style_values[0] else None
+        try:
+            shared = load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)["global"]
+        except SooperLooperSettingsError as exc:
+            raise RuntimeError(f"Could not load the active tempo and meter: {exc}") from exc
+        try:
+            return get_midi_library(
+                shared["tempo"],
+                shared["time_signature"],
+                style_id=style_id,
+                catalog_path=MIDI_CATALOG_PATH,
+                selection_path=MIDI_SELECTION_PATH,
+            )
+        except MidiSelectionError as exc:
+            raise RequestError(str(exc)) from exc
+
+    def _save_drummer_midi_selection(self) -> dict[str, Any]:
+        payload = self._read_json()
+        try:
+            shared = load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)["global"]
+        except SooperLooperSettingsError as exc:
+            raise RuntimeError(f"Could not load the active tempo and meter: {exc}") from exc
+        try:
+            selection = save_midi_selection(
+                payload,
+                shared["tempo"],
+                shared["time_signature"],
+                catalog_path=MIDI_CATALOG_PATH,
+                selection_path=MIDI_SELECTION_PATH,
+            )
+        except MidiSelectionError as exc:
+            raise RequestError(str(exc)) from exc
+        except MidiLibraryError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return {"selection": selection}
 
     def _devices(self) -> dict[str, Any]:
         cards = discover_alsa_devices()

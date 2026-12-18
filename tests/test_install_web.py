@@ -29,11 +29,23 @@ class InstallWebTests(unittest.TestCase):
             downloads,
         )
         self.assertIn(
+            ("drummer/catalog.py", "def build_catalog"),
+            downloads,
+        )
+        self.assertIn(
+            ("drummer/midi_library.py", "def get_midi_library"),
+            downloads,
+        )
+        self.assertIn(
             ("looper/shared_tempo.py", "def tap_shared_tempo"),
             downloads,
         )
         self.assertIn(
             'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py"',
+            installer,
+        )
+        self.assertIn(
+            'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/midi_library.py"',
             installer,
         )
 

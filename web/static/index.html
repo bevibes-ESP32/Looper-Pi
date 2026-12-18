@@ -204,6 +204,49 @@
            aria-live="polite">
           Checking Hydrogen capabilities…
         </p>
+        <section class="drummer-midi-library" aria-labelledby="drummer-midi-title">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">MIDI GROOVE LIBRARY</p>
+              <h3 id="drummer-midi-title">Arrange a song</h3>
+            </div>
+            <p id="drummer-midi-session" class="muted">Loading session filters…</p>
+          </div>
+          <p class="muted">
+            The library is filtered to the active time signature and session tempo (±5 BPM).
+            Only complete arrangements with an intro, two verses, chorus, and outro are listed.
+            Grouping is inferred from shared folders and section IDs in the catalog.
+          </p>
+          <div class="drummer-midi-filters">
+            <label class="field">
+              <span>Style</span>
+              <select id="drummer-midi-style" disabled>
+                <option value="">All available styles</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Arrangement</span>
+              <select id="drummer-midi-arrangement" disabled>
+                <option value="">No matching arrangements</option>
+              </select>
+            </label>
+          </div>
+          <p id="drummer-midi-status" class="muted" aria-live="polite">
+            Loading MIDI catalog…
+          </p>
+          <div id="drummer-midi-sections" class="drummer-midi-sections"></div>
+          <div class="drummer-midi-actions">
+            <p id="drummer-midi-random-note" class="muted" aria-live="polite"></p>
+            <button id="drummer-midi-save" class="button button-primary" type="button" disabled>
+              Save MIDI arrangement
+            </button>
+          </div>
+          <p class="muted drummer-midi-disclaimer">
+            This saves a selection for future MIDI playback; Hydrogen Play/Stop still controls
+            the selected Hydrogen song. Multiple variations are marked for random-per-loop use,
+            but are not played by the current engine.
+          </p>
+        </section>
       </section>
       <p id="drummer-message" class="message" aria-live="polite"></p>
     </section>

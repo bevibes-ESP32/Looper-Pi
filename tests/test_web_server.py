@@ -656,6 +656,45 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(result["selection"], selection)
         self.assertEqual(result["shared_tempo"], 120.0)
 
+    def test_drummer_midi_library_uses_saved_tempo_and_time_signature(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler.path = "/api/drummer/midi-library"
+        result_payload = {"available": True, "arrangements": []}
+        with (
+            patch(
+                "web.server.load_sooperlooper_settings",
+                return_value={
+                    "global": {"tempo": 124.0, "time_signature": "6/8"},
+                    "loops": {},
+                },
+            ),
+            patch("web.server.get_midi_library", return_value=result_payload) as get_library,
+        ):
+            result = handler._drummer_midi_library()
+
+        self.assertEqual(result, result_payload)
+        self.assertEqual(get_library.call_args.args, (124.0, "6/8"))
+
+    def test_drummer_midi_selection_saves_using_current_session_filters(self):
+        handler = object.__new__(LooperRequestHandler)
+        payload = {"arrangement_id": "arrangement", "style_id": "genre:rock", "sections": {}}
+        handler._read_json = lambda: payload
+        selection = {"arrangement_id": "arrangement", "random_each_loop": False}
+        with (
+            patch(
+                "web.server.load_sooperlooper_settings",
+                return_value={
+                    "global": {"tempo": 120.0, "time_signature": "4/4"},
+                    "loops": {},
+                },
+            ),
+            patch("web.server.save_midi_selection", return_value=selection) as save_selection,
+        ):
+            result = handler._save_drummer_midi_selection()
+
+        self.assertEqual(result, {"selection": selection})
+        self.assertEqual(save_selection.call_args.args, (payload, 120.0, "4/4"))
+
     def test_drummer_humanization_reloads_prepared_song_and_persists_values(self):
         handler = object.__new__(LooperRequestHandler)
         value = {"swing": 24, "timing": 48, "velocity": 96}
@@ -761,6 +800,10 @@ class WebServerTests(unittest.TestCase):
         self.assertIn(b'id="drummer-song"', response)
         self.assertIn(b'id="drummer-kit"', response)
         self.assertIn(b'id="drummer-loop"', response)
+        self.assertIn(b'id="drummer-midi-style"', response)
+        self.assertIn(b'id="drummer-midi-arrangement"', response)
+        self.assertIn(b'id="drummer-midi-save"', response)
+        self.assertIn(b"future MIDI playback", response)
         self.assertIn(b"Red above 80%", response)
         self.assertNotIn(b"Acc\xc3\xa8s r\xc3\xa9seau local", response)
         body = response.split(b"\r\n\r\n", 1)[1]
