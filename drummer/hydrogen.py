@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import math
-import re
 import socket
 import struct
-import subprocess
 from typing import Any
 
 DEFAULT_HOST = "127.0.0.1"
@@ -18,59 +16,11 @@ OSC_COMMANDS = {
     "tempo": ("/Hydrogen/BPM", 1),
     "master_volume": ("/Hydrogen/MASTER_VOLUME_ABSOLUTE", 1),
     "loop_mode": ("/Hydrogen/LOOP_MODE_ACTIVATION", 1),
-    "humanization_swing": ("/Hydrogen/HUMANIZATION_SWING_ABSOLUTE", 1),
-    "humanization_timing": ("/Hydrogen/HUMANIZATION_TIMING_ABSOLUTE", 1),
-    "humanization_velocity": ("/Hydrogen/HUMANIZATION_VELOCITY_ABSOLUTE", 1),
 }
 OSC_STRING_COMMANDS = {
     "open_song": "/Hydrogen/OPEN_SONG",
     "load_drumkit": "/Hydrogen/LOAD_DRUMKIT",
 }
-HUMANIZATION_MAX = 127
-MINIMUM_HUMANIZATION_VERSION = (1, 3, 0)
-
-
-def hydrogen_capabilities(executable: str = "hydrogen") -> dict[str, Any]:
-    try:
-        result = subprocess.run(
-            [executable, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
-        return {
-            "version": None,
-            "humanization_supported": False,
-            "humanization_message": f"Could not determine Hydrogen version: {exc}",
-        }
-
-    version_output = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
-    match = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)", version_output)
-    if result.returncode != 0 or match is None:
-        details = version_output or f"hydrogen --version exited with status {result.returncode}."
-        return {
-            "version": None,
-            "humanization_supported": False,
-            "humanization_message": f"Could not determine Hydrogen version: {details}",
-        }
-
-    version = tuple(int(part) for part in match.groups())
-    version_text = ".".join(match.groups())
-    supported = version >= MINIMUM_HUMANIZATION_VERSION
-    message = (
-        f"Hydrogen {version_text}; humanization controls are available."
-        if supported
-        else f"OSC humanization controls require Hydrogen 1.3.0 or later; detected {version_text}."
-    )
-    return {
-        "version": version_text,
-        "humanization_supported": supported,
-        "humanization_message": message,
-    }
-
-
 def _osc_string(value: str) -> bytes:
     encoded = value.encode("utf-8") + b"\0"
     return encoded + (b"\0" * (-len(encoded) % 4))
@@ -157,24 +107,6 @@ class HydrogenOscClient:
         if not isinstance(enabled, bool):
             raise ValueError("Hydrogen loop mode must be a boolean.")
         self.send("loop_mode", 1 if enabled else 0)
-
-    def set_humanization(self, *, swing: int, timing: int, velocity: int) -> None:
-        values = {
-            "humanization_swing": swing,
-            "humanization_timing": timing,
-            "humanization_velocity": velocity,
-        }
-        for name, value in values.items():
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, int)
-                or not 0 <= value <= HUMANIZATION_MAX
-            ):
-                raise ValueError(
-                    f"Hydrogen {name} must be an integer from 0 to {HUMANIZATION_MAX}."
-                )
-        for name, value in values.items():
-            self.send(name, value)
 
     def open_song(self, path: str) -> None:
         self.send_string("open_song", path)

@@ -11,7 +11,8 @@ import sys
 import time
 from pathlib import Path
 
-from drummer.hydrogen import HydrogenOscClient, hydrogen_capabilities
+from drummer.hydrogen import HydrogenOscClient
+from drummer.humanization import prepare_hydrogen_song
 from drummer.options import discover_drummer_options, load_drummer_selection, option_by_id
 
 HYDROGEN_CONFIG = Path.home() / ".hydrogen" / "hydrogen.conf"
@@ -156,11 +157,14 @@ def main() -> int:
     if selection["kit"] and kit is None:
         print("The selected Hydrogen drumkit is missing.", file=sys.stderr, flush=True)
         return 1
-    capabilities = hydrogen_capabilities(executable)
-    if not capabilities["humanization_supported"] and any(
-        selection["humanization"].values()
-    ):
-        print(capabilities["humanization_message"], file=sys.stderr, flush=True)
+    try:
+        song_to_load = prepare_hydrogen_song(
+            Path(song["path"]),
+            selection["humanization"],
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Could not prepare Hydrogen song: {exc}", file=sys.stderr, flush=True)
+        return 1
 
     try:
         configure_hydrogen_osc()
@@ -171,7 +175,7 @@ def main() -> int:
     command = [
         executable,
         f"--driver=jack",
-        f"--song={song['path']}",
+        f"--song={song_to_load}",
         "--nosplash",
         "--verbose=Warning",
     ]
@@ -186,8 +190,6 @@ def main() -> int:
             if kit is not None:
                 client.load_drumkit(kit["path"])
             client.set_loop_mode(selection["loop"])
-            if capabilities["humanization_supported"]:
-                client.set_humanization(**selection["humanization"])
         finally:
             client.close()
         while process.poll() is None and not _stop_requested:

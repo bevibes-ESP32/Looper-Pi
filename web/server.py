@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from drummer.hydrogen import HUMANIZATION_MAX, hydrogen_capabilities
+from drummer.humanization import prepare_hydrogen_song, validate_humanization
 from looper.audio import (
     AudioSettingsError,
     apply_mixer_setting,
@@ -646,10 +646,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
     def _drummer_options(self) -> dict[str, Any]:
         options = discover_drummer_options()
         selection = load_drummer_selection(options)
-        return {
-            **public_drummer_options(options, selection),
-            "engine": hydrogen_capabilities(),
-        }
+        return public_drummer_options(options, selection)
 
     def _devices(self) -> dict[str, Any]:
         cards = discover_alsa_devices()
@@ -885,27 +882,10 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         elif command == "humanization":
             if set(payload) != {"command", "value"}:
                 raise RequestError("humanization requires swing, timing, and velocity values.")
-            value = payload["value"]
-            if not isinstance(value, dict) or set(value) != {
-                "swing",
-                "timing",
-                "velocity",
-            }:
-                raise RequestError(
-                    "humanization requires swing, timing, and velocity values."
-                )
-            for name, amount in value.items():
-                if (
-                    isinstance(amount, bool)
-                    or not isinstance(amount, int)
-                    or not 0 <= amount <= HUMANIZATION_MAX
-                ):
-                    raise RequestError(
-                        f"{name} must be an integer from 0 to {HUMANIZATION_MAX}."
-                    )
-            capabilities = hydrogen_capabilities()
-            if not capabilities["humanization_supported"]:
-                raise RequestError(capabilities["humanization_message"], 409)
+            try:
+                value = validate_humanization(payload["value"])
+            except ValueError as exc:
+                raise RequestError(str(exc)) from exc
         elif command in ("select_song", "select_kit"):
             if set(payload) != {"command", "value"} or not isinstance(
                 payload["value"], str
@@ -918,6 +898,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         options = None
         selection = None
         selected_option = None
+        prepared_song = None
         if command in ("loop_mode", "select_song", "select_kit", "humanization"):
             options = discover_drummer_options()
             try:
@@ -938,6 +919,18 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 selection["humanization"] = value
             else:
                 selection["loop"] = value
+            if command in ("select_song", "humanization"):
+                song = (
+                    selected_option
+                    if command == "select_song"
+                    else option_by_id(options, "songs", selection["song"])
+                )
+                if song is None:
+                    raise RequestError("Choose an installed Hydrogen demo song.")
+                prepared_song = prepare_hydrogen_song(
+                    Path(song["path"]),
+                    selection["humanization"],
+                )
 
         from drummer.hydrogen import HydrogenOscClient
 
@@ -956,15 +949,18 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             elif command == "loop_mode":
                 client.set_loop_mode(value)
             elif command == "humanization":
-                client.set_humanization(**value)
-            elif command == "select_song":
-                client.open_song(selected_option["path"])
+                client.stop()
+                client.open_song(str(prepared_song))
                 kit = option_by_id(options, "kits", selection["kit"])
                 if kit is not None:
                     client.load_drumkit(kit["path"])
                 client.set_loop_mode(selection["loop"])
-                if hydrogen_capabilities()["humanization_supported"]:
-                    client.set_humanization(**selection["humanization"])
+            elif command == "select_song":
+                client.open_song(str(prepared_song))
+                kit = option_by_id(options, "kits", selection["kit"])
+                if kit is not None:
+                    client.load_drumkit(kit["path"])
+                client.set_loop_mode(selection["loop"])
             elif command == "select_kit":
                 client.load_drumkit(selected_option["path"])
         finally:

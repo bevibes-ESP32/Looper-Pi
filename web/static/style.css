@@ -534,6 +534,7 @@ select:focus-visible, input:focus-visible {
 }
 .drummer-humanization .field span { display: flex; justify-content: space-between; gap: 10px; }
 .drummer-humanization input { width: 100%; accent-color: var(--orange); }
+.drummer-humanization > button { grid-column: 1 / -1; justify-self: start; }
 .drummer-midi-note { padding-top: 15px; border-top: 1px solid var(--line); }
 .drummer-panel + .message { margin-bottom: 0; }
 

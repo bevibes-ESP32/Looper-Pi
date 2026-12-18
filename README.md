@@ -152,10 +152,10 @@ The first local control panel provides:
   tempo, and master-volume controls. The BLE pedal mapping on channel 10
   supports A/CC3 for Play, B/CC4 for Stop, Tap/CC14, and Expression/CC15 for
   master volume. The selected song, kit, and loop mode are restored at startup.
-- Humanization sliders for swing, timing, and velocity are enabled when
-  Hydrogen 1.3.0 or later is installed; Hydrogen 1.2.7 includes those settings
-  in its desktop interface but does not expose them over OSC. Older or
-  undetected versions show why the web controls are unavailable. Reverb
+- Swing, timing, and velocity settings are written to a generated copy of the
+  selected `.h2song` when Apply is clicked; the original song remains
+  unchanged. The settings are loaded by Hydrogen from the song file, so these
+  controls do not depend on version-specific OSC humanization commands. Reverb
   settings are omitted because Hydrogen OSC does not expose live LADSPA
   effect parameters.
 - Per-loop volume and pan controls directly in each loop card.

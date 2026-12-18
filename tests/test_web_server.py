@@ -472,20 +472,20 @@ class WebServerTests(unittest.TestCase):
             patch("web.server.load_drummer_selection", return_value=selection.copy()),
             patch("web.server.save_drummer_selection") as save,
             patch(
-                "web.server.hydrogen_capabilities",
-                return_value={"humanization_supported": True},
-            ),
+                "web.server.prepare_hydrogen_song",
+                return_value=Path("/cache/prepared.h2song"),
+            ) as prepare,
             patch("drummer.hydrogen.HydrogenOscClient", return_value=client),
         ):
             result = handler._drummer_command()
 
         self.assertEqual(result["selection"]["song"], "demo.h2song")
-        client.open_song.assert_called_once_with("/songs/demo.h2song")
+        prepare.assert_called_once_with(
+            Path("/songs/demo.h2song"), selection["humanization"]
+        )
+        client.open_song.assert_called_once_with(str(Path("/cache/prepared.h2song")))
         client.load_drumkit.assert_called_once_with("/kits/RockKit")
         client.set_loop_mode.assert_called_once_with(True)
-        client.set_humanization.assert_called_once_with(
-            swing=20, timing=40, velocity=60
-        )
         save.assert_called_once()
         client.close.assert_called_once_with()
 
@@ -504,23 +504,14 @@ class WebServerTests(unittest.TestCase):
         with (
             patch("web.server.discover_drummer_options", return_value=options),
             patch("web.server.load_drummer_selection", return_value=selection),
-            patch(
-                "web.server.hydrogen_capabilities",
-                return_value={
-                    "version": "1.2.7",
-                    "humanization_supported": True,
-                    "humanization_message": "Hydrogen does not expose LADSPA effect parameters through OSC.",
-                },
-            ),
         ):
             result = handler._drummer_options()
 
         self.assertEqual(result["songs"], [{"id": "demo.h2song", "name": "Demo"}])
         self.assertEqual(result["kits"], [{"id": "RockKit", "name": "RockKit"}])
         self.assertEqual(result["selection"], selection)
-        self.assertTrue(result["engine"]["humanization_supported"])
 
-    def test_drummer_humanization_applies_and_persists_values(self):
+    def test_drummer_humanization_reloads_prepared_song_and_persists_values(self):
         handler = object.__new__(LooperRequestHandler)
         value = {"swing": 24, "timing": 48, "velocity": 96}
         handler._read_json = lambda: {"command": "humanization", "value": value}
@@ -537,40 +528,33 @@ class WebServerTests(unittest.TestCase):
         client = Mock()
         with (
             patch("web.server._drummer_service_state", return_value={"state": "active"}),
-            patch("web.server.hydrogen_capabilities", return_value={"humanization_supported": True}),
             patch("web.server.discover_drummer_options", return_value=options),
             patch("web.server.load_drummer_selection", return_value=selection),
+            patch(
+                "web.server.prepare_hydrogen_song",
+                return_value=Path("/cache/prepared.h2song"),
+            ) as prepare,
             patch("web.server.save_drummer_selection") as save,
             patch("drummer.hydrogen.HydrogenOscClient", return_value=client),
         ):
             result = handler._drummer_command()
 
         self.assertEqual(result["selection"]["humanization"], value)
-        client.set_humanization.assert_called_once_with(**value)
+        prepare.assert_called_once_with(Path("/songs/demo.h2song"), value)
+        client.stop.assert_called_once_with()
+        client.open_song.assert_called_once_with(str(Path("/cache/prepared.h2song")))
+        client.set_loop_mode.assert_called_once_with(True)
         save.assert_called_once()
 
-    def test_drummer_humanization_is_rejected_when_hydrogen_is_too_old(self):
+    def test_drummer_humanization_rejects_out_of_range_value(self):
         handler = object.__new__(LooperRequestHandler)
         handler._read_json = lambda: {
             "command": "humanization",
-            "value": {"swing": 1, "timing": 2, "velocity": 3},
+            "value": {"swing": 128, "timing": 2, "velocity": 3},
         }
-        with (
-            patch("web.server._drummer_service_state", return_value={"state": "active"}),
-            patch(
-                "web.server.hydrogen_capabilities",
-                return_value={
-                    "humanization_supported": False,
-                    "humanization_message": "Requires Hydrogen 1.2.7.",
-                },
-            ),
-            patch("drummer.hydrogen.HydrogenOscClient") as client_class,
-        ):
-            with self.assertRaises(RequestError) as error:
+        with patch("web.server._drummer_service_state", return_value={"state": "active"}):
+            with self.assertRaises(RequestError):
                 handler._drummer_command()
-
-        self.assertEqual(error.exception.status, 409)
-        client_class.assert_not_called()
 
     def test_drummer_loop_mode_requires_a_boolean(self):
         handler = object.__new__(LooperRequestHandler)

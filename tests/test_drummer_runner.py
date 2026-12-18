@@ -37,8 +37,8 @@ class DrummerRunnerTests(unittest.TestCase):
                 ),
                 patch.object(
                     run_drummer,
-                    "hydrogen_capabilities",
-                    return_value={"humanization_supported": True},
+                    "prepare_hydrogen_song",
+                    return_value=Path(directory) / "prepared.h2song",
                 ),
                 patch.object(run_drummer, "HydrogenOscClient", return_value=osc_client),
                 patch.object(run_drummer.signal, "signal"),
@@ -50,16 +50,13 @@ class DrummerRunnerTests(unittest.TestCase):
         which.assert_called_once_with("hydrogen")
         command = popen.call_args.args[0]
         self.assertIn("--driver=jack", command)
-        self.assertIn(f"--song={song_path}", command)
+        self.assertIn(f"--song={Path(directory) / 'prepared.h2song'}", command)
         self.assertIn("--nosplash", command)
         self.assertNotIn("--osc-port", command)
         self.assertEqual(command[-1], "--verbose=Warning")
         self.assertEqual(popen.call_args.kwargs["env"]["QT_QPA_PLATFORM"], "offscreen")
         osc_client.load_drumkit.assert_called_once_with(options["kits"][0]["path"])
         osc_client.set_loop_mode.assert_called_once_with(True)
-        osc_client.set_humanization.assert_called_once_with(
-            swing=20, timing=40, velocity=60
-        )
         osc_client.close.assert_called_once_with()
 
     def test_osc_preferences_are_enabled_without_changing_other_settings(self):
