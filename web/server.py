@@ -747,7 +747,6 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         client = SooperLooperOscClient()
         try:
             try:
-                tempo = client.get_global_parameter("tempo", timeout=0.2)
                 raw_sync_source = client.get_global_parameter("sync_source", timeout=0.2)
                 raw_track_options = {
                     name: client.get_parameter(loop_index, name, timeout=0.2)
@@ -758,8 +757,6 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         finally:
             client.close()
 
-        if not math.isfinite(tempo) or not 20 <= tempo <= 300:
-            raise RuntimeError(f"SooperLooper returned an unsupported tempo: {tempo}.")
         if (
             not math.isfinite(raw_sync_source)
             or not raw_sync_source.is_integer()
@@ -793,7 +790,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         return {
             "loop": loop_index,
             "global": {
-                "tempo": tempo,
+                "tempo": saved_sooperlooper["global"]["tempo"],
                 "sync_source": JACK_SYNC_SOURCE,
                 "time_signature": saved_sooperlooper["global"]["time_signature"],
             },

@@ -10,7 +10,7 @@ from looper import shared_tempo
 class SharedTempoTests(unittest.TestCase):
     def test_set_shared_tempo_updates_both_engines_and_persists(self):
         sooperlooper = Mock()
-        sooperlooper.get_global_parameter.side_effect = (-1.0, 142.5)
+        sooperlooper.get_global_parameter.return_value = -1.0
         hydrogen = Mock()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sooperlooper.json"
@@ -35,10 +35,7 @@ class SharedTempoTests(unittest.TestCase):
         )
         self.assertEqual(
             sooperlooper.get_global_parameter.call_args_list,
-            [
-                unittest.mock.call("sync_source", timeout=0.2),
-                unittest.mock.call("tempo", timeout=0.2),
-            ],
+            [unittest.mock.call("sync_source", timeout=0.2)],
         )
         sooperlooper.close.assert_called_once_with()
         hydrogen.set_tempo.assert_called_once_with(142.5)

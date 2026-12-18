@@ -55,7 +55,7 @@ class FakeLooperClient:
         if not hasattr(self, "global_calls"):
             self.global_calls = []
         self.global_calls.append((control, timeout))
-        return {"tempo": 120.0, "sync_source": -1.0}[control]
+        return {"tempo": 0.0, "sync_source": -1.0}[control]
 
     def set_parameter(self, loop_index, control, value):
         if not hasattr(self, "set_calls"):
@@ -329,7 +329,7 @@ class WebServerTests(unittest.TestCase):
         )
         self.assertEqual(
             client.global_calls,
-            [("tempo", 0.2), ("sync_source", 0.2)],
+            [("sync_source", 0.2)],
         )
         self.assertTrue(client.closed)
 

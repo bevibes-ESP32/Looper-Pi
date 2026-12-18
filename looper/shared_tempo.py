@@ -46,13 +46,6 @@ def set_shared_tempo(tempo: float) -> None:
             raise RuntimeError(
                 f"SooperLooper did not select JACK transport: {sync_source}."
             )
-        applied_tempo = _validate_tempo(
-            client.get_global_parameter("tempo", timeout=0.2)
-        )
-        if not math.isclose(applied_tempo, tempo, rel_tol=0, abs_tol=0.05):
-            raise RuntimeError(
-                f"JACK timebase reports {applied_tempo} BPM instead of {tempo} BPM."
-            )
     finally:
         client.close()
 
