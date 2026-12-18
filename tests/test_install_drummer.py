@@ -22,6 +22,7 @@ class InstallDrummerTests(unittest.TestCase):
                 "drummer/__init__.py",
                 "drummer/hydrogen.py",
                 "drummer/options.py",
+                "drummer/humanization.py",
                 "systemd/looper-pi-drummer.service",
             },
         )
@@ -32,3 +33,7 @@ class InstallDrummerTests(unittest.TestCase):
 
         self.assertIn("command -v hydrogen", installer)
         self.assertNotIn("command -v h2cli", installer)
+        self.assertIn(
+            'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py"',
+            installer,
+        )

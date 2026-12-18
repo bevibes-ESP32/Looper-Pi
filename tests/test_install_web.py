@@ -24,10 +24,18 @@ class InstallWebTests(unittest.TestCase):
             ("drummer/options.py", "def discover_drummer_options"),
             downloads,
         )
+        self.assertIn(
+            ("drummer/humanization.py", "def prepare_hydrogen_song"),
+            downloads,
+        )
+        self.assertIn(
+            'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py"',
+            installer,
+        )
 
     def test_hydrogen_install_is_separate_from_web_installer(self):
         installer = (ROOT / "install-web.sh").read_text(encoding="utf-8")
 
-        self.assertNotIn("hydrogen", installer.lower())
+        self.assertNotIn("apt-get install -y hydrogen hydrogen-data", installer)
         self.assertNotIn("run_drummer.py", installer)
         self.assertNotIn("looper-pi-drummer.service", installer)

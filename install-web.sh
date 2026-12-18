@@ -143,6 +143,7 @@ fetch_file "looper/__init__.py" "Looper engine integrations"
 fetch_file "looper/sooperlooper.py" "class SooperLooperOscClient"
 fetch_file "looper/sooperlooper_settings.py" "def load_sooperlooper_settings"
 fetch_file "drummer/options.py" "def discover_drummer_options"
+fetch_file "drummer/humanization.py" "def prepare_hydrogen_song"
 fetch_file "web/server.py" "class LooperRequestHandler"
 fetch_file "web/jack_monitor.py" "class JackXrunMonitor"
 fetch_file "web/static/index.html" "<title>Looper Pi</title>"
@@ -171,6 +172,8 @@ sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/sooperlooper_settings
     /opt/looper-pi/looper/sooperlooper_settings.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/options.py" \
     /opt/looper-pi/drummer/options.py
+sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py" \
+    /opt/looper-pi/drummer/humanization.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/server.py" \
     /opt/looper-pi/web/server.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/jack_monitor.py" \
