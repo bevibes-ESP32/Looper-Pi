@@ -183,6 +183,22 @@ not expose port 80 to the Internet. Applying settings restarts JACK and
 SooperLooper, which discards loops held in memory. Start the audio service
 first, then click the Drummer status in the header to start Hydrogen.
 
+### Local MIDI library catalog
+
+Index a local drum MIDI library without changing its source files or installing
+parser dependencies:
+
+```bash
+python3 -m drummer.catalog /path/to/MIDIDrumLoop \
+  --output /path/to/MIDIDrumLoop_midi_catalog.json
+```
+
+Embedded MIDI tempo and time-signature metadata take priority over folder-name
+hints. Section labels and style tags are inferred from folder names; ambiguous
+values remain unknown rather than being guessed. Non-section files are also
+classified as grooves, instrument variations, or techniques where their names
+provide evidence. Catalog paths are relative to the selected library root.
+
 ---
 
 🏗️ Proposed Software Architecture
