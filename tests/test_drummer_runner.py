@@ -12,25 +12,42 @@ class DrummerRunnerTests(unittest.TestCase):
         process.poll.return_value = 0
         process.returncode = 0
 
-        with (
-            patch.object(run_drummer, "_stop_requested", False),
-            patch.object(run_drummer, "HYDROGEN_SONG") as song,
-            patch.object(run_drummer.shutil, "which", return_value="/usr/bin/hydrogen") as which,
-            patch.object(run_drummer, "configure_hydrogen_osc"),
-            patch.object(run_drummer.signal, "signal"),
-            patch.object(run_drummer, "connect_hydrogen_outputs"),
-            patch.object(run_drummer.subprocess, "Popen", return_value=process) as popen,
-        ):
-            song.is_file.return_value = True
-            self.assertEqual(run_drummer.main(), 0)
+        with TemporaryDirectory() as directory:
+            song_path = Path(directory) / "demo.h2song"
+            song_path.touch()
+            options = {
+                "songs": [{"id": "demo.h2song", "name": "Demo", "path": str(song_path)}],
+                "kits": [{"id": "Kit", "name": "Kit", "path": str(Path(directory) / "Kit")}],
+            }
+            osc_client = Mock()
+            with (
+                patch.object(run_drummer, "_stop_requested", False),
+                patch.object(run_drummer.shutil, "which", return_value="/usr/bin/hydrogen") as which,
+                patch.object(run_drummer, "configure_hydrogen_osc"),
+                patch.object(run_drummer, "discover_drummer_options", return_value=options),
+                patch.object(
+                    run_drummer,
+                    "load_drummer_selection",
+                    return_value={"song": "demo.h2song", "kit": "Kit", "loop": True},
+                ),
+                patch.object(run_drummer, "HydrogenOscClient", return_value=osc_client),
+                patch.object(run_drummer.signal, "signal"),
+                patch.object(run_drummer, "connect_hydrogen_outputs"),
+                patch.object(run_drummer.subprocess, "Popen", return_value=process) as popen,
+            ):
+                self.assertEqual(run_drummer.main(), 0)
 
         which.assert_called_once_with("hydrogen")
         command = popen.call_args.args[0]
         self.assertIn("--driver=jack", command)
+        self.assertIn(f"--song={song_path}", command)
         self.assertIn("--nosplash", command)
         self.assertNotIn("--osc-port", command)
         self.assertEqual(command[-1], "--verbose=Warning")
         self.assertEqual(popen.call_args.kwargs["env"]["QT_QPA_PLATFORM"], "offscreen")
+        osc_client.load_drumkit.assert_called_once_with(options["kits"][0]["path"])
+        osc_client.set_loop_mode.assert_called_once_with(True)
+        osc_client.close.assert_called_once_with()
 
     def test_osc_preferences_are_enabled_without_changing_other_settings(self):
         with TemporaryDirectory() as directory:

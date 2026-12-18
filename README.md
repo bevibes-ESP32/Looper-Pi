@@ -148,9 +148,13 @@ The first local control panel provides:
   buffer latency estimates (not a measured round-trip latency).
 - Start/stop controls for the shared JACK/SooperLooper audio service and the
   Hydrogen Drummer service.
-- A starter Hydrogen groove with web Play/Stop, tempo, and master-volume
-  controls. The BLE pedal mapping on channel 10 supports A/CC3 for Play,
-  B/CC4 for Stop, Tap/CC14, and Expression/CC15 for master volume.
+- Installed Hydrogen demo-song and drumkit selectors, looping, web Play/Stop,
+  tempo, and master-volume controls. The BLE pedal mapping on channel 10
+  supports A/CC3 for Play, B/CC4 for Stop, Tap/CC14, and Expression/CC15 for
+  master volume. The selected song, kit, and loop mode are restored at startup.
+- Hydrogen 1.2.2 has no OSC controls for real-time humanization or LADSPA
+  reverb parameters, so the web interface does not show controls that cannot
+  be applied to the running engine.
 - Per-loop volume and pan controls directly in each loop card.
 - A SooperLooper settings dialog for global tempo/sync source and per-loop
   quantization, synchronization, overdub, feedback, and input-gain options.

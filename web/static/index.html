@@ -133,9 +133,23 @@
           <span class="drummer-engine-mark" aria-hidden="true">H₂</span>
           <div>
             <p class="eyebrow">STARTER GROOVE</p>
-            <h3>GM Rock Kit · Hydrogen demo song</h3>
+            <h3 id="drummer-current-title">Hydrogen demo song</h3>
             <p class="muted">Audio is routed through JACK. Start the Drummer service in the header.</p>
           </div>
+        </div>
+        <div class="drummer-library-settings">
+          <label class="field">
+            <span>Drumkit</span>
+            <select id="drummer-kit" disabled></select>
+          </label>
+          <label class="field">
+            <span>Demo song</span>
+            <select id="drummer-song" disabled></select>
+          </label>
+          <label class="options-toggle drummer-loop-toggle">
+            <input id="drummer-loop" type="checkbox" checked disabled>
+            <span>Loop playback</span>
+          </label>
         </div>
         <div class="drummer-transport">
           <button id="drummer-play" class="button button-primary" type="button" disabled>
@@ -162,6 +176,9 @@
         </form>
         <p class="drummer-midi-note">
           FBV Drummer mode: A plays, B stops, Tap updates Hydrogen tap tempo, and Expression controls master volume.
+        </p>
+        <p class="muted drummer-capability-note">
+          Hydrogen OSC does not expose real-time reverb parameters or humanization controls, so no non-functional controls are shown.
         </p>
       </section>
       <p id="drummer-message" class="message" aria-live="polite"></p>

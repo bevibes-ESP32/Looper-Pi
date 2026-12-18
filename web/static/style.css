@@ -502,6 +502,15 @@ select:focus-visible, input:focus-visible {
 .drummer-engine-info h3 { margin: 3px 0; font-size: 0.95rem; }
 .drummer-engine-info .muted, .drummer-midi-note { color: var(--muted); font-size: 0.76rem; line-height: 1.5; }
 .drummer-transport { display: flex; flex-wrap: wrap; gap: 10px; }
+.drummer-library-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 14px;
+}
+.drummer-loop-toggle { min-height: 40px; }
+.drummer-loop-toggle input { width: 16px; height: 16px; accent-color: var(--orange); }
+.drummer-capability-note { margin: 0; font-size: 0.74rem; line-height: 1.45; }
 .drummer-settings {
   display: grid;
   grid-template-columns: minmax(130px, 0.5fr) auto minmax(200px, 1fr);
@@ -649,6 +658,7 @@ select:disabled, input:disabled { opacity: 0.5; }
   .section-heading { align-items: start; flex-direction: column; }
   .looper-heading-actions { width: 100%; justify-content: space-between; }
   .options-grid { grid-template-columns: 1fr; }
+  .drummer-library-settings { grid-template-columns: 1fr; }
   .drummer-settings { grid-template-columns: 1fr 1fr; }
   .drummer-volume { grid-column: 1 / -1; }
   .latency-panel { grid-template-columns: 1fr; gap: 12px; }

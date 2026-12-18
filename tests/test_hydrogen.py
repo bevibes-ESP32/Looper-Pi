@@ -26,6 +26,9 @@ class HydrogenOscTests(unittest.TestCase):
         client.tap_tempo()
         client.set_tempo(120)
         client.set_master_volume(0.5)
+        client.set_loop_mode(True)
+        client.open_song("/songs/demo.h2song")
+        client.load_drumkit("/kits/GMRockKit")
 
         self.assertEqual(
             [message.split(b"\0", 1)[0].decode() for message, _ in transport.messages],
@@ -35,6 +38,9 @@ class HydrogenOscTests(unittest.TestCase):
                 "/Hydrogen/TAP_TEMPO",
                 "/Hydrogen/BPM",
                 "/Hydrogen/MASTER_VOLUME_ABSOLUTE",
+                "/Hydrogen/LOOP_MODE_ACTIVATION",
+                "/Hydrogen/OPEN_SONG",
+                "/Hydrogen/LOAD_DRUMKIT",
             ],
         )
         self.assertEqual(
@@ -45,6 +51,12 @@ class HydrogenOscTests(unittest.TestCase):
             struct.unpack(">f", transport.messages[4][0][-4:])[0],
             0.5,
         )
+        self.assertEqual(
+            struct.unpack(">f", transport.messages[5][0][-4:])[0],
+            1.0,
+        )
+        self.assertIn(b",s\0\0/songs/demo.h2song", transport.messages[6][0])
+        self.assertIn(b",s\0\0/kits/GMRockKit", transport.messages[7][0])
         self.assertTrue(all(address == ("127.0.0.1", 9952) for _, address in transport.messages))
 
     def test_rejects_out_of_range_controls(self):
@@ -54,6 +66,8 @@ class HydrogenOscTests(unittest.TestCase):
             client.set_tempo(301)
         with self.assertRaises(ValueError):
             client.set_master_volume(1.1)
+        with self.assertRaises(ValueError):
+            client.set_loop_mode(1)
 
 
 if __name__ == "__main__":

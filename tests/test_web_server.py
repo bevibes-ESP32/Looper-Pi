@@ -5,7 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from looper.sooperlooper_settings import load_sooperlooper_settings
 from web.server import (
@@ -451,6 +451,58 @@ class WebServerTests(unittest.TestCase):
         client_class.return_value.set_tempo.assert_called_once_with(140)
         client_class.return_value.close.assert_called_once_with()
 
+    def test_drummer_song_selection_loads_song_kit_and_loop_mode(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler._read_json = lambda: {"command": "select_song", "value": "demo.h2song"}
+        options = {
+            "songs": [{"id": "demo.h2song", "name": "Demo", "path": "/songs/demo.h2song"}],
+            "kits": [{"id": "RockKit", "name": "RockKit", "path": "/kits/RockKit"}],
+        }
+        selection = {"song": "demo.h2song", "kit": "RockKit", "loop": True}
+        client = Mock()
+        with (
+            patch("web.server._drummer_service_state", return_value={"state": "active"}),
+            patch("web.server.discover_drummer_options", return_value=options),
+            patch("web.server.load_drummer_selection", return_value=selection.copy()),
+            patch("web.server.save_drummer_selection") as save,
+            patch("drummer.hydrogen.HydrogenOscClient", return_value=client),
+        ):
+            result = handler._drummer_command()
+
+        self.assertEqual(result["selection"]["song"], "demo.h2song")
+        client.open_song.assert_called_once_with("/songs/demo.h2song")
+        client.load_drumkit.assert_called_once_with("/kits/RockKit")
+        client.set_loop_mode.assert_called_once_with(True)
+        save.assert_called_once()
+        client.close.assert_called_once_with()
+
+    def test_drummer_options_endpoint_hides_local_paths(self):
+        handler = object.__new__(LooperRequestHandler)
+        options = {
+            "songs": [{"id": "demo.h2song", "name": "Demo", "path": "/private/demo.h2song"}],
+            "kits": [{"id": "RockKit", "name": "RockKit", "path": "/private/RockKit"}],
+        }
+        selection = {"song": "demo.h2song", "kit": "RockKit", "loop": True}
+        with (
+            patch("web.server.discover_drummer_options", return_value=options),
+            patch("web.server.load_drummer_selection", return_value=selection),
+        ):
+            result = handler._drummer_options()
+
+        self.assertEqual(result["songs"], [{"id": "demo.h2song", "name": "Demo"}])
+        self.assertEqual(result["kits"], [{"id": "RockKit", "name": "RockKit"}])
+        self.assertEqual(result["selection"], selection)
+
+    def test_drummer_loop_mode_requires_a_boolean(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler._read_json = lambda: {"command": "loop_mode", "value": 1}
+        with (
+            patch("web.server._drummer_service_state", return_value={"state": "active"}),
+            patch("web.server.discover_drummer_options", return_value={"songs": [], "kits": []}),
+        ):
+            with self.assertRaises(ValueError):
+                handler._drummer_command()
+
     @patch("web.server._drummer_service_state", return_value={"state": "inactive"})
     @patch("drummer.hydrogen.HydrogenOscClient")
     def test_drummer_command_requires_running_service(
@@ -498,6 +550,9 @@ class WebServerTests(unittest.TestCase):
         self.assertIn(b'aria-controls="panel-audio"', response)
         self.assertIn(b'id="cpu-meter"', response)
         self.assertIn(b'id="memory-meter"', response)
+        self.assertIn(b'id="drummer-song"', response)
+        self.assertIn(b'id="drummer-kit"', response)
+        self.assertIn(b'id="drummer-loop"', response)
         self.assertIn(b"Red above 80%", response)
         self.assertNotIn(b"Acc\xc3\xa8s r\xc3\xa9seau local", response)
         body = response.split(b"\r\n\r\n", 1)[1]

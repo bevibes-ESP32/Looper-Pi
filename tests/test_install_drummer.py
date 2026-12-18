@@ -21,6 +21,7 @@ class InstallDrummerTests(unittest.TestCase):
                 "audio/run_drummer.py",
                 "drummer/__init__.py",
                 "drummer/hydrogen.py",
+                "drummer/options.py",
                 "systemd/looper-pi-drummer.service",
             },
         )

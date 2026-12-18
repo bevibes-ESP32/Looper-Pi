@@ -11,7 +11,9 @@ import sys
 import time
 from pathlib import Path
 
-HYDROGEN_SONG = Path("/usr/share/hydrogen/data/demo_songs/GM_kit_demo1.h2song")
+from drummer.hydrogen import HydrogenOscClient
+from drummer.options import discover_drummer_options, load_drummer_selection, option_by_id
+
 HYDROGEN_CONFIG = Path.home() / ".hydrogen" / "hydrogen.conf"
 HYDROGEN_DEFAULT_CONFIG = Path("/usr/share/hydrogen/data/hydrogen.default.conf")
 HYDROGEN_OSC_PORT = 9952
@@ -139,12 +141,20 @@ def main() -> int:
     if executable is None:
         print("Hydrogen is not installed.", file=sys.stderr, flush=True)
         return 1
-    if not HYDROGEN_SONG.is_file():
-        print(
-            f"Hydrogen starter song is missing: {HYDROGEN_SONG}",
-            file=sys.stderr,
-            flush=True,
-        )
+    try:
+        options = discover_drummer_options()
+        selection = load_drummer_selection(options)
+    except RuntimeError as exc:
+        print(f"Could not load Drummer selections: {exc}", file=sys.stderr, flush=True)
+        return 1
+
+    song = option_by_id(options, "songs", selection["song"])
+    if song is None or not Path(song["path"]).is_file():
+        print("The selected Hydrogen demo song is missing.", file=sys.stderr, flush=True)
+        return 1
+    kit = option_by_id(options, "kits", selection["kit"]) if selection["kit"] else None
+    if selection["kit"] and kit is None:
+        print("The selected Hydrogen drumkit is missing.", file=sys.stderr, flush=True)
         return 1
 
     try:
@@ -156,7 +166,7 @@ def main() -> int:
     command = [
         executable,
         f"--driver=jack",
-        f"--song={HYDROGEN_SONG}",
+        f"--song={song['path']}",
         "--nosplash",
         "--verbose=Warning",
     ]
@@ -166,6 +176,13 @@ def main() -> int:
     try:
         process = subprocess.Popen(command, env=environment)
         connect_hydrogen_outputs()
+        client = HydrogenOscClient()
+        try:
+            if kit is not None:
+                client.load_drumkit(kit["path"])
+            client.set_loop_mode(selection["loop"])
+        finally:
+            client.close()
         while process.poll() is None and not _stop_requested:
             try:
                 process.wait(timeout=0.5)

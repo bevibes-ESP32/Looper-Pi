@@ -124,6 +124,7 @@ fetch_file() {
 fetch_file "audio/run_drummer.py" "def connect_hydrogen_outputs"
 fetch_file "drummer/__init__.py" "Hydrogen"
 fetch_file "drummer/hydrogen.py" "class HydrogenOscClient"
+fetch_file "drummer/options.py" "def discover_drummer_options"
 fetch_file "systemd/looper-pi-drummer.service" "ExecStart=/usr/bin/python3 /opt/looper-pi/audio/run_drummer.py"
 
 if ! command -v hydrogen >/dev/null 2>&1; then
@@ -147,6 +148,8 @@ sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/__init__.py" \
     /opt/looper-pi/drummer/__init__.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/hydrogen.py" \
     /opt/looper-pi/drummer/hydrogen.py
+sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/options.py" \
+    /opt/looper-pi/drummer/options.py
 sudo install -o root -g root -m 0644 \
     "$DOWNLOAD_DIR/systemd/looper-pi-drummer.service" \
     /etc/systemd/user/looper-pi-drummer.service

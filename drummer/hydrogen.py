@@ -15,6 +15,11 @@ OSC_COMMANDS = {
     "tap_tempo": ("/Hydrogen/TAP_TEMPO", 0),
     "tempo": ("/Hydrogen/BPM", 1),
     "master_volume": ("/Hydrogen/MASTER_VOLUME_ABSOLUTE", 1),
+    "loop_mode": ("/Hydrogen/LOOP_MODE_ACTIVATION", 1),
+}
+OSC_STRING_COMMANDS = {
+    "open_song": "/Hydrogen/OPEN_SONG",
+    "load_drumkit": "/Hydrogen/LOAD_DRUMKIT",
 }
 
 
@@ -35,6 +40,14 @@ def encode_hydrogen_message(path: str, *values: float) -> bytes:
     return _osc_string(path) + _osc_string(tags) + b"".join(
         struct.pack(">f", value) for value in numeric_values
     )
+
+
+def encode_hydrogen_string_message(path: str, value: str) -> bytes:
+    if not path.startswith("/") or "\0" in path:
+        raise ValueError("Hydrogen OSC path must be an absolute OSC address.")
+    if not isinstance(value, str) or not value or "\0" in value:
+        raise ValueError("Hydrogen OSC string values must be non-empty strings.")
+    return _osc_string(path) + _osc_string(",s") + _osc_string(value)
 
 
 class HydrogenOscClient:
@@ -60,6 +73,15 @@ class HydrogenOscClient:
             raise ValueError(f"Hydrogen {command} requires {argument_count} value(s).")
         self._transport.sendto(encode_hydrogen_message(path, *values), self._address)
 
+    def send_string(self, command: str, value: str) -> None:
+        path = OSC_STRING_COMMANDS.get(command)
+        if path is None:
+            raise ValueError(f"Unsupported Hydrogen string command: {command}")
+        self._transport.sendto(
+            encode_hydrogen_string_message(path, value),
+            self._address,
+        )
+
     def play(self) -> None:
         self.send("play")
 
@@ -82,6 +104,17 @@ class HydrogenOscClient:
         ):
             raise ValueError("Hydrogen master volume must be from 0 to 1.")
         self.send("master_volume", level)
+
+    def set_loop_mode(self, enabled: bool) -> None:
+        if not isinstance(enabled, bool):
+            raise ValueError("Hydrogen loop mode must be a boolean.")
+        self.send("loop_mode", 1 if enabled else 0)
+
+    def open_song(self, path: str) -> None:
+        self.send_string("open_song", path)
+
+    def load_drumkit(self, path: str) -> None:
+        self.send_string("load_drumkit", path)
 
     def close(self) -> None:
         self._transport.close()

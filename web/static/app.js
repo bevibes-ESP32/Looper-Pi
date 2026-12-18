@@ -33,6 +33,9 @@ let audioServiceState = "unknown";
 let audioServiceBusy = false;
 let drummerServiceState = "unknown";
 let drummerServiceBusy = false;
+let drummerSelectionBusy = false;
+let drummerOptions = null;
+let drummerSelection = null;
 let serviceGeneration = 0;
 let optionsLoadGeneration = 0;
 let optionsSaving = false;
@@ -861,6 +864,14 @@ function updateDrummerService(service) {
   ]) {
     document.querySelector(selector).disabled = !controlsEnabled;
   }
+  const selectionControlsEnabled = controlsEnabled
+    && !drummerSelectionBusy
+    && drummerOptions !== null;
+  document.querySelector("#drummer-song").disabled =
+    !selectionControlsEnabled || drummerOptions.songs.length === 0;
+  document.querySelector("#drummer-kit").disabled =
+    !selectionControlsEnabled || drummerOptions.kits.length === 0;
+  document.querySelector("#drummer-loop").disabled = !selectionControlsEnabled;
 }
 
 async function changeDrummerService() {
@@ -890,22 +901,85 @@ function showDrummerMessage(message, isError = false) {
   element.dataset.error = String(isError);
 }
 
+function updateDrummerSelection(selection) {
+  drummerSelection = selection;
+  if (!drummerOptions) return;
+  document.querySelector("#drummer-song").value = selection.song || "";
+  document.querySelector("#drummer-kit").value = selection.kit || "";
+  document.querySelector("#drummer-loop").checked = selection.loop;
+  const song = drummerOptions.songs.find((option) => option.id === selection.song);
+  const kit = drummerOptions.kits.find((option) => option.id === selection.kit);
+  document.querySelector("#drummer-current-title").textContent =
+    `${kit ? kit.name : "Song default kit"} · ${song ? song.name : "No demo song"}`;
+}
+
+async function loadDrummerOptions() {
+  try {
+    const result = await request("/api/drummer/options");
+    drummerOptions = result;
+    for (const [selector, options] of [
+      ["#drummer-song", result.songs],
+      ["#drummer-kit", result.kits],
+    ]) {
+      const element = document.querySelector(selector);
+      element.replaceChildren();
+      for (const option of options) addOption(element, option.id, option.name);
+      if (options.length === 0) addOption(element, "", "None installed");
+    }
+    updateDrummerSelection(result.selection);
+    updateDrummerService({ state: drummerServiceState });
+  } catch (error) {
+    showDrummerMessage(error.message, true);
+  }
+}
+
 async function sendDrummerCommand(command, value) {
   const payload = value === undefined ? { command } : { command, value };
   try {
-    await request("/api/drummer/command", {
+    const result = await request("/api/drummer/command", {
       method: "POST",
       body: JSON.stringify(payload),
     });
+    if (result.selection) updateDrummerSelection(result.selection);
     showDrummerMessage(command === "play" ? "Playback started."
       : command === "stop" ? "Playback stopped."
         : command === "tempo" ? `Tempo set to ${value} BPM.`
           : command === "master_volume"
             ? `Master volume set to ${Math.round(value * 100)}%.`
-            : "Tap tempo sent.");
+            : command === "select_song"
+              ? "Demo song loaded."
+              : command === "select_kit"
+                ? "Drumkit loaded."
+                : command === "loop_mode"
+                  ? `Loop playback ${value ? "enabled" : "disabled"}.`
+                  : "Tap tempo sent.");
+    return result;
   } catch (error) {
     showDrummerMessage(error.message, true);
+    return null;
   }
+}
+
+async function changeDrummerOption(command, control, key) {
+  if (drummerSelectionBusy) return;
+  const previous = drummerSelection ? drummerSelection[key] : "";
+  drummerSelectionBusy = true;
+  updateDrummerService({ state: drummerServiceState });
+  const result = await sendDrummerCommand(command, control.value);
+  if (!result) control.value = previous || "";
+  drummerSelectionBusy = false;
+  updateDrummerService({ state: drummerServiceState });
+}
+
+async function changeDrummerLoop(control) {
+  if (drummerSelectionBusy) return;
+  const previous = drummerSelection ? drummerSelection.loop : true;
+  drummerSelectionBusy = true;
+  updateDrummerService({ state: drummerServiceState });
+  const result = await sendDrummerCommand("loop_mode", control.checked);
+  if (!result) control.checked = previous;
+  drummerSelectionBusy = false;
+  updateDrummerService({ state: drummerServiceState });
 }
 
 function setHeaderStatus(name, status) {
@@ -1072,6 +1146,15 @@ async function initialize() {
   document.querySelector("#drummer-volume").addEventListener("change", (event) => {
     void sendDrummerCommand("master_volume", Number(event.target.value));
   });
+  document.querySelector("#drummer-song").addEventListener("change", (event) => {
+    void changeDrummerOption("select_song", event.currentTarget, "song");
+  });
+  document.querySelector("#drummer-kit").addEventListener("change", (event) => {
+    void changeDrummerOption("select_kit", event.currentTarget, "kit");
+  });
+  document.querySelector("#drummer-loop").addEventListener("change", (event) => {
+    void changeDrummerLoop(event.currentTarget);
+  });
   for (const control of ["#sample-rate", "#period-frames", "#periods"]) {
     document.querySelector(control).addEventListener("change", updateTheoreticalLatency);
   }
@@ -1086,6 +1169,7 @@ async function initialize() {
     const result = await request("/api/config");
     populateSettings(result.settings);
     await loadDevices(result.settings);
+    await loadDrummerOptions();
     await refreshStatus();
     window.setInterval(refreshStatus, STATUS_REFRESH_INTERVAL_MS);
   } catch (error) {

@@ -30,6 +30,15 @@ from looper.sooperlooper_settings import (
     save_sooperlooper_options,
     save_loop_settings as save_persisted_loop_settings,
 )
+from drummer.options import (
+    DRUMMER_SETTINGS_PATH,
+    DrummerOptionsError,
+    discover_drummer_options,
+    load_drummer_selection,
+    option_by_id,
+    public_drummer_options,
+    save_drummer_selection,
+)
 from web.jack_monitor import JackXrunMonitor
 
 WEB_ROOT = Path(__file__).resolve().parent / "static"
@@ -601,6 +610,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/audio/devices": self._devices,
             "/api/looper/settings": self._loop_settings,
             "/api/looper/options": self._loop_options,
+            "/api/drummer/options": self._drummer_options,
         }
         route = routes.get(path)
         if route is None:
@@ -631,6 +641,11 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
 
     def _config(self) -> dict[str, Any]:
         return {"settings": load_settings(SETTINGS_PATH)}
+
+    def _drummer_options(self) -> dict[str, Any]:
+        options = discover_drummer_options()
+        selection = load_drummer_selection(options)
+        return public_drummer_options(options, selection)
 
     def _devices(self) -> dict[str, Any]:
         cards = discover_alsa_devices()
@@ -857,8 +872,42 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 raise RequestError(
                     f"{command} must be a number from {minimum} to {maximum}."
                 )
+        elif command == "loop_mode":
+            if set(payload) != {"command", "value"} or not isinstance(
+                payload["value"], bool
+            ):
+                raise RequestError("loop_mode requires a boolean value.")
+            value = payload["value"]
+        elif command in ("select_song", "select_kit"):
+            if set(payload) != {"command", "value"} or not isinstance(
+                payload["value"], str
+            ):
+                raise RequestError(f"{command} requires an installed option ID.")
+            value = payload["value"]
         else:
             raise RequestError("Unsupported Drummer command.")
+
+        options = None
+        selection = None
+        selected_option = None
+        if command in ("loop_mode", "select_song", "select_kit"):
+            options = discover_drummer_options()
+            try:
+                selection = load_drummer_selection(options, DRUMMER_SETTINGS_PATH)
+            except DrummerOptionsError as exc:
+                raise RuntimeError(str(exc)) from exc
+            if command == "select_song":
+                selected_option = option_by_id(options, "songs", value)
+                if selected_option is None:
+                    raise RequestError("Choose an installed Hydrogen demo song.")
+                selection["song"] = value
+            elif command == "select_kit":
+                selected_option = option_by_id(options, "kits", value)
+                if selected_option is None:
+                    raise RequestError("Choose an installed Hydrogen drumkit.")
+                selection["kit"] = value
+            else:
+                selection["loop"] = value
 
         from drummer.hydrogen import HydrogenOscClient
 
@@ -872,11 +921,33 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 client.tap_tempo()
             elif command == "tempo":
                 client.set_tempo(value)
-            else:
+            elif command == "master_volume":
                 client.set_master_volume(value)
+            elif command == "loop_mode":
+                client.set_loop_mode(value)
+            elif command == "select_song":
+                client.open_song(selected_option["path"])
+                kit = option_by_id(options, "kits", selection["kit"])
+                if kit is not None:
+                    client.load_drumkit(kit["path"])
+                client.set_loop_mode(selection["loop"])
+            elif command == "select_kit":
+                client.load_drumkit(selected_option["path"])
         finally:
             client.close()
-        return {"command": command, "value": payload.get("value")}
+
+        if selection is not None:
+            try:
+                save_drummer_selection(selection, options, DRUMMER_SETTINGS_PATH)
+            except DrummerOptionsError as exc:
+                raise RuntimeError(
+                    f"Hydrogen was updated, but the selection could not be saved: {exc}"
+                ) from exc
+        return {
+            "command": command,
+            "value": payload.get("value"),
+            "selection": selection,
+        }
 
     def _save_config(self) -> dict[str, Any]:
         payload = self._read_json()
