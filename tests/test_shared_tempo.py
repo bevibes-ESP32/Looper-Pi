@@ -10,7 +10,7 @@ from looper import shared_tempo
 class SharedTempoTests(unittest.TestCase):
     def test_set_shared_tempo_updates_both_engines_and_persists(self):
         sooperlooper = Mock()
-        sooperlooper.get_global_parameter.side_effect = (-3.0, 142.5)
+        sooperlooper.get_global_parameter.side_effect = (-1.0, 142.5)
         hydrogen = Mock()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sooperlooper.json"
@@ -30,8 +30,7 @@ class SharedTempoTests(unittest.TestCase):
         self.assertEqual(
             sooperlooper.set_global_parameter.call_args_list,
             [
-                unittest.mock.call("sync_source", -3),
-                unittest.mock.call("tempo", 142.5),
+                unittest.mock.call("sync_source", -1),
             ],
         )
         self.assertEqual(
@@ -46,14 +45,12 @@ class SharedTempoTests(unittest.TestCase):
         hydrogen.close.assert_called_once_with()
         self.assertEqual(
             settings["global"],
-            {"tempo": 142.5, "sync_source": -3, "time_signature": "4/4"},
+            {"tempo": 142.5, "sync_source": -1, "time_signature": "4/4"},
         )
 
-    def test_tap_tempo_uses_sooperlooper_then_synchronizes_hydrogen(self):
-        tap_client = Mock()
-        tap_client.get_global_parameter.return_value = 128.5
-        tempo_client = Mock()
-        tempo_client.get_global_parameter.side_effect = (-3.0, 128.5)
+    def test_tap_tempo_uses_hydrogen_jack_timebase(self):
+        client = Mock()
+        client.get_global_parameter.side_effect = (-1.0, 128.5)
         hydrogen = Mock()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sooperlooper.json"
@@ -62,9 +59,8 @@ class SharedTempoTests(unittest.TestCase):
                 patch.object(
                     shared_tempo,
                     "SooperLooperOscClient",
-                    side_effect=(tap_client, tempo_client),
+                    return_value=client,
                 ),
-                patch.object(shared_tempo.time, "monotonic", return_value=42.0),
                 patch("drummer.hydrogen.HydrogenOscClient", return_value=hydrogen),
             ):
                 tempo = shared_tempo.tap_shared_tempo()
@@ -73,24 +69,22 @@ class SharedTempoTests(unittest.TestCase):
 
         self.assertEqual(tempo, 128.5)
         self.assertEqual(
-            tap_client.set_global_parameter.call_args_list,
-            [
-                unittest.mock.call("sync_source", -3),
-                unittest.mock.call("tap_tempo", 42.0),
-            ],
+            client.set_global_parameter.call_args_list,
+            [unittest.mock.call("sync_source", -1)],
         )
-        tap_client.get_global_parameter.assert_called_once_with("tempo", timeout=0.2)
-        tap_client.close.assert_called_once_with()
         self.assertEqual(
-            tempo_client.set_global_parameter.call_args_list,
+            client.get_global_parameter.call_args_list,
             [
-                unittest.mock.call("sync_source", -3),
-                unittest.mock.call("tempo", 128.5),
+                unittest.mock.call("sync_source", timeout=0.2),
+                unittest.mock.call("tempo", timeout=0.2),
             ],
         )
-        tempo_client.close.assert_called_once_with()
-        hydrogen.set_tempo.assert_called_once_with(128.5)
+        client.close.assert_called_once_with()
+        hydrogen.tap_tempo.assert_called_once_with()
+        hydrogen.set_tempo.assert_not_called()
+        hydrogen.close.assert_called_once_with()
         self.assertEqual(settings["global"]["tempo"], 128.5)
+        self.assertEqual(settings["global"]["sync_source"], -1)
 
     def test_set_shared_tempo_rejects_out_of_range_values(self):
         with patch.object(shared_tempo, "SooperLooperOscClient") as client:

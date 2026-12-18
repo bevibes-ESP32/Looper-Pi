@@ -66,19 +66,45 @@ def configure_hydrogen_osc(
     except OSError as exc:
         raise RuntimeError(f"Could not read Hydrogen preferences: {exc}") from exc
 
-    osc_section = re.search(
-        r"(<osc_configuration\b[^>]*>)(.*?)(</osc_configuration>)",
+    updated = _set_hydrogen_preferences(
+        contents,
+        "osc_configuration",
+        {
+            "oscEnabled": "true",
+            "oscServerPort": str(HYDROGEN_OSC_PORT),
+        },
+    )
+    updated = _set_hydrogen_preferences(
+        updated,
+        "jack_driver",
+        {
+            "jack_transport_mode": "USE_JACK_TRANSPORT",
+            "jack_timebase_enabled": "true",
+            "jack_transport_mode_master": "USE_JACK_TIMEBASE_CONTROL",
+        },
+    )
+    if updated != contents:
+        try:
+            config_path.write_text(updated, encoding="utf-8")
+        except OSError as exc:
+            raise RuntimeError(f"Could not update Hydrogen preferences: {exc}") from exc
+
+
+def _set_hydrogen_preferences(
+    contents: str,
+    section_name: str,
+    values: dict[str, str],
+) -> str:
+    section = re.search(
+        rf"(<{section_name}\b[^>]*>)(.*?)(</{section_name}>)",
         contents,
         re.DOTALL,
     )
-    if osc_section is None:
-        raise RuntimeError("Hydrogen preferences have no OSC configuration section.")
+    if section is None:
+        raise RuntimeError(f"Hydrogen preferences have no {section_name} section.")
 
-    section_contents = osc_section.group(2)
-    for tag, value in (
-        ("oscEnabled", "true"),
-        ("oscServerPort", str(HYDROGEN_OSC_PORT)),
-    ):
+    section_contents = section.group(2)
+    for tag, value in values.items():
         pattern = re.compile(rf"(<{tag}\b[^>]*>).*?(</{tag}>)", re.DOTALL)
         section_contents, replacements = pattern.subn(
             lambda match: f"{match.group(1)}{value}{match.group(2)}",
@@ -86,18 +112,13 @@ def configure_hydrogen_osc(
             count=1,
         )
         if replacements != 1:
-            raise RuntimeError(f"Hydrogen OSC preference is missing: {tag}")
+            raise RuntimeError(f"Hydrogen preference is missing: {tag}")
 
-    updated = (
-        contents[: osc_section.start(2)]
+    return (
+        contents[: section.start(2)]
         + section_contents
-        + contents[osc_section.end(2) :]
+        + contents[section.end(2) :]
     )
-    if updated != contents:
-        try:
-            config_path.write_text(updated, encoding="utf-8")
-        except OSError as exc:
-            raise RuntimeError(f"Could not update Hydrogen preferences: {exc}") from exc
 
 
 def connect_hydrogen_outputs(timeout: float = 10.0) -> None:
@@ -171,7 +192,7 @@ def main() -> int:
     try:
         configure_hydrogen_osc()
     except (OSError, RuntimeError) as exc:
-        print(f"Could not configure Hydrogen OSC: {exc}", file=sys.stderr, flush=True)
+        print(f"Could not configure Hydrogen preferences: {exc}", file=sys.stderr, flush=True)
         return 1
 
     command = [

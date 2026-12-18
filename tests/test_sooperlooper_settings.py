@@ -13,6 +13,14 @@ from looper.sooperlooper_settings import (
 
 
 class SooperLooperSettingsTests(unittest.TestCase):
+    def test_missing_settings_default_to_jack_transport(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = load_sooperlooper_settings(
+                Path(directory) / "sooperlooper.json"
+            )
+
+        self.assertEqual(settings["global"]["sync_source"], -1)
+
     def test_time_signature_maps_to_sooperlooper_cycle_length(self):
         self.assertEqual(eighths_per_cycle("4/4"), 8)
         self.assertEqual(eighths_per_cycle("3/4"), 6)
@@ -27,7 +35,7 @@ class SooperLooperSettingsTests(unittest.TestCase):
             save_loop_settings(path, 0, {"wet": 0.6, "pan": 0.3})
             save_sooperlooper_options(
                 path,
-                {"tempo": 128, "sync_source": -3, "time_signature": "3/4"},
+                {"tempo": 128, "sync_source": -1, "time_signature": "3/4"},
                 1,
                 {
                     "quantize": 2,
@@ -44,7 +52,7 @@ class SooperLooperSettingsTests(unittest.TestCase):
 
             self.assertEqual(
                 settings["global"],
-                {"tempo": 128.0, "sync_source": -3, "time_signature": "3/4"},
+                {"tempo": 128.0, "sync_source": -1, "time_signature": "3/4"},
             )
             self.assertEqual(settings["loops"]["0"], {"wet": 0.6, "pan": 0.3})
             self.assertEqual(
@@ -87,7 +95,7 @@ class SooperLooperSettingsTests(unittest.TestCase):
                     path,
                     {
                         "tempo": 120,
-                        "sync_source": -3,
+                        "sync_source": -1,
                         "time_signature": "4/4",
                     },
                     0,

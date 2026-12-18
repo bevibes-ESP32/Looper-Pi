@@ -299,7 +299,7 @@
             <span>Shared tempo (BPM)</span>
             <input id="option-tempo" type="number" min="20" max="300" step="0.1" required>
           </label>
-          <input id="option-sync-source" type="hidden" value="-3">
+          <input id="option-sync-source" type="hidden" value="-1">
           <label class="field">
             <span>Time signature</span>
             <select id="option-time-signature" required>
@@ -319,9 +319,10 @@
           </label>
         </div>
         <p class="muted">
-          SooperLooper is the tempo master. The selected signature sets its cycle;
-          Record and Play are aligned to that cycle. Hydrogen follows the BPM,
-          but its playback phase and song time signature are not changed.
+          Hydrogen supplies tempo and beat position through the JACK timebase;
+          SooperLooper follows JACK. Hydrogen Play/Stop starts or stops the
+          shared transport, affecting both engines. The selected signature sets
+          the loop cycle, and Record and Play are quantized against it.
         </p>
       </fieldset>
       <fieldset id="track-options" class="options-fieldset" disabled>

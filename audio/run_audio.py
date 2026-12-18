@@ -16,6 +16,7 @@ from looper.audio import (
 )
 from looper.sooperlooper import SooperLooperOscClient
 from looper.sooperlooper_settings import (
+    JACK_SYNC_SOURCE,
     SooperLooperSettingsError,
     eighths_per_cycle,
     load_sooperlooper_settings,
@@ -104,7 +105,8 @@ def connect_audio_routes(settings: dict[str, object], timeout: float = 10.0) -> 
 def apply_saved_sooperlooper_settings(loop_count: int) -> None:
     settings = load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)
     global_settings = dict(settings["global"])
-    global_settings["sync_source"] = -3
+    global_settings.pop("tempo", None)
+    global_settings["sync_source"] = JACK_SYNC_SOURCE
     global_settings["eighth_per_cycle"] = eighths_per_cycle(
         global_settings.pop("time_signature")
     )

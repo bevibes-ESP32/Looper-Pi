@@ -149,8 +149,9 @@ The first local control panel provides:
 - Start/stop controls for the shared JACK/SooperLooper audio service and the
   Hydrogen Drummer service.
 - Installed Hydrogen demo-song and drumkit selectors, looping, web Play/Stop,
-  shared tempo, and master-volume controls. Web and BLE tap-tempo commands
-  update SooperLooper and Hydrogen together. The BLE pedal mapping on channel 10
+  shared tempo, and master-volume controls. Hydrogen provides the JACK
+  timebase; web and BLE tap-tempo commands update Hydrogen, and SooperLooper
+  follows that JACK tempo. The BLE pedal mapping on channel 10
   supports A/CC3 for Play, B/CC4 for Stop, Tap/CC14, and Expression/CC15 for
   master volume. The selected song, kit, and loop mode are restored at startup.
 - Swing, timing, and velocity settings are written to a generated copy of the
@@ -162,12 +163,12 @@ The first local control panel provides:
 - Per-loop volume and pan controls directly in each loop card.
 - A SooperLooper settings dialog for shared tempo, time signature, and per-loop
   quantization, synchronization, overdub, feedback, and input-gain options.
-- SooperLooper is the tempo master. Its internal clock and selected cycle length
-  are shared with Hydrogen; Record and Play are quantized to that cycle, with
-  rounded recording ends. Play also enables playback sync for that loop so it
-  stays aligned to the master clock. This aligns loop actions to the SooperLooper
-  cycle, but does not phase-lock Hydrogen playback or change the selected
-  Hydrogen song's time signature.
+- Hydrogen is configured to provide JACK timebase tempo and beat position, and
+  SooperLooper follows the JACK transport. Record and Play are quantized to the
+  selected cycle, with rounded recording ends. Play also enables playback sync
+  for that loop. Hydrogen Play/Stop starts or stops the shared transport and
+  therefore affects both engines. Both engines use JACK transport, but phase
+  alignment still needs validation on the Raspberry Pi.
 - Saved SooperLooper tempo, time signature, track, volume, and pan settings are
   restored when the JACK/SooperLooper service starts. They are stored in the
   user's private `~/.config/looper-pi/sooperlooper.json` configuration file.
@@ -410,7 +411,7 @@ name or the standard BLE MIDI service, connects without pairing, and
 automatically retries after disconnection. It decodes Program Change and
 Control Change messages on channels 2 and 10 into an application queue; other
 channels and MIDI message types are ignored. Drummer channel 10 CC3 starts the
-starter groove, CC4 stops it, CC14 taps the shared SooperLooper/Hydrogen tempo,
+starter groove, CC4 stops it, CC14 taps the Hydrogen JACK timebase tempo,
 and CC15 controls Hydrogen master volume. Other controls are logged but not yet
 bound to actions.
 

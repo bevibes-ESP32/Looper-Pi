@@ -297,7 +297,7 @@ class WebServerTests(unittest.TestCase):
                 return_value={
                     "global": {
                         "tempo": 120.0,
-                        "sync_source": -3,
+                        "sync_source": -1,
                         "time_signature": "4/4",
                     },
                     "loops": {},
@@ -313,7 +313,7 @@ class WebServerTests(unittest.TestCase):
                 "loop": 1,
                 "global": {
                     "tempo": 120.0,
-                    "sync_source": -3,
+                    "sync_source": -1,
                     "time_signature": "4/4",
                 },
                 "track": {
@@ -339,7 +339,7 @@ class WebServerTests(unittest.TestCase):
             "loop": 1,
             "global": {
                 "tempo": 128.0,
-                "sync_source": -3,
+                "sync_source": -1,
                 "time_signature": "3/4",
             },
             "track": {
@@ -374,8 +374,7 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(
             client.global_set_calls,
             [
-                ("tempo", 128.0),
-                ("sync_source", -3),
+                ("sync_source", -1),
                 ("eighth_per_cycle", 6),
             ],
         )
@@ -399,7 +398,7 @@ class WebServerTests(unittest.TestCase):
             "loop": 0,
             "global": {
                 "tempo": 120,
-                "sync_source": -3,
+                "sync_source": -1,
                 "time_signature": "4/4",
             },
             "track": {
@@ -416,7 +415,7 @@ class WebServerTests(unittest.TestCase):
             {
                 "global": {
                     "tempo": 301,
-                    "sync_source": -3,
+                    "sync_source": -1,
                     "time_signature": "4/4",
                 }
             },
@@ -430,6 +429,13 @@ class WebServerTests(unittest.TestCase):
             {
                 "global": {
                     "tempo": 120,
+                    "sync_source": -3,
+                    "time_signature": "4/4",
+                }
+            },
+            {
+                "global": {
+                    "tempo": 120,
                     "sync_source": -3.0,
                     "time_signature": "4/4",
                 }
@@ -437,7 +443,7 @@ class WebServerTests(unittest.TestCase):
             {
                 "global": {
                     "tempo": 120,
-                    "sync_source": -3,
+                    "sync_source": -1,
                     "time_signature": "13/4",
                 }
             },
@@ -460,7 +466,7 @@ class WebServerTests(unittest.TestCase):
         shared_settings = {
             "global": {
                 "tempo": 128.0,
-                "sync_source": -3,
+                "sync_source": -1,
                 "time_signature": "3/4",
             },
             "loops": {},
@@ -487,8 +493,7 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(
                     client.global_set_calls,
                     [
-                        ("tempo", 128.0),
-                        ("sync_source", -3),
+                        ("sync_source", -1),
                         ("eighth_per_cycle", 6),
                     ],
                 )
@@ -598,7 +603,7 @@ class WebServerTests(unittest.TestCase):
             patch(
                 "web.server.load_sooperlooper_settings",
                 return_value={
-                    "global": {"tempo": 120.0, "sync_source": -3, "time_signature": "4/4"},
+                    "global": {"tempo": 120.0, "sync_source": -1, "time_signature": "4/4"},
                     "loops": {},
                 },
             ),
@@ -637,7 +642,7 @@ class WebServerTests(unittest.TestCase):
                 return_value={
                     "global": {
                         "tempo": 120.0,
-                        "sync_source": -3,
+                        "sync_source": -1,
                         "time_signature": "4/4",
                     },
                     "loops": {},

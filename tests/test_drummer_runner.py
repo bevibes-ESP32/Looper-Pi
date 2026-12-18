@@ -71,7 +71,11 @@ class DrummerRunnerTests(unittest.TestCase):
             default_config = Path(directory) / "hydrogen.default.conf"
             config.write_text(
                 "<hydrogen_preferences><audio_engine>"
-                "<audio_driver>ALSA</audio_driver><osc_configuration>"
+                "<audio_driver>ALSA</audio_driver><jack_driver>"
+                "<jack_transport_mode>NO_JACK_TRANSPORT</jack_transport_mode>"
+                "<jack_timebase_enabled>false</jack_timebase_enabled>"
+                "<jack_transport_mode_master>NO_JACK_TIME_MASTER</jack_transport_mode_master>"
+                "</jack_driver><osc_configuration>"
                 "<oscEnabled>false</oscEnabled><oscServerPort>9000</oscServerPort>"
                 "</osc_configuration></audio_engine></hydrogen_preferences>",
                 encoding="utf-8",
@@ -86,13 +90,26 @@ class DrummerRunnerTests(unittest.TestCase):
                 f"<oscServerPort>{run_drummer.HYDROGEN_OSC_PORT}</oscServerPort>",
                 updated,
             )
+            self.assertIn(
+                "<jack_transport_mode>USE_JACK_TRANSPORT</jack_transport_mode>",
+                updated,
+            )
+            self.assertIn("<jack_timebase_enabled>true</jack_timebase_enabled>", updated)
+            self.assertIn(
+                "<jack_transport_mode_master>USE_JACK_TIMEBASE_CONTROL</jack_transport_mode_master>",
+                updated,
+            )
 
     def test_osc_preferences_start_from_hydrogen_default_when_missing(self):
         with TemporaryDirectory() as directory:
             config = Path(directory) / ".hydrogen" / "hydrogen.conf"
             default_config = Path(directory) / "hydrogen.default.conf"
             default_config.write_text(
-                "<hydrogen_preferences><audio_engine><osc_configuration>"
+                "<hydrogen_preferences><audio_engine><jack_driver>"
+                "<jack_transport_mode>NO_JACK_TRANSPORT</jack_transport_mode>"
+                "<jack_timebase_enabled>false</jack_timebase_enabled>"
+                "<jack_transport_mode_master>NO_JACK_TIME_MASTER</jack_transport_mode_master>"
+                "</jack_driver><osc_configuration>"
                 "<oscEnabled>false</oscEnabled><oscServerPort>9000</oscServerPort>"
                 "</osc_configuration></audio_engine></hydrogen_preferences>",
                 encoding="utf-8",

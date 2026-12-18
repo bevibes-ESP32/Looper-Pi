@@ -104,7 +104,7 @@ class AudioRunnerTests(unittest.TestCase):
 
         self.assertEqual(
             client.global_calls,
-            [("tempo", 125.0), ("sync_source", -3), ("eighth_per_cycle", 6)],
+            [("sync_source", -1), ("eighth_per_cycle", 6)],
         )
         self.assertEqual(
             client.set_calls,

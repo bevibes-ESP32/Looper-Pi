@@ -28,6 +28,7 @@ from looper.audio import (
 from looper.sooperlooper import SooperLooperOscClient
 from looper.sooperlooper_settings import (
     BAR_QUANTIZATION_SETTINGS,
+    JACK_SYNC_SOURCE,
     SooperLooperSettingsError,
     eighths_per_cycle,
     load_sooperlooper_settings,
@@ -284,9 +285,9 @@ def _validate_looper_options(
     if (
         isinstance(sync_source, bool)
         or not isinstance(sync_source, int)
-        or sync_source != -3
+        or sync_source != JACK_SYNC_SOURCE
     ):
-        raise RequestError("SooperLooper's internal clock must remain the tempo master.")
+        raise RequestError("SooperLooper must follow the JACK transport.")
 
     time_signature = global_options["time_signature"]
     try:
@@ -325,7 +326,7 @@ def _validate_looper_options(
         loop_index,
         {
             "tempo": float(tempo),
-            "sync_source": -3,
+            "sync_source": JACK_SYNC_SOURCE,
             "time_signature": time_signature,
         },
         normalized_track,
@@ -770,6 +771,10 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             and not 1 <= sync_source <= settings["loop_count"]
         ):
             raise RuntimeError("SooperLooper returned a sync source outside the configured range.")
+        if sync_source != JACK_SYNC_SOURCE:
+            raise RuntimeError(
+                f"SooperLooper is not following JACK transport: {sync_source}."
+            )
 
         quantize = raw_track_options["quantize"]
         if not math.isfinite(quantize) or not quantize.is_integer() or int(quantize) not in range(4):
@@ -789,7 +794,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "loop": loop_index,
             "global": {
                 "tempo": tempo,
-                "sync_source": -3,
+                "sync_source": JACK_SYNC_SOURCE,
                 "time_signature": saved_sooperlooper["global"]["time_signature"],
             },
             "track": track_options,
@@ -831,10 +836,17 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             self._read_json(),
             settings["loop_count"],
         )
+        from drummer.hydrogen import HydrogenOscClient
+
+        hydrogen = HydrogenOscClient()
+        try:
+            hydrogen.set_tempo(global_options["tempo"])
+        finally:
+            hydrogen.close()
+
         client = SooperLooperOscClient()
         try:
-            client.set_global_parameter("tempo", global_options["tempo"])
-            client.set_global_parameter("sync_source", -3)
+            client.set_global_parameter("sync_source", JACK_SYNC_SOURCE)
             client.set_global_parameter(
                 "eighth_per_cycle",
                 eighths_per_cycle(global_options["time_signature"]),
@@ -847,13 +859,6 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 )
         finally:
             client.close()
-        from drummer.hydrogen import HydrogenOscClient
-
-        hydrogen = HydrogenOscClient()
-        try:
-            hydrogen.set_tempo(global_options["tempo"])
-        finally:
-            hydrogen.close()
         try:
             save_sooperlooper_options(
                 SOOPERLOOPER_SETTINGS_PATH,
@@ -1120,8 +1125,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                         )
                         for control in track_settings
                     }
-                client.set_global_parameter("tempo", shared_global["tempo"])
-                client.set_global_parameter("sync_source", -3)
+                client.set_global_parameter("sync_source", JACK_SYNC_SOURCE)
                 client.set_global_parameter(
                     "eighth_per_cycle",
                     eighths_per_cycle(shared_global["time_signature"]),
