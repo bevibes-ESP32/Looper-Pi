@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from drummer.humanization import prepare_hydrogen_song, validate_humanization
 from drummer.midi_library import (
-    MIDI_CATALOG_PATH,
+    MIDI_DATABASE_PATH,
     MIDI_SELECTION_PATH,
     MidiLibraryError,
     MidiSelectionError,
@@ -697,7 +697,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 shared["tempo"],
                 shared["time_signature"],
                 style_id=style_id,
-                catalog_path=MIDI_CATALOG_PATH,
+                database_path=MIDI_DATABASE_PATH,
                 selection_path=MIDI_SELECTION_PATH,
             )
         except MidiSelectionError as exc:
@@ -714,7 +714,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 payload,
                 shared["tempo"],
                 shared["time_signature"],
-                catalog_path=MIDI_CATALOG_PATH,
+                database_path=MIDI_DATABASE_PATH,
                 selection_path=MIDI_SELECTION_PATH,
             )
         except MidiSelectionError as exc:

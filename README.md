@@ -183,30 +183,19 @@ not expose port 80 to the Internet. Applying settings restarts JACK and
 SooperLooper, which discards loops held in memory. Start the audio service
 first, then click the Drummer status in the header to start Hydrogen.
 
-### Local MIDI library catalog
+### Local MIDI library database
 
-Index a local drum MIDI library without changing its source files or installing
-parser dependencies:
+For the Drummer web selector, place the MIDI library at
+`~/MIDI/MIDIDrumLoop` and copy the consolidated `MasterMidiDB.sqlite` database
+to `~/MIDI/MasterMidiDB.sqlite`. The database is generated from the library's
+`midiDB` files and contains the path, tempo, meter, section, style, variation,
+and measure metadata used by the selector. Set `LOOPER_PI_MIDI_DATABASE` to
+override the default database path.
 
-```bash
-python3 -m drummer.catalog /path/to/MIDIDrumLoop \
-  --output /path/to/MIDIDrumLoop_midi_catalog.json
-```
-
-Embedded MIDI tempo and time-signature metadata take priority over folder-name
-hints. Section labels and style tags are inferred from folder names; ambiguous
-values remain unknown rather than being guessed. Non-section files are also
-classified as grooves, instrument variations, or techniques where their names
-provide evidence. Catalog paths are relative to the selected library root.
-
-For the Drummer web selector, place the library at
-`~/MIDI/MIDIDrumLoop` and the generated catalog at
-`~/MIDI/MIDIDrumLoop_midi_catalog.json`, then rerun `install-web.sh` to deploy
-the current web selector. The Drummer panel filters complete arrangements by
-the saved SooperLooper meter and tempo (±5 BPM), then lets you choose style,
-arrangement, and one or more variations per section. The selected files and
-measure counts are shown, and the selection is saved under
-`~/.config/looper-pi/midi-library.json`.
+The Drummer panel filters complete arrangements by the saved SooperLooper
+meter and tempo (±5 BPM), then lets you choose style, arrangement, and one or
+more variations per section. The selected files and measure counts are shown,
+and the selection is saved under `~/.config/looper-pi/midi-library.json`.
 
 This is currently a library browser and selection store only. Hydrogen
 Play/Stop continues to control the installed Hydrogen song; MIDI arrangements

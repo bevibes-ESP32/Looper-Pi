@@ -215,7 +215,7 @@
           <p class="muted">
             The library is filtered to the active time signature and session tempo (±5 BPM).
             Only complete arrangements with an intro, two verses, chorus, and outro are listed.
-            Grouping is inferred from shared folders and section IDs in the catalog.
+            Grouping is read from the consolidated MasterMidiDB database.
           </p>
           <div class="drummer-midi-filters">
             <label class="field">
@@ -232,7 +232,7 @@
             </label>
           </div>
           <p id="drummer-midi-status" class="muted" aria-live="polite">
-            Loading MIDI catalog…
+            Loading MIDI database…
           </p>
           <div id="drummer-midi-sections" class="drummer-midi-sections"></div>
           <div class="drummer-midi-actions">

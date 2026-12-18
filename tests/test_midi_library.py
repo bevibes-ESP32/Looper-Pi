@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,59 @@ def _complete_records():
     return records
 
 
+def _database_path(directory, records):
+    database_path = Path(directory) / "MasterMidiDB.sqlite"
+    connection = sqlite3.connect(database_path)
+    connection.execute(
+        """
+        CREATE TABLE MasterMidiFiles (
+            FileID INTEGER PRIMARY KEY,
+            RelativePath TEXT NOT NULL,
+            FileName TEXT,
+            EntryName TEXT,
+            LibraryName TEXT,
+            LibraryFormattedName TEXT,
+            TempoBPM REAL,
+            TimeSignature TEXT,
+            BarCount INTEGER,
+            Section TEXT,
+            Feel TEXT,
+            FolderStyleTags TEXT,
+            Genre TEXT
+        )
+        """
+    )
+    for file_id, record in enumerate(records, start=1):
+        path = record["path"]
+        connection.execute(
+            """
+            INSERT INTO MasterMidiFiles (
+                FileID, RelativePath, FileName, EntryName, LibraryName,
+                LibraryFormattedName, TempoBPM, TimeSignature, BarCount,
+                Section, Feel, FolderStyleTags, Genre
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                file_id,
+                path,
+                Path(path).name,
+                Path(path).stem,
+                record.get("library"),
+                record.get("library"),
+                record.get("tempo_bpm"),
+                record.get("time_signature"),
+                record.get("bar_count"),
+                record.get("section"),
+                record.get("feel"),
+                json.dumps(record.get("style_tags", [])),
+                None,
+            ),
+        )
+    connection.commit()
+    connection.close()
+    return database_path
+
+
 class MidiLibraryTests(unittest.TestCase):
     def test_filters_complete_arrangements_by_meter_and_inclusive_tempo_range(self):
         records = _complete_records()
@@ -61,10 +115,9 @@ class MidiLibraryTests(unittest.TestCase):
             ]
         )
         with tempfile.TemporaryDirectory() as directory:
-            catalog_path = Path(directory) / "catalog.json"
-            catalog_path.write_text(json.dumps({"files": records}), encoding="utf-8")
+            database_path = _database_path(directory, records)
 
-            result = get_midi_library(120, "4/4", catalog_path=catalog_path)
+            result = get_midi_library(120, "4/4", database_path=database_path)
 
         self.assertEqual(len(result["arrangements"]), 1)
         arrangement = result["arrangements"][0]
@@ -78,13 +131,12 @@ class MidiLibraryTests(unittest.TestCase):
         records = _complete_records()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            catalog_path = root / "catalog.json"
+            database_path = _database_path(root, records)
             selection_path = root / "settings" / "selection.json"
-            catalog_path.write_text(json.dumps({"files": records}), encoding="utf-8")
             arrangement = get_midi_library(
                 120,
                 "4/4",
-                catalog_path=catalog_path,
+                database_path=database_path,
             )["arrangements"][0]
             intro_ids = [item["id"] for item in arrangement["sections"]["INTRO"]]
             verse_id = arrangement["sections"]["VERSE"][0]["id"]
@@ -103,7 +155,7 @@ class MidiLibraryTests(unittest.TestCase):
                 },
                 120,
                 "4/4",
-                catalog_path=catalog_path,
+                database_path=database_path,
                 selection_path=selection_path,
             )
             saved = json.loads(selection_path.read_text(encoding="utf-8"))
@@ -114,15 +166,11 @@ class MidiLibraryTests(unittest.TestCase):
 
     def test_rejects_ids_that_do_not_belong_to_the_chosen_arrangement(self):
         with tempfile.TemporaryDirectory() as directory:
-            catalog_path = Path(directory) / "catalog.json"
-            catalog_path.write_text(
-                json.dumps({"files": _complete_records()}),
-                encoding="utf-8",
-            )
+            database_path = _database_path(directory, _complete_records())
             arrangement = get_midi_library(
                 120,
                 "4/4",
-                catalog_path=catalog_path,
+                database_path=database_path,
             )["arrangements"][0]
             with self.assertRaises(MidiSelectionError):
                 save_midi_selection(
@@ -140,15 +188,15 @@ class MidiLibraryTests(unittest.TestCase):
                     },
                     120,
                     "4/4",
-                    catalog_path=catalog_path,
+                    database_path=database_path,
                     selection_path=Path(directory) / "selection.json",
                 )
 
-    def test_reports_missing_catalog_instead_of_returning_empty_library(self):
+    def test_reports_missing_database_instead_of_returning_empty_library(self):
         with tempfile.TemporaryDirectory() as directory:
-            missing_catalog = Path(directory) / "missing.json"
-            with self.assertRaisesRegex(RuntimeError, "MIDI catalog is unavailable"):
-                get_midi_library(120, "4/4", catalog_path=missing_catalog)
+            missing_database = Path(directory) / "missing.sqlite"
+            with self.assertRaisesRegex(RuntimeError, "MIDI database is unavailable"):
+                get_midi_library(120, "4/4", database_path=missing_database)
 
 
 if __name__ == "__main__":

@@ -1141,7 +1141,7 @@ function updateMidiLibraryControls() {
 async function loadMidiLibrary() {
   midiLibraryBusy = true;
   updateMidiLibraryControls();
-  document.querySelector("#drummer-midi-status").textContent = "Loading MIDI catalog…";
+  document.querySelector("#drummer-midi-status").textContent = "Loading MIDI database…";
   try {
     midiLibraryData = await request("/api/drummer/midi-library");
     const session = document.querySelector("#drummer-midi-session");

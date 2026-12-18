@@ -1,4 +1,4 @@
-"""Browse and persist complete arrangements from a local MIDI catalog."""
+"""Browse and persist complete arrangements from the consolidated MIDI database."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import threading
 from typing import Any
@@ -16,10 +17,10 @@ DEFAULT_MIDI_LIBRARY_ROOT = Path.home() / "MIDI" / "MIDIDrumLoop"
 MIDI_LIBRARY_ROOT = Path(
     os.environ.get("LOOPER_PI_MIDI_ROOT", str(DEFAULT_MIDI_LIBRARY_ROOT))
 ).expanduser()
-MIDI_CATALOG_PATH = Path(
+MIDI_DATABASE_PATH = Path(
     os.environ.get(
-        "LOOPER_PI_MIDI_CATALOG",
-        str(MIDI_LIBRARY_ROOT.parent / f"{MIDI_LIBRARY_ROOT.name}_midi_catalog.json"),
+        "LOOPER_PI_MIDI_DATABASE",
+        str(MIDI_LIBRARY_ROOT.parent / "MasterMidiDB.sqlite"),
     )
 ).expanduser()
 MIDI_SELECTION_PATH = (
@@ -57,8 +58,12 @@ SECTION_FOLDER_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _cache_lock = threading.Lock()
-_catalog_cache_key: tuple[str, int, int] | None = None
+_database_cache_key: tuple[str, int, int] | None = None
 _arrangement_cache: tuple[dict[str, Any], ...] = ()
+VARIATION_PATTERN = re.compile(
+    r"(?:variation|var)[ _-]*(\d+)",
+    re.IGNORECASE,
+)
 
 
 class MidiLibraryError(RuntimeError):
@@ -180,32 +185,104 @@ def _build_arrangements(records: list[Any]) -> tuple[dict[str, Any], ...]:
     return tuple(sorted(arrangements, key=lambda group: group["name"].casefold()))
 
 
-def _load_arrangements(catalog_path: Path) -> tuple[dict[str, Any], ...]:
-    global _catalog_cache_key, _arrangement_cache
-    catalog_path = catalog_path.expanduser()
+def _load_arrangements(database_path: Path) -> tuple[dict[str, Any], ...]:
+    database_path = database_path.expanduser()
     try:
-        stat = catalog_path.stat()
+        stat = database_path.stat()
     except OSError as exc:
         raise MidiLibraryError(
-            f"MIDI catalog is unavailable at {catalog_path}. Copy "
-            "MIDIDrumLoop_midi_catalog.json into ~/MIDI, or generate it with "
-            f"`python3 /opt/looper-pi/drummer/catalog.py {MIDI_LIBRARY_ROOT} "
-            f"--output {catalog_path}`. Details: {exc}"
+            f"MIDI database is unavailable at {database_path}. Copy "
+            "MasterMidiDB.sqlite into ~/MIDI. Details: "
+            f"{exc}"
         ) from exc
-    cache_key = (str(catalog_path.resolve()), stat.st_mtime_ns, stat.st_size)
+    cache_key = (str(database_path.resolve()), stat.st_mtime_ns, stat.st_size)
+    global _database_cache_key, _arrangement_cache
     with _cache_lock:
-        if cache_key == _catalog_cache_key:
+        if cache_key == _database_cache_key:
             return _arrangement_cache
+        connection: sqlite3.Connection | None = None
         try:
-            with catalog_path.open("r", encoding="utf-8") as catalog_file:
-                catalog = json.load(catalog_file)
-        except (OSError, json.JSONDecodeError) as exc:
-            raise MidiLibraryError(f"Could not read MIDI catalog: {exc}") from exc
-        if not isinstance(catalog, dict) or not isinstance(catalog.get("files"), list):
-            raise MidiLibraryError("MIDI catalog has an unsupported structure.")
-        arrangements = _build_arrangements(catalog["files"])
+            connection = sqlite3.connect(
+                database_path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+            )
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT
+                    RelativePath,
+                    FileName,
+                    EntryName,
+                    LibraryName,
+                    LibraryFormattedName,
+                    TempoBPM,
+                    TimeSignature,
+                    BarCount,
+                    Section,
+                    Feel,
+                    FolderStyleTags,
+                    Genre
+                FROM MasterMidiFiles
+                WHERE Section IN ('INTRO', 'VERSE', 'CHORUS', 'OUTRO', 'FILL')
+                ORDER BY FileID
+                """
+            ).fetchall()
+        except (OSError, sqlite3.Error) as exc:
+            raise MidiLibraryError(
+                f"Could not read MIDI database at {database_path}: {exc}"
+            ) from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+        records = []
+        for row in rows:
+            style_tags = []
+            raw_style_tags = row["FolderStyleTags"]
+            if isinstance(raw_style_tags, str):
+                try:
+                    parsed_style_tags = json.loads(raw_style_tags)
+                except json.JSONDecodeError as exc:
+                    raise MidiLibraryError(
+                        f"Invalid style tags in MIDI database for "
+                        f"{row['RelativePath']}: {exc}"
+                    ) from exc
+                if isinstance(parsed_style_tags, list):
+                    style_tags = [
+                        tag
+                        for tag in parsed_style_tags
+                        if isinstance(tag, str) and tag
+                    ]
+            if not style_tags and isinstance(row["Genre"], str) and row["Genre"]:
+                style_tags = [row["Genre"].casefold()]
+            variation_match = VARIATION_PATTERN.search(
+                row["FileName"] or row["EntryName"] or row["RelativePath"]
+            )
+            records.append(
+                {
+                    "path": row["RelativePath"],
+                    "library": (
+                        row["LibraryFormattedName"]
+                        or row["LibraryName"]
+                        or "Unknown library"
+                    ),
+                    "style_tags": style_tags,
+                    "feel": row["Feel"],
+                    "section": row["Section"],
+                    "variation": (
+                        int(variation_match.group(1))
+                        if variation_match is not None
+                        else None
+                    ),
+                    "bar_count": row["BarCount"],
+                    "tempo_bpm": row["TempoBPM"],
+                    "time_signature": row["TimeSignature"],
+                }
+            )
+
+        arrangements = _build_arrangements(records)
         _arrangement_cache = arrangements
-        _catalog_cache_key = cache_key
+        _database_cache_key = cache_key
         return arrangements
 
 
@@ -284,7 +361,7 @@ def get_midi_library(
     tempo_bpm: float,
     time_signature: str,
     style_id: str | None = None,
-    catalog_path: Path = MIDI_CATALOG_PATH,
+    database_path: Path = MIDI_DATABASE_PATH,
     selection_path: Path = MIDI_SELECTION_PATH,
 ) -> dict[str, Any]:
     if (
@@ -301,7 +378,7 @@ def get_midi_library(
         raise MidiLibraryError("Current session time signature is unsupported.")
 
     arrangements = _eligible_arrangements(
-        _load_arrangements(catalog_path),
+        _load_arrangements(database_path),
         float(tempo_bpm),
         time_signature,
     )
@@ -343,7 +420,7 @@ def save_midi_selection(
     payload: dict[str, Any],
     tempo_bpm: float,
     time_signature: str,
-    catalog_path: Path = MIDI_CATALOG_PATH,
+    database_path: Path = MIDI_DATABASE_PATH,
     selection_path: Path = MIDI_SELECTION_PATH,
 ) -> dict[str, Any]:
     if set(payload) != {"arrangement_id", "style_id", "sections"}:
@@ -355,7 +432,7 @@ def save_midi_selection(
         tempo_bpm,
         time_signature,
         style_id=style_id,
-        catalog_path=catalog_path,
+        database_path=database_path,
         selection_path=selection_path,
     )
     arrangement = next(
