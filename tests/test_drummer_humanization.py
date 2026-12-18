@@ -3,10 +3,18 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from drummer.humanization import prepare_hydrogen_song, validate_humanization
+from drummer.humanization import (
+    GENERATED_SONGS_DIR,
+    prepare_hydrogen_song,
+    validate_humanization,
+)
 
 
 class DrummerHumanizationTests(unittest.TestCase):
+    def test_generated_songs_are_under_the_service_writable_config_directory(self):
+        writable_config = Path.home() / ".config" / "looper-pi"
+        self.assertEqual(GENERATED_SONGS_DIR.parent, writable_config)
+
     def test_prepares_independent_song_with_saved_settings_and_keeps_notes(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

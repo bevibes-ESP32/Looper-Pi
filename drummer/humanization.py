@@ -15,7 +15,7 @@ HUMANIZATION_FIELDS = {
     "velocity": "humanize_velocity",
 }
 HUMANIZATION_MAX = 127
-GENERATED_SONGS_DIR = Path.home() / ".cache" / "looper-pi" / "drummer"
+GENERATED_SONGS_DIR = Path.home() / ".config" / "looper-pi" / "drummer"
 
 
 def validate_humanization(settings: Any) -> dict[str, int]:
