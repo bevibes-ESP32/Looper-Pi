@@ -164,10 +164,10 @@ The first local control panel provides:
   quantization, synchronization, overdub, feedback, and input-gain options.
 - SooperLooper is the tempo master. Its internal clock and selected cycle length
   are shared with Hydrogen; Record and Play are quantized to that cycle, with
-  rounded recording ends. The per-loop quantization values are restored after
-  each Record/Play command. This aligns loop actions to the SooperLooper cycle,
-  but does not phase-lock Hydrogen playback or change the selected Hydrogen
-  song's time signature.
+  rounded recording ends. Play also enables playback sync for that loop so it
+  stays aligned to the master clock. This aligns loop actions to the SooperLooper
+  cycle, but does not phase-lock Hydrogen playback or change the selected
+  Hydrogen song's time signature.
 - Saved SooperLooper tempo, time signature, track, volume, and pan settings are
   restored when the JACK/SooperLooper service starts. They are stored in the
   user's private `~/.config/looper-pi/sooperlooper.json` configuration file.

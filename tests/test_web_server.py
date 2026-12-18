@@ -494,14 +494,22 @@ class WebServerTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     client.set_calls,
-                    [
-                        (1, "quantize", 1),
-                        (1, "round", 1.0),
-                        (1, "sync", 1.0),
-                        (1, "quantize", 2.0),
-                        (1, "round", 0.0),
-                        (1, "sync", 1.0),
-                    ],
+                    (
+                        [
+                            (1, "quantize", 1),
+                            (1, "round", 1.0),
+                            (1, "sync", 1.0),
+                            (1, "quantize", 2.0),
+                            (1, "round", 0.0),
+                            (1, "sync", 1.0),
+                        ]
+                        if action == "record"
+                        else [
+                            (1, "quantize", 1),
+                            (1, "sync", 1.0),
+                            (1, "playback_sync", 1.0),
+                        ]
+                    ),
                 )
                 self.assertEqual(
                     client.hit_calls,

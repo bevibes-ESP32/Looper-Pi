@@ -1103,26 +1103,38 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         client = SooperLooperOscClient()
         try:
             if action in ("record", "play"):
-                previous_quantization = {
-                    control: client.get_parameter(loop_index, control, timeout=0.2)
-                    for control in BAR_QUANTIZATION_SETTINGS
-                }
+                if action == "play":
+                    track_settings = {
+                        "quantize": 1,
+                        "sync": True,
+                        "playback_sync": True,
+                    }
+                    previous_settings = {}
+                else:
+                    track_settings = BAR_QUANTIZATION_SETTINGS
+                    previous_settings = {
+                        control: client.get_parameter(
+                            loop_index,
+                            control,
+                            timeout=0.2,
+                        )
+                        for control in track_settings
+                    }
                 client.set_global_parameter("tempo", shared_global["tempo"])
                 client.set_global_parameter("sync_source", -3)
                 client.set_global_parameter(
                     "eighth_per_cycle",
                     eighths_per_cycle(shared_global["time_signature"]),
                 )
-                try:
-                    for control, value in BAR_QUANTIZATION_SETTINGS.items():
-                        client.set_parameter(
-                            loop_index,
-                            control,
-                            float(value) if isinstance(value, bool) else value,
-                        )
-                    client.hit(loop_index, command)
-                finally:
-                    for control, value in previous_quantization.items():
+                for control, value in track_settings.items():
+                    client.set_parameter(
+                        loop_index,
+                        control,
+                        float(value) if isinstance(value, bool) else value,
+                    )
+                client.hit(loop_index, command)
+                if action == "record":
+                    for control, value in previous_settings.items():
                         client.set_parameter(loop_index, control, value)
             else:
                 client.hit(loop_index, command)
