@@ -157,6 +157,9 @@ sudo install -o root -g root -m 0644 \
     "$DOWNLOAD_DIR/systemd/looper-pi-drummer.service" \
     /etc/systemd/user/looper-pi-drummer.service
 systemctl --user daemon-reload
+if [[ -f /etc/systemd/user/looper-pi-transport.service ]]; then
+    systemctl --user enable looper-pi-transport.service
+fi
 systemctl --user enable --now looper-pi-drummer.service
 if ! systemctl --user is-active --quiet looper-pi-drummer.service; then
     fail "Hydrogen Drummer service did not start automatically."

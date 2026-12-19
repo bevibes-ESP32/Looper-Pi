@@ -68,6 +68,21 @@ class TransportTests(unittest.TestCase):
             [{"engine": "drummer", "action": "play", "target": 96000}],
         )
 
+    def test_transport_coordinator_status_is_non_rolling_when_query_is_missing(self):
+        coordinator = object.__new__(TransportCoordinator)
+        coordinator._lock = threading.Lock()
+        coordinator._query = None
+        coordinator._drummer_active = False
+        coordinator._active_loops = set()
+        coordinator._pending = []
+        coordinator._tempo = 120
+        coordinator._meter = "4/4"
+
+        status = coordinator._status()
+
+        self.assertFalse(status["ok"])
+        self.assertIn("JACK transport is not ready", status["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

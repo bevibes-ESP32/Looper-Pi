@@ -161,6 +161,48 @@ def next_bar_frame(
     return int(math.ceil(bar_index * frames_per_bar))
 
 
+def bar_position(
+    frame: int,
+    frame_rate: int,
+    tempo: float,
+    meter: str,
+) -> dict[str, int | float]:
+    if (
+        isinstance(frame, bool)
+        or not isinstance(frame, int)
+        or frame < 0
+        or isinstance(frame_rate, bool)
+        or not isinstance(frame_rate, int)
+        or frame_rate <= 0
+        or isinstance(tempo, bool)
+        or not isinstance(tempo, (int, float))
+        or not math.isfinite(float(tempo))
+        or tempo <= 0
+    ):
+        raise ValueError("Invalid JACK transport position.")
+    parts = meter.split("/", 1)
+    if len(parts) != 2:
+        raise ValueError(f"Unsupported time signature: {meter!r}")
+    try:
+        numerator = int(parts[0])
+        denominator = int(parts[1])
+    except ValueError as exc:
+        raise ValueError(f"Unsupported time signature: {meter!r}") from exc
+    if numerator <= 0 or denominator <= 0:
+        raise ValueError(f"Unsupported time signature: {meter!r}")
+    frames_per_bar = (
+        frame_rate * 60.0 / float(tempo) * numerator * 4.0 / denominator
+    )
+    if not math.isfinite(frames_per_bar) or frames_per_bar <= 0:
+        raise ValueError("Could not calculate the bar position.")
+    bar = math.floor(frame / frames_per_bar) + 1
+    progress = (frame % frames_per_bar) / frames_per_bar
+    return {
+        "bar": int(bar),
+        "progress": max(0.0, min(1.0, progress)),
+    }
+
+
 def request_transport(command: str, **payload: Any) -> dict[str, Any]:
     if not command or "\0" in command:
         raise RuntimeError("Transport command is invalid.")

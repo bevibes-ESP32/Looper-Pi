@@ -22,8 +22,10 @@ from looper.transport import (
     JACK_TRANSPORT_ROLLING,
     JACK_TRANSPORT_STARTING,
     JackTransportQuery,
+    JackTransportError,
     TRANSPORT_SOCKET_PATH,
     next_bar_frame,
+    bar_position,
 )
 
 SOOPERLOOPER_SETTINGS_PATH = (
@@ -96,7 +98,7 @@ class TransportCoordinator:
         self._meter = meter
         self._socket_path = socket_path
         self._transport = JackTransportProcess()
-        self._query = JackTransportQuery()
+        self._query: JackTransportQuery | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._transport_running = False
@@ -115,9 +117,36 @@ class TransportCoordinator:
         )
 
     def start(self) -> None:
-        self._transport.start(self._tempo)
         self._control_thread.start()
-        self._monitor_thread.start()
+        initial_thread = threading.Thread(
+            target=self._start_when_ready,
+            daemon=True,
+            name="transport-startup",
+        )
+        initial_thread.start()
+
+    def _start_when_ready(self) -> None:
+        while not self._stop.is_set():
+            try:
+                query = JackTransportQuery()
+                self._query = query
+                self._transport.start(self._tempo)
+                self._monitor_thread.start()
+                return
+            except (JackTransportError, OSError, RuntimeError) as exc:
+                if self._query is not None:
+                    self._query.close()
+                    self._query = None
+                try:
+                    self._transport.close()
+                except (OSError, RuntimeError):
+                    pass
+                print(
+                    f"Transport coordinator waiting for JACK: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(1.0)
 
     def close(self) -> None:
         self._stop.set()
@@ -126,7 +155,8 @@ class TransportCoordinator:
         except RuntimeError:
             pass
         self._transport.close()
-        self._query.close()
+        if self._query is not None:
+            self._query.close()
         if self._control_thread.is_alive():
             self._control_thread.join(timeout=1.0)
         if self._monitor_thread.is_alive():
@@ -148,6 +178,10 @@ class TransportCoordinator:
             return self._start_looper(request)
         if command == "stop_looper":
             return self._stop_looper(request)
+        if command == "start_transport":
+            return self._start_transport()
+        if command == "stop_transport":
+            return self._stop_transport()
         if command == "status":
             return self._status()
         raise RuntimeError(f"Unsupported transport command: {command!r}")
@@ -168,6 +202,25 @@ class TransportCoordinator:
             self._tempo = float(tempo)
             self._meter = meter
         self._transport.tempo(self._tempo)
+        return {"ok": True}
+
+    def _start_transport(self) -> dict[str, Any]:
+        if self._query is None:
+            raise RuntimeError("JACK transport is not ready.")
+        with self._lock:
+            running = self._transport_running
+        if not running:
+            self._transport.play()
+            with self._lock:
+                self._transport_running = True
+        return {"ok": True}
+
+    def _stop_transport(self) -> dict[str, Any]:
+        if self._query is None:
+            raise RuntimeError("JACK transport is not ready.")
+        self._transport.stop()
+        with self._lock:
+            self._transport_running = False
         return {"ok": True}
 
     def _start_drummer(self) -> dict[str, Any]:
@@ -293,15 +346,61 @@ class TransportCoordinator:
 
     def _status(self) -> dict[str, Any]:
         with self._lock:
+            tempo = self._tempo
+            meter = self._meter
+            drummer_active = self._drummer_active
+            active_loops = sorted(self._active_loops)
+            pending = list(self._pending)
+        if self._query is None:
             return {
-                "ok": True,
-                "transport_running": self._transport_running,
-                "drummer_active": self._drummer_active,
-                "active_loops": sorted(self._active_loops),
-                "pending": list(self._pending),
-                "tempo": self._tempo,
-                "meter": self._meter,
+                "ok": False,
+                "error": "JACK transport is not ready.",
+                "transport_running": False,
+                "drummer_active": drummer_active,
+                "active_loops": active_loops,
+                "pending": pending,
+                "tempo": tempo,
+                "meter": meter,
+                "bar": None,
+                "progress": 0.0,
             }
+        try:
+            query = self._query.query()
+            position = bar_position(
+                int(query["frame"]),
+                int(query["frame_rate"]),
+                tempo,
+                meter,
+            )
+        except (JackTransportError, OSError, RuntimeError, ValueError) as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "transport_running": False,
+                "drummer_active": drummer_active,
+                "active_loops": active_loops,
+                "pending": pending,
+                "tempo": tempo,
+                "meter": meter,
+                "bar": None,
+                "progress": 0.0,
+            }
+        return {
+            "ok": True,
+            "transport_running": query["state"] in (
+                JACK_TRANSPORT_ROLLING,
+                JACK_TRANSPORT_STARTING,
+            ),
+            "drummer_active": drummer_active,
+            "active_loops": active_loops,
+            "pending": pending,
+            "tempo": tempo,
+            "meter": meter,
+            "frame": int(query["frame"]),
+            "frame_rate": int(query["frame_rate"]),
+            "bar": position["bar"],
+            "progress": position["progress"],
+        }
 
     def _stop_transport_if_idle(self) -> None:
         with self._lock:
@@ -317,6 +416,8 @@ class TransportCoordinator:
                 self._transport_running = False
 
     def _next_bar_target(self) -> int:
+        if self._query is None:
+            raise RuntimeError("JACK transport is not ready.")
         query = self._query.query()
         if query["state"] not in (JACK_TRANSPORT_ROLLING, JACK_TRANSPORT_STARTING):
             raise RuntimeError("JACK transport is not rolling.")
@@ -333,6 +434,9 @@ class TransportCoordinator:
                 with self._lock:
                     pending = list(self._pending)
                 if pending:
+                    if self._query is None:
+                        time.sleep(0.1)
+                        continue
                     query = self._query.query()
                     if query["state"] in (
                         JACK_TRANSPORT_ROLLING,
@@ -409,7 +513,19 @@ class TransportCoordinator:
             client.close()
 
     def _serve_control(self) -> None:
-        self._socket_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._socket_path.parent.mkdir(
+                mode=0o700,
+                parents=True,
+                exist_ok=True,
+            )
+        except OSError as exc:
+            print(
+                f"Could not create transport socket directory: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
         try:
             self._socket_path.unlink(missing_ok=True)
         except OSError:
