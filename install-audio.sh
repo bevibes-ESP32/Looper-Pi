@@ -3,12 +3,17 @@ set -Eeuo pipefail
 
 readonly LIMITS_FILE="/etc/security/limits.d/95-looper-pi-audio.conf"
 readonly JACK_PACKAGE="jackd2"
+readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
 TEMPORARY_FILE=""
+DOWNLOAD_DIR=""
 SESSION_REFRESH_REQUIRED=false
 
 cleanup() {
     if [[ -n "$TEMPORARY_FILE" && -e "$TEMPORARY_FILE" ]]; then
         rm -f -- "$TEMPORARY_FILE"
+    fi
+    if [[ -n "$DOWNLOAD_DIR" && -d "$DOWNLOAD_DIR" ]]; then
+        rm -rf -- "$DOWNLOAD_DIR"
     fi
 }
 trap cleanup EXIT
@@ -23,6 +28,22 @@ as_root() {
         "$@"
     else
         sudo "$@"
+    fi
+}
+
+download_file() {
+    local remote_path="$1"
+    local destination="$2"
+    local url="${SOURCE_BASE%/}/${remote_path#/}"
+
+    if command -v curl >/dev/null 2>&1; then
+        curl --fail --location --silent --show-error --connect-timeout 15 \
+            --max-time 120 --retry 2 --output "$destination" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget --https-only --quiet --tries=3 --timeout=120 \
+            --output-document="$destination" "$url"
+    else
+        fail "curl or wget is required to download the JACK runtime files."
     fi
 }
 
@@ -52,7 +73,7 @@ detect_target() {
     [[ "$model" == *"Raspberry Pi 4"* ]] || fail "Unsupported hardware (${model:-model unavailable}). Target Raspberry Pi 4 with 2 GB RAM."
 
     command -v dpkg-query >/dev/null 2>&1 || fail "dpkg-query is required to verify the Raspberry Pi OS edition."
-    if [[ "$(dpkg-query -W -f='${db:Status-Status}' raspberrypi-ui-mods 2>/dev/null || true)" == "installed" ]]; then
+    if [[ "$(dpkg-query -W -f='${db:Status-Status}' raspberrypi-ui-mods raspberrypi-desktop 2>/dev/null || true)" == "installed" ]]; then
         fail "The Raspberry Pi desktop package is installed. This project targets Raspberry Pi OS Lite."
     fi
 
@@ -125,6 +146,37 @@ EOF
     TEMPORARY_FILE=""
 }
 
+install_audio_runtime() {
+    local user="$1"
+    local user_home
+    local user_group
+    local app_dir
+    local unit_dir
+
+    user_home="$(getent passwd "$user" | cut -d: -f6)"
+    user_group="$(id -gn "$user")"
+    [[ -n "$user_home" && -n "$user_group" ]] || fail "Could not resolve the installing user's home directory or primary group."
+    app_dir="$user_home/.local/share/looper-pi/audio"
+    unit_dir="$user_home/.config/systemd/user"
+    DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-audio.XXXXXX")"
+
+    download_file "audio/audio_settings.py" "$DOWNLOAD_DIR/audio_settings.py"
+    download_file "audio/run_audio.py" "$DOWNLOAD_DIR/run_audio.py"
+    download_file "systemd/looper-pi-audio.service" "$DOWNLOAD_DIR/looper-pi-audio.service"
+    [[ -s "$DOWNLOAD_DIR/audio_settings.py" && -s "$DOWNLOAD_DIR/run_audio.py" && \
+        -s "$DOWNLOAD_DIR/looper-pi-audio.service" ]] ||
+        fail "One or more downloaded JACK runtime files are empty."
+
+    as_root install -d -o "$user" -g "$user_group" -m 0755 "$app_dir" "$unit_dir"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$DOWNLOAD_DIR/audio_settings.py" "$app_dir/audio_settings.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$DOWNLOAD_DIR/run_audio.py" "$app_dir/run_audio.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$DOWNLOAD_DIR/looper-pi-audio.service" "$unit_dir/looper-pi-audio.service"
+    printf 'Installed JACK runtime and user service for %s.\n' "$user"
+}
+
 main() {
     local user
 
@@ -138,6 +190,7 @@ main() {
     user="$(target_user)"
     install_jack
     configure_realtime_permissions "$user"
+    install_audio_runtime "$user"
 
     cat <<EOF
 

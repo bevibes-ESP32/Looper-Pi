@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""Small local web configurator for the JACK2 ALSA backend."""
+
+from __future__ import annotations
+
+import html
+import http.cookies
+import json
+import re
+import secrets
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "audio"))
+
+from audio_settings import (
+    AudioSettingsError,
+    alsa_card_id,
+    parse_alsa_devices,
+    parse_simple_controls,
+    save_settings,
+    settings_path,
+    validate_saved_settings,
+)
+
+MAX_POST_SIZE = 16384
+DEFAULT_SETTINGS = {
+    "capture_device": "",
+    "playback_device": "",
+    "input_channels": 2,
+    "output_channels": 2,
+    "sample_rate": 44100,
+    "buffer_size": 1024,
+    "periods": 3,
+    "input_mixer_control": "",
+    "input_level": 100,
+    "output_mixer_control": "",
+    "output_level": 100,
+    "software_monitor": False,
+    "hardware_monitor_control": "",
+    "hardware_monitor_side": "capture",
+    "hardware_monitor_enabled": False,
+}
+
+
+class WebConfigurationError(RuntimeError):
+    """Raised when a requested audio setting cannot be applied."""
+
+
+def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(
+            arguments,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WebConfigurationError(f"Could not run {arguments[0]}: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
+        raise WebConfigurationError(f"{' '.join(arguments)} failed: {detail}")
+    return result
+
+
+def list_devices(command: str) -> list[dict[str, object]]:
+    result = run_command([command, "-l"])
+    return parse_alsa_devices(result.stdout)
+
+
+def mixer_features(card_id: str, side: str) -> tuple[list[str], list[str]]:
+    if side not in ("capture", "playback"):
+        raise WebConfigurationError(f"Unsupported ALSA mixer direction: {side}")
+    controls = parse_simple_controls(
+        run_command(["amixer", "-c", card_id, "scontrols"]).stdout
+    )
+    volume_controls = []
+    monitor_switches = []
+    volume_capability = "cvolume" if side == "capture" else "pvolume"
+    for control in controls:
+        try:
+            details = run_command(["amixer", "-c", card_id, "sget", control]).stdout
+        except WebConfigurationError:
+            continue
+        if volume_capability in details and re.search(
+            r"\[\s*-?\d+(?:\.\d+)?%\s*\]", details
+        ):
+            volume_controls.append(control)
+        if "monitor" in control.lower() and re.search(r"\[(?:on|off)\]", details, re.IGNORECASE):
+            monitor_switches.append(control)
+    return volume_controls, monitor_switches
+
+
+def discover_audio() -> dict[str, object]:
+    capture_devices = list_devices("arecord")
+    playback_devices = list_devices("aplay")
+    capture_controls: dict[str, list[str]] = {}
+    playback_controls: dict[str, list[str]] = {}
+    hardware_monitor_controls: list[dict[str, str]] = []
+
+    for side, devices, level_controls in (
+        ("capture", capture_devices, capture_controls),
+        ("playback", playback_devices, playback_controls),
+    ):
+        for device in devices:
+            card_id = str(device["card_id"])
+            if card_id in level_controls:
+                continue
+            volume_controls, monitor_switches = mixer_features(card_id, side)
+            level_controls[card_id] = volume_controls
+            for control in monitor_switches:
+                hardware_monitor_controls.append(
+                    {"control": control, "side": side, "card_id": card_id}
+                )
+
+    return {
+        "capture_devices": capture_devices,
+        "playback_devices": playback_devices,
+        "capture_controls": capture_controls,
+        "playback_controls": playback_controls,
+        "hardware_monitor_controls": hardware_monitor_controls,
+    }
+
+
+def field(form: dict[str, list[str]], name: str) -> str:
+    values = form.get(name, [])
+    if len(values) != 1:
+        raise WebConfigurationError(f"Expected exactly one value for {name}.")
+    return values[0]
+
+
+def parse_integer(value: str, name: str, allowed: set[int] | range) -> int:
+    try:
+        result = int(value)
+    except ValueError as exc:
+        raise WebConfigurationError(f"{name} must be an integer.") from exc
+    if result not in allowed:
+        raise WebConfigurationError(f"{name} is not supported.")
+    return result
+
+
+def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[str, object]:
+    capture_device = field(form, "capture_device")
+    playback_device = field(form, "playback_device")
+    capture_by_name = {
+        str(device["alsa_name"]): device for device in devices["capture_devices"]
+    }
+    playback_by_name = {
+        str(device["alsa_name"]): device for device in devices["playback_devices"]
+    }
+    if capture_device not in capture_by_name:
+        raise WebConfigurationError("Selected capture device is not currently available.")
+    if playback_device not in playback_by_name:
+        raise WebConfigurationError("Selected playback device is not currently available.")
+
+    capture_card = alsa_card_id(capture_device)
+    playback_card = alsa_card_id(playback_device)
+    capture_controls = devices["capture_controls"].get(capture_card, [])
+    playback_controls = devices["playback_controls"].get(playback_card, [])
+    input_control = field(form, "input_mixer_control")
+    output_control = field(form, "output_mixer_control")
+    if input_control and input_control not in capture_controls:
+        raise WebConfigurationError("Selected input mixer control is not available on that card.")
+    if output_control and output_control not in playback_controls:
+        raise WebConfigurationError("Selected output mixer control is not available on that card.")
+
+    monitor_target = field(form, "hardware_monitor_target")
+    if monitor_target:
+        monitor_side, separator, monitor_control = monitor_target.partition("|")
+        if not separator:
+            raise WebConfigurationError("Selected hardware-monitor switch is malformed.")
+    else:
+        monitor_side, monitor_control = "capture", ""
+    monitor_control_enabled = "hardware_monitor_enabled" in form
+    valid_monitors = devices["hardware_monitor_controls"]
+    if monitor_control:
+        if not any(
+            item["control"] == monitor_control and item["side"] == monitor_side
+            for item in valid_monitors
+        ):
+            raise WebConfigurationError("Selected hardware-monitor switch is unavailable.")
+    elif monitor_control_enabled:
+        raise WebConfigurationError("Hardware monitoring is enabled but the card has no usable monitor switch.")
+
+    settings = {
+        "capture_device": capture_device,
+        "playback_device": playback_device,
+        "input_channels": parse_integer(field(form, "input_channels"), "Input channels", {1, 2}),
+        "output_channels": parse_integer(field(form, "output_channels"), "Output channels", {1, 2}),
+        "sample_rate": parse_integer(field(form, "sample_rate"), "Sample rate", {44100, 48000}),
+        "buffer_size": parse_integer(
+            field(form, "buffer_size"), "Buffer size", {128, 256, 512, 1024, 2048}
+        ),
+        "periods": parse_integer(field(form, "periods"), "Period count", {2, 3}),
+        "input_mixer_control": input_control,
+        "input_level": parse_integer(field(form, "input_level"), "Input level", range(101)),
+        "output_mixer_control": output_control,
+        "output_level": parse_integer(field(form, "output_level"), "Output level", range(101)),
+        "software_monitor": "software_monitor" in form,
+        "hardware_monitor_control": monitor_control,
+        "hardware_monitor_side": monitor_side,
+        "hardware_monitor_enabled": monitor_control_enabled,
+    }
+    return validate_saved_settings(settings)
+
+
+def apply_mixer_settings(settings: dict[str, object]) -> None:
+    for side, device_field, control_field, level_field in (
+        ("input", "capture_device", "input_mixer_control", "input_level"),
+        ("output", "playback_device", "output_mixer_control", "output_level"),
+    ):
+        control = settings[control_field]
+        if control:
+            card_id = alsa_card_id(str(settings[device_field]))
+            run_command(
+                ["amixer", "-c", card_id, "sset", str(control), f"{settings[level_field]}%"]
+            )
+            print(f"Applied {side} mixer level on {card_id}:{control}.", flush=True)
+
+    monitor_control = settings["hardware_monitor_control"]
+    if monitor_control:
+        device_field = (
+            "capture_device"
+            if settings["hardware_monitor_side"] == "capture"
+            else "playback_device"
+        )
+        card_id = alsa_card_id(str(settings[device_field]))
+        monitor_state = "on" if settings["hardware_monitor_enabled"] else "off"
+        run_command(
+            ["amixer", "-c", card_id, "sset", str(monitor_control), monitor_state]
+        )
+        print(f"Set hardware monitor {card_id}:{monitor_control} {monitor_state}.", flush=True)
+
+
+def restart_audio_service() -> None:
+    run_command(["systemctl", "--user", "enable", "looper-pi-audio.service"])
+    run_command(["systemctl", "--user", "restart", "looper-pi-audio.service"], timeout=20)
+    try:
+        active = subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "looper-pi-audio.service"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WebConfigurationError(f"Could not verify JACK status after restart: {exc}") from exc
+    if active.returncode != 0:
+        try:
+            journal = subprocess.run(
+                [
+                    "journalctl",
+                    "--user",
+                    "-u",
+                    "looper-pi-audio.service",
+                    "--no-pager",
+                    "-n",
+                    "20",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise WebConfigurationError(
+                f"JACK did not start and its journal could not be read: {exc}"
+            ) from exc
+        detail = journal.stdout.strip() or journal.stderr.strip() or "No service log was returned."
+        raise WebConfigurationError(f"Audio settings were saved, but JACK did not start:\n{detail}")
+
+
+def current_settings() -> tuple[dict[str, object], str | None]:
+    path = settings_path()
+    if not path.exists():
+        return DEFAULT_SETTINGS.copy(), None
+    try:
+        with path.open("r", encoding="utf-8") as settings_file:
+            loaded = json.load(settings_file)
+        return validate_saved_settings(loaded), None
+    except (OSError, json.JSONDecodeError, AudioSettingsError) as exc:
+        return DEFAULT_SETTINGS.copy(), f"Saved audio settings could not be loaded: {exc}"
+
+
+def select_html(
+    name: str,
+    options: list[tuple[str, str]],
+    selected: str,
+    blank_label: str | None = None,
+    disabled: bool = False,
+) -> str:
+    attributes = f' name="{html.escape(name, quote=True)}"'
+    if disabled:
+        attributes += " disabled"
+    output = [f"<select{attributes}>"]
+    if blank_label is not None:
+        output.append(
+            f'<option value="">{html.escape(blank_label)}</option>'
+        )
+    for value, label in options:
+        chosen = " selected" if value == selected else ""
+        output.append(
+            f'<option value="{html.escape(value, quote=True)}"{chosen}>'
+            f"{html.escape(label)}</option>"
+        )
+    output.append("</select>")
+    return "".join(output)
+
+
+def render_page(
+    devices: dict[str, object],
+    settings: dict[str, object],
+    csrf_token: str,
+    message: str = "",
+    error: str = "",
+) -> str:
+    capture_options = [
+        (str(device["alsa_name"]), str(device["label"]))
+        for device in devices["capture_devices"]
+    ]
+    playback_options = [
+        (str(device["alsa_name"]), str(device["label"]))
+        for device in devices["playback_devices"]
+    ]
+    capture_card = (
+        alsa_card_id(str(settings["capture_device"]))
+        if settings["capture_device"]
+        else ""
+    )
+    playback_card = (
+        alsa_card_id(str(settings["playback_device"]))
+        if settings["playback_device"]
+        else ""
+    )
+    input_control_options = [
+        (control, control)
+        for control in devices["capture_controls"].get(capture_card, [])
+    ]
+    output_control_options = [
+        (control, control)
+        for control in devices["playback_controls"].get(playback_card, [])
+    ]
+    monitor_options = [
+        (
+            f"{item['side']}|{item['control']}",
+            f"{item['side']} card {item['card_id']}: {item['control']}",
+        )
+        for item in devices["hardware_monitor_controls"]
+    ]
+    saved_monitor = (
+        f"{settings['hardware_monitor_side']}|{settings['hardware_monitor_control']}"
+        if settings["hardware_monitor_control"]
+        else ""
+    )
+    monitor_side, monitor_control = (
+        saved_monitor.split("|", 1) if saved_monitor else ("capture", "")
+    )
+    monitor_options = [
+        (value, label) for value, label in monitor_options
+    ]
+    hardware_available = bool(monitor_options)
+
+    def number_select(name: str, values: tuple[int, ...], current: object, labels: dict[int, str] | None = None) -> str:
+        return select_html(
+            name,
+            [(str(value), labels[value] if labels else str(value)) for value in values],
+            str(current),
+        )
+
+    try:
+        status_result = subprocess.run(
+            ["systemctl", "--user", "is-active", "looper-pi-audio.service"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        service_status = status_result.stdout.strip() or "indisponible"
+        if status_result.returncode not in (0, 3):
+            service_status = status_result.stderr.strip() or service_status
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        service_status = f"indisponible: {exc}"
+
+    message_html = f'<p class="success">{html.escape(message)}</p>' if message else ""
+    error_html = f'<pre class="error">{html.escape(error)}</pre>' if error else ""
+    if not devices["capture_devices"] or not devices["playback_devices"]:
+        no_device = (
+            "<p class=\"error\">Aucun périphérique ALSA de capture ou de lecture n’a été détecté. "
+            "Connectez l’interface audio puis rechargez cette page.</p>"
+        )
+    else:
+        no_device = ""
+
+    return f"""<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Looper Pi — Audio</title>
+<style>
+body{{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;background:#111827;color:#f3f4f6}}
+fieldset{{border:1px solid #4b5563;border-radius:10px;margin:1rem 0;padding:1rem}}
+label{{display:block;margin:.8rem 0 .25rem}}select,input{{box-sizing:border-box;width:100%;padding:.55rem;border-radius:6px;border:1px solid #6b7280}}
+input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem;background:#16a34a;color:white;border:0;border-radius:7px;font-weight:700}}
+.warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
+small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
+@media(max-width:600px){{.row{{grid-template-columns:1fr}}}}
+</style>
+</head>
+<body>
+<h1>Looper Pi — configuration audio</h1>
+<p>État du moteur JACK : <strong>{html.escape(service_status)}</strong></p>
+{message_html}{error_html}{no_device}
+<p class="warning">Appliquer redémarre JACK et peut interrompre les loops actuellement en mémoire.</p>
+<form method="post" action="/apply">
+<input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">
+<fieldset><legend>Périphériques et canaux</legend>
+<label for="capture_device">Carte / entrée ALSA</label>
+{select_html("capture_device", capture_options, str(settings["capture_device"]), "Choisir l’entrée")}
+<label for="playback_device">Carte / sortie ALSA</label>
+{select_html("playback_device", playback_options, str(settings["playback_device"]), "Choisir la sortie")}
+<div class="row"><div><label>Entrée</label>{number_select("input_channels", (1, 2), settings["input_channels"], {1: "Mono (1 canal)", 2: "Stéréo (2 canaux)"})}</div>
+<div><label>Sortie</label>{number_select("output_channels", (1, 2), settings["output_channels"], {1: "Mono (1 canal)", 2: "Stéréo (2 canaux)"})}</div></div>
+</fieldset>
+<fieldset><legend>JACK et latence</legend>
+<div class="row"><div><label>Fréquence</label>{number_select("sample_rate", (44100, 48000), settings["sample_rate"], {44100: "44 100 Hz", 48000: "48 000 Hz"})}</div>
+<div><label>Taille du buffer (frames)</label>{number_select("buffer_size", (128, 256, 512, 1024, 2048), settings["buffer_size"])}</div></div>
+<label>Periods / buffer</label>{number_select("periods", (2, 3), settings["periods"])}
+<small>Petits buffers réduisent la latence théorique mais peuvent provoquer des xruns. La stabilité dépend de la carte et doit être testée.</small>
+</fieldset>
+<fieldset><legend>Niveaux ALSA</legend>
+<div class="row"><div><label>Contrôle matériel d’entrée</label>{select_html("input_mixer_control", input_control_options, str(settings["input_mixer_control"]), "Aucun contrôle sélectionné")}
+<label>Niveau d’entrée: <output>{settings["input_level"]}%</output></label><input type="range" min="0" max="100" name="input_level" value="{settings["input_level"]}" oninput="this.previousElementSibling.querySelector('output').value=this.value+'%'">
+<small>Contrôles ALSA de la carte sélectionnée uniquement.</small></div>
+<div><label>Contrôle matériel de sortie</label>{select_html("output_mixer_control", output_control_options, str(settings["output_mixer_control"]), "Aucun contrôle sélectionné")}
+<label>Niveau de sortie: <output>{settings["output_level"]}%</output></label><input type="range" min="0" max="100" name="output_level" value="{settings["output_level"]}" oninput="this.previousElementSibling.querySelector('output').value=this.value+'%'">
+<small>Les commandes réellement exposées varient selon l’interface audio.</small></div></div>
+</fieldset>
+<fieldset><legend>Monitoring direct</legend>
+<label><input type="checkbox" name="software_monitor" {"checked" if settings["software_monitor"] else ""}>
+Monitoring logiciel JACK (route les entrées directement vers les sorties, avec la latence du buffer)</label>
+<label>Contrôle matériel ALSA de monitoring</label>
+{select_html("hardware_monitor_target", monitor_options, saved_monitor, "Aucun interrupteur matériel détecté")}
+<label><input type="checkbox" name="hardware_monitor_enabled" {"checked" if settings["hardware_monitor_enabled"] else ""} {"disabled" if not hardware_available else ""}>
+Activer le contrôle matériel sélectionné (si la carte l’expose)</label>
+<small>Seuls les interrupteurs ALSA dont le nom contient « monitor » sont proposés. Aucun contrôle matériel non vérifié n’est supposé.</small>
+</fieldset>
+<button type="submit">Enregistrer et appliquer maintenant</button>
+</form>
+<p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 8080 vers Internet.</small></p>
+</body></html>"""
+
+
+class AudioWebHandler(BaseHTTPRequestHandler):
+    server_version = "LooperPiAudio/1"
+
+    def log_message(self, format_string: str, *args: object) -> None:
+        print(f"web: {format_string % args}", flush=True)
+
+    def send_html(self, status: int, page: str, csrf_token: str | None = None) -> None:
+        body = page.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        if csrf_token:
+            self.send_header(
+                "Set-Cookie",
+                f"looper_pi_csrf={csrf_token}; HttpOnly; SameSite=Strict; Path=/",
+            )
+        self.end_headers()
+        self.wfile.write(body)
+
+    def load_page_data(self) -> tuple[dict[str, object], dict[str, object], str | None]:
+        devices = discover_audio()
+        settings, settings_error = current_settings()
+        return devices, settings, settings_error
+
+    def do_GET(self) -> None:
+        path = urlsplit(self.path).path
+        if path == "/health":
+            body = b'{"ok":true}\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path != "/":
+            self.send_error(404)
+            return
+        try:
+            devices, settings, settings_error = self.load_page_data()
+        except WebConfigurationError as exc:
+            self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Audio indisponible</h1><pre>{html.escape(str(exc))}</pre>")
+            return
+        token = secrets.token_urlsafe(24)
+        page = render_page(devices, settings, token, error=settings_error or "")
+        self.send_html(200, page, token)
+
+    def do_POST(self) -> None:
+        if urlsplit(self.path).path != "/apply":
+            self.send_error(404)
+            return
+        try:
+            origin = self.headers.get("Origin")
+            if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
+                raise WebConfigurationError("Cross-origin form submissions are not accepted.")
+            cookie = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+            cookie_token = cookie.get("looper_pi_csrf")
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > MAX_POST_SIZE:
+                raise WebConfigurationError("Form body is empty or exceeds the size limit.")
+            body = self.rfile.read(length).decode("utf-8")
+            form = parse_qs(body, keep_blank_values=True, strict_parsing=True)
+            submitted_token = field(form, "csrf_token")
+            if cookie_token is None or not secrets.compare_digest(
+                submitted_token, cookie_token.value
+            ):
+                raise WebConfigurationError("Form security token is missing or expired; reload the page.")
+            devices = discover_audio()
+            settings = parse_form(form, devices)
+            saved_path = save_settings(settings)
+            print(f"Saved audio settings to {saved_path}.", flush=True)
+        except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
+            try:
+                devices, current, settings_error = self.load_page_data()
+                page = render_page(
+                    devices,
+                    current,
+                    secrets.token_urlsafe(24),
+                    error=f"{exc}\n{settings_error or ''}".strip(),
+                )
+                self.send_html(400, page, page_token(page))
+            except WebConfigurationError as discovery_error:
+                self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Erreur audio</h1><pre>{html.escape(str(discovery_error))}</pre>")
+            return
+
+        try:
+            apply_mixer_settings(settings)
+            restart_audio_service()
+        except WebConfigurationError as exc:
+            token = secrets.token_urlsafe(24)
+            page = render_page(devices, settings, token, error=f"Réglages enregistrés dans {saved_path}, mais leur application a échoué:\n{exc}")
+            self.send_html(503, page, token)
+            return
+
+        token = secrets.token_urlsafe(24)
+        page = render_page(
+            devices,
+            settings,
+            token,
+            message="Réglages enregistrés et moteur JACK redémarré avec succès.",
+        )
+        self.send_html(200, page, token)
+
+
+def page_token(page: str) -> str | None:
+    match = re.search(r'name="csrf_token" value="([^"]+)"', page)
+    return match.group(1) if match else None
+
+
+def main() -> int:
+    host = "0.0.0.0"
+    port = 8080
+    try:
+        server = ThreadingHTTPServer((host, port), AudioWebHandler)
+    except OSError as exc:
+        print(f"Could not start Looper Pi web configurator on {host}:{port}: {exc}")
+        return 1
+    print(f"Looper Pi audio configurator listening on http://{host}:{port}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

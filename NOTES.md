@@ -1,4 +1,4 @@
-# Looper Pi - exigences de reprise
+# Looper Pi - exigences et état de reprise
 
 ## Objectif
 
@@ -7,8 +7,26 @@ Raspberry Pi 4 avec 2 Go de RAM et Raspberry Pi OS Lite. Le système combine
 JACK2, le transport JACK, SooperLooper, Hydrogen, MIDI sous Python et une
 interface web locale.
 
-Ce fichier décrit le comportement cible, pas l'état d'une implémentation
-fonctionnelle. Le code et les installateurs actuels sont des squelettes vides.
+Ce fichier décrit le comportement cible et distingue les composants déjà
+implémentés de ceux qui restent à vérifier sur l'appareil cible.
+
+## État actuel
+
+- `install-all.sh` télécharge, valide, met en cache et orchestre les modules,
+  avec reprise et option `--repair`.
+- Les modules `install-server.sh`, `install-audio.sh`,
+  `install-transport.sh`, `install-looper.sh`, `install-drummer.sh` et
+  `install-web.sh` sont implémentés et relançables.
+- L'audio comprend un configurateur web local, le démarrage de JACK depuis la
+  configuration utilisateur et une unité systemd utilisateur.
+- Le configurateur propose les périphériques ALSA, mono/stéréo, fréquence,
+  buffer/periods, niveaux ALSA disponibles et monitoring logiciel/matériel
+  détecté; enregistrer la configuration redémarre le service audio.
+- Le transport, SooperLooper et Hydrogen sont installés, mais leurs services,
+  contrôles et comportements synchronisés ne sont pas encore implémentés ni
+  validés sur le Pi.
+- Aucun résultat d'installation ou de test sur Raspberry Pi matériel n'est
+  revendiqué depuis le poste de développement.
 
 ## Comportement souhaité
 
@@ -47,21 +65,24 @@ fonctionnelle. Le code et les installateurs actuels sont des squelettes vides.
 
 ## Installation modulaire
 
-`install-all.sh` sera l'orchestrateur d'amorçage. Il téléchargera/validera les
-installateurs thématiques depuis la source du projet puis les exécutera dans
+`install-all.sh` est l'orchestrateur d'amorçage. Il télécharge/valide les
+installateurs thématiques depuis la source du projet puis les exécute dans
 l'ordre de dépendance, avec journalisation, erreurs visibles et reprise sûre.
 Les composants prévus sont :
 
-1. `install-server.sh` : prérequis OS, paquets communs, compte et permissions
-   nécessaires, configuration système limitée au strict nécessaire.
-2. `install-audio.sh` : JACK2 et permissions audio temps réel ciblées. Cette
-   étape ne choisit pas de périphérique ni de paramètres de latence sans
-   connaître et mesurer le matériel.
-3. `install-transport.sh` : lancement et service `jack_transport`.
-4. `install-looper.sh` : SooperLooper, connexions audio JACK et service.
-5. `install-drummer.sh` : Hydrogen, données de batterie nécessaires,
-   `mido`, `python-rtmidi` et service Drummer.
-6. `install-web.sh` : backend, interface web et service web.
+1. `install-server.sh` : validation OS/matériel et prérequis communs.
+2. `install-audio.sh` : JACK2, permissions audio temps réel ciblées, runtime
+   de configuration et unité audio utilisateur. Les réglages de périphérique
+   sont choisis dans le configurateur web, pas supposés par l'installeur.
+3. `install-transport.sh` : installe le paquet qui fournit la commande
+   `jack_transport` et vérifie sa présence. Aucun service de transport ni
+   contrôle web n'est encore configuré.
+4. `install-looper.sh` : SooperLooper depuis APT ou paquet Debian source
+   épinglé et vérifié par SHA-256 lorsqu'aucun paquet n'est disponible. Le
+   service et les commandes de loops restent à implémenter.
+5. `install-drummer.sh` : Hydrogen, `hydrogen-data`, `mido` et
+   `python-rtmidi`; aucun mapping ni service Drummer n'est inventé.
+6. `install-web.sh` : configurateur audio, unité web utilisateur et Avahi.
 
 Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
 installation. `install-all.sh` ne doit pas redémarrer le Pi automatiquement :
@@ -71,11 +92,11 @@ diagnostic clair si l'environnement n'est pas pris en charge.
 
 `install-all.sh` télécharge les modules depuis GitHub en HTTPS, les valide
 (fichier Bash non vide, shebang et syntaxe), les met en cache et reprend après
-la dernière étape réussie. Pendant le développement, `--only install-audio`
-permet d'exécuter uniquement cette étape sans marquer les étapes précédentes
-comme terminées. Tant que les autres modules ne sont pas implémentés, le mode
-complet s'arrête explicitement au précontrôle et ne prétend pas avoir installé
-le projet.
+la dernière étape réussie. `--only install-audio.sh` permet d'exécuter
+uniquement cette étape sans marquer les étapes précédentes comme terminées.
+Le mode complet installe les paquets et le configurateur indiqués ci-dessus,
+mais ne signifie pas que les intégrations transport/loops/Drummer sont
+terminées.
 
 L'option `--repair` retélécharge et valide tous les modules, réinitialise le
 point de reprise seulement après validation, puis relance chaque installateur

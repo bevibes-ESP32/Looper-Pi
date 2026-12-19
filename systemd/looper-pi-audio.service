@@ -1,0 +1,15 @@
+[Unit]
+Description=Looper Pi JACK2 audio server
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/looper-pi/audio/run_audio.py
+Restart=on-failure
+RestartSec=3
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -40,8 +40,8 @@ Options:
   --reset-progress   Start the full installation again from its first stage.
   -h, --help         Show this help.
 
-The full installation cannot complete until every installer module exists and
-passes validation. No reboot is performed automatically.
+All installer modules are validated before the first installation stage.
+No reboot is performed automatically.
 EOF
 }
 
