@@ -48,6 +48,9 @@ patch_liblo_callback_types() {
     local files=(
         "$source_dir/src/control_osc.cpp"
         "$source_dir/src/control_osc.hpp"
+        "$source_dir/src/slconsole.cpp"
+        "$source_dir/src/gui/loop_control.cpp"
+        "$source_dir/src/gui/loop_control.hpp"
     )
 
     if ! pkg-config --atleast-version=0.32 liblo; then

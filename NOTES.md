@@ -79,8 +79,8 @@ Les composants prévus sont :
    contrôle web n'est encore configuré.
 4. `install-looper.sh` : SooperLooper depuis APT ou paquet Debian source
    épinglé et vérifié par SHA-256 lorsqu'aucun paquet n'est disponible. Le
-   build adapte les callbacks OSC pour liblo 0.32+; le service et les
-   commandes de loops restent à implémenter.
+   build adapte les callbacks OSC du moteur et des clients pour liblo 0.32+;
+   le service et les commandes de loops restent à implémenter.
 5. `install-drummer.sh` : Hydrogen, `hydrogen-data`, `mido` et
    `python-rtmidi`; aucun mapping ni service Drummer n'est inventé.
 6. `install-web.sh` : configurateur audio, unité web utilisateur et Avahi.

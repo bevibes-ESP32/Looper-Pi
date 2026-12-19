@@ -1,0 +1,3 @@
+cd ~/Looper-Pi
+git pull --ff-only
+bash install-all.sh --refresh

@@ -25,8 +25,9 @@ SooperLooper est installé depuis APT lorsqu'un paquet est disponible. Si la
 distribution n'en fournit pas, l'installeur construit le paquet Debian
 SooperLooper 1.7.8 depuis ses sources épinglées et vérifiées par SHA-256, avec
 un seul job de compilation pour limiter la mémoire consommée. Le build adapte
-les callbacks OSC à `liblo` 0.32+ (Trixie). Aucun service, contrôle de loops
-ou lien au transport n'est encore activé.
+les callbacks OSC du moteur, de `slconsole` et de l'interface graphique à
+`liblo` 0.32+ (Trixie). Aucun service, contrôle de loops ou lien au transport
+n'est encore activé.
 
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés
