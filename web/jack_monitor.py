@@ -58,6 +58,11 @@ class JackXrunMonitor:
         except RuntimeError as exc:
             return {"count": None, "error": str(exc)}
 
+    def reset(self) -> int:
+        with self._lock:
+            self._count = 0
+            return self._count
+
     def _start_client(self) -> None:
         jack_status = ctypes.c_uint()
         client = self._jack.jack_client_open(
@@ -85,7 +90,8 @@ class JackXrunMonitor:
         self._client = client
 
     def _on_xrun(self, _argument: int) -> int:
-        self._count += 1
+        with self._lock:
+            self._count += 1
         return 0
 
     def _on_shutdown(self, _argument: int) -> None:

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import web.server as web_server
 from looper.sooperlooper_settings import load_sooperlooper_settings
 from web.server import (
     LOOP_ACTIONS,
@@ -467,6 +468,7 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(LOOP_ACTIONS["play"], "trigger")
         self.assertEqual(LOOP_ACTIONS["pause"], "pause")
         self.assertEqual(LOOP_ACTIONS["clear"], "undo_all")
+        self.assertEqual(LOOP_ACTIONS["undo"], "undo")
 
     def test_record_and_play_commands_apply_shared_bar_quantization(self):
         shared_settings = {
@@ -680,6 +682,52 @@ class WebServerTests(unittest.TestCase):
 
         self.assertEqual(result, result_payload)
         self.assertEqual(get_library.call_args.args, (124.0, "6/8"))
+
+    def test_global_transport_reads_saved_tempo_and_meter(self):
+        handler = object.__new__(LooperRequestHandler)
+        with patch(
+            "web.server.load_sooperlooper_settings",
+            return_value={
+                "global": {"tempo": 128.5, "time_signature": "6/8"},
+                "loops": {},
+            },
+        ):
+            result = handler._global_options()
+
+        self.assertEqual(
+            result,
+            {"tempo": 128.5, "time_signature": "6/8"},
+        )
+
+    def test_global_transport_save_persists_tempo_and_meter(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler._read_json = lambda: {"tempo": 132.5, "time_signature": "3/4"}
+        with (
+            patch("web.server._service_state", return_value={"state": "inactive"}),
+            patch("web.server.save_sooperlooper_global_settings") as save_global,
+        ):
+            result = handler._save_global_options()
+
+        self.assertEqual(
+            result,
+            {"tempo": 132.5, "time_signature": "3/4"},
+        )
+        save_global.assert_called_once_with(
+            web_server.SOOPERLOOPER_SETTINGS_PATH,
+            {
+                "tempo": 132.5,
+                "sync_source": -1,
+                "time_signature": "3/4",
+            },
+        )
+
+    def test_reset_xruns_returns_zero_counter(self):
+        handler = object.__new__(LooperRequestHandler)
+        with patch("web.server._reset_jack_xruns", return_value={"count": 0}) as reset:
+            result = handler._reset_xruns()
+
+        self.assertEqual(result, {"count": 0})
+        reset.assert_called_once_with()
 
     def test_midi_events_reads_json_lines_and_counts_invalid_lines(self):
         handler = object.__new__(LooperRequestHandler)

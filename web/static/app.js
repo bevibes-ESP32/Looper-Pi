@@ -54,6 +54,10 @@ const loopMixSettings = new Map();
 const loopMixLoading = new Set();
 const loopMixErrors = new Map();
 const loopMixSaving = new Set();
+const loopSyncSettings = new Map();
+const loopSyncLoading = new Set();
+const loopSyncErrors = new Map();
+const loopSyncSaving = new Set();
 
 function shuffleLoopPalette(palette) {
   for (let index = palette.length - 1; index > 0; index -= 1) {
@@ -211,6 +215,47 @@ function populateSettings(settings) {
   updateTheoreticalLatency();
 }
 
+async function loadGlobalTransport() {
+  const tempo = document.querySelector("#global-tempo");
+  const meter = document.querySelector("#global-time-signature");
+  const apply = document.querySelector("#global-transport-apply");
+  apply.disabled = true;
+  try {
+    const result = await request("/api/looper/global");
+    tempo.value = String(result.tempo);
+    meter.value = result.time_signature;
+    document.querySelector("#drummer-tempo").value = String(result.tempo);
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    apply.disabled = false;
+  }
+}
+
+async function saveGlobalTransport(event) {
+  event.preventDefault();
+  const apply = document.querySelector("#global-transport-apply");
+  apply.disabled = true;
+  try {
+    const result = await request("/api/looper/global", {
+      method: "POST",
+      body: JSON.stringify({
+        tempo: Number(document.querySelector("#global-tempo").value),
+        time_signature: document.querySelector("#global-time-signature").value,
+      }),
+    });
+    document.querySelector("#global-tempo").value = String(result.tempo);
+    document.querySelector("#global-time-signature").value = result.time_signature;
+    document.querySelector("#drummer-tempo").value = String(result.tempo);
+    await loadMidiLibrary();
+    showMessage("Global tempo and time signature applied.");
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    apply.disabled = false;
+  }
+}
+
 async function openLooperOptions() {
   if (!serviceActive) {
     showMessage("Start the audio engine before editing SooperLooper settings.", true);
@@ -240,10 +285,13 @@ async function loadLooperOptions(loopIndex) {
     if (generation !== optionsLoadGeneration) return;
     document.querySelector("#option-loop").value = String(options.loop);
     document.querySelector("#option-tempo").value = String(options.global.tempo);
+    document.querySelector("#global-tempo").value = String(options.global.tempo);
     document.querySelector("#drummer-tempo").value = String(options.global.tempo);
     document.querySelector("#option-sync-source").value =
       String(options.global.sync_source);
     document.querySelector("#option-time-signature").value =
+      options.global.time_signature;
+    document.querySelector("#global-time-signature").value =
       options.global.time_signature;
     document.querySelector("#option-quantize").value =
       String(options.track.quantize);
@@ -307,6 +355,9 @@ async function saveLooperOptions(event) {
       body: JSON.stringify(payload),
     });
     document.querySelector("#drummer-tempo").value = String(payload.global.tempo);
+    document.querySelector("#global-tempo").value = String(payload.global.tempo);
+    document.querySelector("#global-time-signature").value =
+      payload.global.time_signature;
     await loadMidiLibrary();
     document.querySelector("#looper-options-dialog").close();
     showMessage(
@@ -335,6 +386,9 @@ function renderLoops(loops) {
     const currentCard = container.children[index];
     if (currentCard !== card) container.insertBefore(card, currentCard || null);
     updateLoopCard(card, loop);
+    if (serviceActive && !loopSyncSettings.has(loop.index)) {
+      void loadLoopSyncOptions(loop.index);
+    }
   });
 
   for (const card of Array.from(container.children)) {
@@ -371,6 +425,8 @@ function createLoopCard(loopIndex) {
   timeline.append(timelineLabel, timelineTime);
 
   const meters = createLoopMeters();
+  const syncControls = createLoopSyncControls(loopIndex);
+  const footswitchControls = createLoopFootswitchControls(loopIndex);
   const mixControls = createLoopMixControls(loopIndex);
   const message = document.createElement("p");
   message.className = "loop-state loop-error";
@@ -393,9 +449,297 @@ function createLoopCard(loopIndex) {
     button.addEventListener("click", () => sendLoopCommand(loopIndex, action));
     actions.append(button);
   }
-  card.append(progressFill, heading, timeline, meters, mixControls, message, actions);
+  card.append(
+    progressFill,
+    heading,
+    timeline,
+    meters,
+    syncControls,
+    footswitchControls,
+    mixControls,
+    message,
+    actions,
+  );
   syncLoopMixControls(card);
   return card;
+}
+
+function createLoopFootswitchControls(loopIndex) {
+  const controls = document.createElement("section");
+  controls.className = "loop-footswitch-controls";
+  controls.setAttribute("aria-label", `Loop ${loopIndex + 1} footswitch actions`);
+  const title = document.createElement("h4");
+  title.textContent = "FBV switches";
+  const buttons = document.createElement("div");
+  buttons.className = "loop-footswitch-buttons";
+  const primary = document.createElement("button");
+  primary.type = "button";
+  primary.className = "button loop-footswitch-primary";
+  primary.textContent = "Record / Play / Overdub";
+  const mute = document.createElement("button");
+  mute.type = "button";
+  mute.className = "button loop-footswitch-mute";
+  mute.textContent = "Mute";
+  setupFootswitchButton(primary, loopIndex, "primary");
+  setupFootswitchButton(mute, loopIndex, "mute");
+  buttons.append(primary, mute);
+  const hint = document.createElement("p");
+  hint.className = "loop-footswitch-hint";
+  hint.textContent = "Hold 650 ms: primary clears; mute undoes.";
+  controls.append(title, buttons, hint);
+  return controls;
+}
+
+function setupFootswitchButton(button, loopIndex, kind) {
+  let timer = null;
+  let longTriggered = false;
+  let keyboard = false;
+
+  const cancelTimer = () => {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+  };
+  const begin = (event) => {
+    if (event.pointerId !== undefined) {
+      button.setPointerCapture(event.pointerId);
+    }
+    longTriggered = false;
+    cancelTimer();
+    timer = window.setTimeout(() => {
+      longTriggered = true;
+      void sendLoopCommand(
+        loopIndex,
+        kind === "primary" ? "clear" : "undo",
+        false,
+      );
+    }, 650);
+  };
+  const end = () => {
+    cancelTimer();
+    if (!longTriggered) {
+      const card = document.querySelector(
+        `.loop-card[data-loop-index="${loopIndex}"]`,
+      );
+      const state = card?.dataset.state || "";
+      if (kind === "primary") {
+        const action = state === "Muted" || state === "Off (muted)"
+          ? "mute"
+          : state === "Off"
+            ? "record"
+            : state === "Playing"
+              ? "overdub"
+              : "play";
+        void sendLoopCommand(loopIndex, action, false);
+      } else {
+        void sendLoopCommand(loopIndex, "mute", false);
+      }
+    }
+  };
+
+  button.addEventListener("pointerdown", begin);
+  button.addEventListener("pointerup", end);
+  button.addEventListener("pointercancel", cancelTimer);
+  button.addEventListener("keydown", (event) => {
+    if (!["Enter", " "].includes(event.key) || keyboard) return;
+    event.preventDefault();
+    keyboard = true;
+    begin({});
+  });
+  button.addEventListener("keyup", (event) => {
+    if (!["Enter", " "].includes(event.key) || !keyboard) return;
+    event.preventDefault();
+    keyboard = false;
+    end();
+  });
+}
+
+function createLoopSyncControls(loopIndex) {
+  const controls = document.createElement("section");
+  controls.className = "loop-sync-controls";
+  controls.setAttribute("aria-label", `Loop ${loopIndex + 1} synchronization settings`);
+  const title = document.createElement("h4");
+  title.textContent = "Synchronization";
+  controls.append(title);
+
+  const quantize = document.createElement("label");
+  quantize.className = "field loop-sync-quantize";
+  const quantizeLabel = document.createElement("span");
+  quantizeLabel.textContent = "Quantize";
+  const quantizeSelect = document.createElement("select");
+  quantizeSelect.className = "loop-sync-quantize-select";
+  for (const [value, label] of [
+    ["0", "Off"],
+    ["1", "Cycle"],
+    ["2", "Eighth"],
+    ["3", "Loop"],
+  ]) {
+    addOption(quantizeSelect, value, label);
+  }
+  quantize.append(quantizeLabel, quantizeSelect);
+
+  const toggles = document.createElement("div");
+  toggles.className = "loop-sync-toggles";
+  for (const [name, label] of [
+    ["round", "Round"],
+    ["sync", "Sync"],
+    ["playback_sync", "Playback sync"],
+    ["overdub_quantized", "Quantized overdub"],
+  ]) {
+    const toggle = document.createElement("label");
+    toggle.className = "loop-sync-toggle";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.syncControl = name;
+    const text = document.createElement("span");
+    text.textContent = label;
+    toggle.append(input, text);
+    toggles.append(toggle);
+  }
+
+  const status = document.createElement("p");
+  status.className = "loop-sync-status";
+  status.setAttribute("aria-live", "polite");
+  const apply = document.createElement("button");
+  apply.className = "button button-primary loop-sync-apply";
+  apply.type = "button";
+  apply.textContent = "Apply sync";
+  apply.addEventListener("click", () => {
+    void saveLoopSyncOptions(loopIndex);
+  });
+
+  controls.append(quantize, toggles, status, apply);
+  for (const control of controls.querySelectorAll("input, select")) {
+    control.addEventListener("change", () => {
+      const card = controls.closest(".loop-card");
+      card.dataset.syncDirty = "true";
+      syncLoopSyncControls(card);
+    });
+  }
+  return controls;
+}
+
+async function loadLoopSyncOptions(loopIndex) {
+  if (loopSyncSettings.has(loopIndex) || loopSyncLoading.has(loopIndex)) return;
+  loopSyncLoading.add(loopIndex);
+  const card = document.querySelector(
+    `.loop-card[data-loop-index="${loopIndex}"]`,
+  );
+  if (card) syncLoopSyncControls(card);
+  try {
+    const result = await request(`/api/looper/options?loop=${loopIndex}`);
+    loopSyncSettings.set(loopIndex, result.track);
+    loopSyncErrors.delete(loopIndex);
+    const currentCard = document.querySelector(
+      `.loop-card[data-loop-index="${loopIndex}"]`,
+    );
+    if (currentCard) {
+      currentCard.dataset.syncLoaded = "true";
+      syncLoopSyncControls(currentCard);
+    }
+  } catch (error) {
+    loopSyncErrors.set(loopIndex, error.message);
+  } finally {
+    loopSyncLoading.delete(loopIndex);
+    const currentCard = document.querySelector(
+      `.loop-card[data-loop-index="${loopIndex}"]`,
+    );
+    if (currentCard) syncLoopSyncControls(currentCard);
+  }
+}
+
+async function saveLoopSyncOptions(loopIndex) {
+  const settings = loopSyncSettings.get(loopIndex);
+  const card = document.querySelector(
+    `.loop-card[data-loop-index="${loopIndex}"]`,
+  );
+  if (!settings || !card || loopSyncSaving.has(loopIndex)) return;
+  const quantize = Number(card.querySelector(".loop-sync-quantize-select").value);
+  const track = {
+    ...settings,
+    quantize,
+    round: card.querySelector('[data-sync-control="round"]').checked,
+    sync: card.querySelector('[data-sync-control="sync"]').checked,
+    playback_sync: card.querySelector('[data-sync-control="playback_sync"]').checked,
+    overdub_quantized: card.querySelector(
+      '[data-sync-control="overdub_quantized"]',
+    ).checked,
+  };
+  loopSyncSaving.add(loopIndex);
+  syncLoopSyncControls(card);
+  try {
+    const result = await request("/api/looper/options", {
+      method: "POST",
+      body: JSON.stringify({
+        loop: loopIndex,
+        global: {
+          tempo: Number(document.querySelector("#global-tempo").value),
+          sync_source: -1,
+          time_signature: document.querySelector("#global-time-signature").value,
+        },
+        track,
+      }),
+    });
+    loopSyncSettings.set(loopIndex, result.track);
+    loopSyncErrors.delete(loopIndex);
+    card.dataset.syncDirty = "false";
+    card.dataset.syncLoaded = "true";
+    showMessage(`Loop ${loopIndex + 1} synchronization applied.`);
+  } catch (error) {
+    loopSyncErrors.set(loopIndex, error.message);
+    showMessage(error.message, true);
+  } finally {
+    loopSyncSaving.delete(loopIndex);
+    syncLoopSyncControls(card);
+  }
+}
+
+function syncLoopSyncControls(card) {
+  const loopIndex = Number(card.dataset.loopIndex);
+  const settings = loopSyncSettings.get(loopIndex);
+  const loading = loopSyncLoading.has(loopIndex);
+  const saving = loopSyncSaving.has(loopIndex);
+  const error = loopSyncErrors.get(loopIndex);
+  const unavailable = card.dataset.state === "Unavailable";
+  const quantize = card.querySelector(".loop-sync-quantize-select");
+  const toggles = Array.from(
+    card.querySelectorAll("[data-sync-control]"),
+  );
+  const apply = card.querySelector(".loop-sync-apply");
+  const status = card.querySelector(".loop-sync-status");
+
+  if (
+    settings
+    && card.dataset.syncLoaded !== "true"
+    && card.dataset.syncDirty !== "true"
+  ) {
+    quantize.value = String(settings.quantize);
+    for (const toggle of toggles) {
+      toggle.checked = settings[toggle.dataset.syncControl] === true;
+    }
+    card.dataset.syncLoaded = "true";
+  }
+
+  const canEdit = serviceActive && !unavailable && Boolean(settings) && !saving;
+  quantize.disabled = !canEdit;
+  for (const toggle of toggles) toggle.disabled = !canEdit;
+  apply.disabled = !canEdit;
+  if (!serviceActive) {
+    status.textContent = "Start the audio engine to edit sync.";
+  } else if (unavailable) {
+    status.textContent = "Loop controls unavailable.";
+  } else if (loading) {
+    status.textContent = "Loading synchronization…";
+  } else if (error) {
+    status.textContent = `Synchronization unavailable: ${error}`;
+  } else if (saving) {
+    status.textContent = "Applying synchronization…";
+  } else if (settings && card.dataset.syncDirty === "true") {
+    status.textContent = "Unapplied changes";
+  } else if (settings) {
+    status.textContent = "Synchronization ready";
+  } else {
+    status.textContent = "Loading synchronization…";
+  }
 }
 
 function createLoopMeters() {
@@ -542,7 +886,11 @@ function updateLoopCard(card, loop) {
   for (const button of card.querySelectorAll(".loop-command-button")) {
     button.disabled = !serviceActive || loop.state === "Unavailable";
   }
+  for (const button of card.querySelectorAll(".loop-footswitch-controls button")) {
+    button.disabled = !serviceActive || loop.state === "Unavailable";
+  }
   syncLoopMixControls(card, loop);
+  syncLoopSyncControls(card);
   updateLoopMeters(card, loop);
 }
 
@@ -596,13 +944,32 @@ function updateXrunMeter(xruns) {
   const meter = document.querySelector("#xrun-meter");
   const value = document.querySelector("#xrun-value");
   const detail = document.querySelector("#xrun-detail");
+  const reset = document.querySelector("#reset-xruns");
   const hasCount = Number.isInteger(xruns?.count) && xruns.count >= 0;
   meter.dataset.state = hasCount
     ? xruns.count > 0 ? "alert" : "normal"
     : "unknown";
   value.textContent = hasCount ? String(xruns.count) : "--";
   detail.textContent = hasCount ? xruns.scope || "Since monitor connected" : "Unavailable";
+  reset.disabled = !hasCount;
   meter.title = xruns?.error || "";
+}
+
+async function resetXrunCounter() {
+  const button = document.querySelector("#reset-xruns");
+  button.disabled = true;
+  try {
+    await request("/api/xruns/reset", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    await refreshStatus();
+    showMessage("JACK XRUN counter reset.");
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function updateSystemMeter(name, metrics, alertThreshold, idleMessage) {
@@ -885,6 +1252,14 @@ function setAudioServiceState(state) {
   const nextActive = state === "active";
   if (nextActive !== serviceActive) {
     resetLoopMixSettings();
+    loopSyncSettings.clear();
+    loopSyncLoading.clear();
+    loopSyncErrors.clear();
+    loopSyncSaving.clear();
+    for (const card of document.querySelectorAll(".loop-card")) {
+      card.dataset.syncLoaded = "false";
+      card.dataset.syncDirty = "false";
+    }
   }
   serviceActive = nextActive;
   audioServiceState = state;
@@ -1380,8 +1755,8 @@ function setHeaderStatus(name, status) {
   document.querySelector(`#${name}-status`).textContent = status.label;
 }
 
-async function sendLoopCommand(loop, action) {
-  if (action === "clear" && !window.confirm(
+async function sendLoopCommand(loop, action, confirmClear = true) {
+  if (action === "clear" && confirmClear && !window.confirm(
     `Clear Loop ${loop + 1} and undo its recorded operations?`,
   )) {
     return;
@@ -1521,6 +1896,13 @@ async function initialize() {
     });
   }
   document.querySelector("#looper-indicator").addEventListener("click", toggleAudioService);
+  document.querySelector("#global-transport-form").addEventListener(
+    "submit",
+    saveGlobalTransport,
+  );
+  document.querySelector("#reset-xruns").addEventListener("click", () => {
+    void resetXrunCounter();
+  });
   document.querySelector("#drummer-indicator").addEventListener("click", changeDrummerService);
   document.querySelector("#jack-indicator").addEventListener("click", toggleAudioService);
   document.querySelector("#drummer-play").addEventListener("click", () => {
@@ -1588,6 +1970,7 @@ async function initialize() {
   try {
     const result = await request("/api/config");
     populateSettings(result.settings);
+    await loadGlobalTransport();
     await loadDevices(result.settings);
     await loadDrummerOptions();
     await refreshStatus();

@@ -17,6 +17,33 @@
       </div>
     </div>
     <div class="header-right">
+      <form id="global-transport-form" class="global-transport">
+        <label>
+          <span>Tempo</span>
+          <input id="global-tempo" type="number" min="20" max="300" step="0.1"
+                 value="120" required>
+          <small>BPM</small>
+        </label>
+        <label>
+          <span>Meter</span>
+          <select id="global-time-signature" required>
+            <option value="2/4">2/4</option>
+            <option value="3/4">3/4</option>
+            <option value="4/4" selected>4/4</option>
+            <option value="5/4">5/4</option>
+            <option value="6/4">6/4</option>
+            <option value="7/4">7/4</option>
+            <option value="3/8">3/8</option>
+            <option value="5/8">5/8</option>
+            <option value="6/8">6/8</option>
+            <option value="7/8">7/8</option>
+            <option value="9/8">9/8</option>
+            <option value="12/8">12/8</option>
+          </select>
+        </label>
+        <button id="global-transport-apply" class="button button-primary"
+                type="submit">Apply</button>
+      </form>
       <div class="header-metrics">
         <div class="status-strip" aria-label="System status" aria-live="polite">
           <button id="looper-indicator" class="status-item" data-state="unknown"
@@ -66,6 +93,8 @@
               <strong id="xrun-value">--</strong>
             </div>
             <span id="xrun-detail" class="resource-meter-detail">Waiting for JACK</span>
+            <button id="reset-xruns" class="resource-meter-reset" type="button"
+                    disabled>Reset count</button>
           </div>
         </div>
       </div>

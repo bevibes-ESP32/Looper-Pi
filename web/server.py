@@ -41,6 +41,7 @@ from looper.sooperlooper_settings import (
     eighths_per_cycle,
     load_sooperlooper_settings,
     save_sooperlooper_options,
+    save_sooperlooper_global_settings,
     save_loop_settings as save_persisted_loop_settings,
 )
 from looper.shared_tempo import set_shared_tempo, tap_shared_tempo
@@ -102,6 +103,7 @@ LOOP_ACTIONS = {
     "pause": "pause",
     "mute": "mute",
     "clear": "undo_all",
+    "undo": "undo",
 }
 GLOBAL_LOOPER_OPTIONS = ("tempo", "sync_source", "time_signature")
 TRACK_LOOPER_OPTIONS = (
@@ -225,6 +227,17 @@ def _jack_xruns(jack_state: dict[str, Any]) -> dict[str, Any]:
     except RuntimeError as exc:
         return {"count": None, "error": str(exc)}
     return _jack_xrun_monitor.status(jack_running=True)
+
+
+def _reset_jack_xruns() -> dict[str, Any]:
+    global _jack_xrun_monitor
+    try:
+        if _jack_xrun_monitor is None:
+            _jack_xrun_monitor = JackXrunMonitor()
+        _jack_xrun_monitor.reset()
+    except (OSError, RuntimeError) as exc:
+        raise RuntimeError(f"Could not reset the JACK xrun counter: {exc}") from exc
+    return {"count": 0}
 
 
 def _validate_loop_settings(payload: dict[str, Any], loop_count: int) -> tuple[int, float, float]:
@@ -659,6 +672,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/status": self._status,
             "/api/config": self._config,
             "/api/audio/devices": self._devices,
+            "/api/looper/global": self._global_options,
             "/api/midi/events": self._midi_events,
             "/api/looper/settings": self._loop_settings,
             "/api/looper/options": self._loop_options,
@@ -676,6 +690,8 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         routes = {
             "/api/config": self._save_config,
             "/api/audio/service": self._audio_service,
+            "/api/looper/global": self._save_global_options,
+            "/api/xruns/reset": self._reset_xruns,
             "/api/looper/command": self._looper_command,
             "/api/looper/settings": self._save_loop_settings,
             "/api/looper/options": self._save_loop_options,
@@ -727,6 +743,72 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             )
         except MidiSelectionError as exc:
             raise RequestError(str(exc)) from exc
+
+    def _global_options(self) -> dict[str, Any]:
+        saved = load_sooperlooper_settings(SOOPERLOOPER_SETTINGS_PATH)["global"]
+        return {
+            "tempo": saved["tempo"],
+            "time_signature": saved["time_signature"],
+        }
+
+    def _save_global_options(self) -> dict[str, Any]:
+        payload = self._read_json()
+        if set(payload) != {"tempo", "time_signature"}:
+            raise RequestError("Global transport requires tempo and time_signature.")
+        tempo = payload["tempo"]
+        try:
+            numeric_tempo = float(tempo)
+        except (OverflowError, TypeError, ValueError):
+            numeric_tempo = math.nan
+        if (
+            isinstance(tempo, bool)
+            or not isinstance(tempo, (int, float))
+            or not math.isfinite(numeric_tempo)
+            or not 20 <= numeric_tempo <= 300
+        ):
+            raise RequestError("Tempo must be a number from 20 to 300 BPM.")
+        time_signature = payload["time_signature"]
+        try:
+            eighths_per_cycle(time_signature)
+        except SooperLooperSettingsError as exc:
+            raise RequestError(str(exc)) from exc
+
+        global_options = {
+            "tempo": numeric_tempo,
+            "sync_source": JACK_SYNC_SOURCE,
+            "time_signature": time_signature,
+        }
+        if _service_state()["state"] == "active":
+            from drummer.hydrogen import HydrogenOscClient
+
+            hydrogen = HydrogenOscClient()
+            try:
+                hydrogen.set_tempo(global_options["tempo"])
+            finally:
+                hydrogen.close()
+            client = SooperLooperOscClient()
+            try:
+                client.set_global_parameter("sync_source", JACK_SYNC_SOURCE)
+                client.set_global_parameter(
+                    "eighth_per_cycle",
+                    eighths_per_cycle(time_signature),
+                )
+            finally:
+                client.close()
+        try:
+            save_sooperlooper_global_settings(
+                SOOPERLOOPER_SETTINGS_PATH,
+                global_options,
+            )
+        except SooperLooperSettingsError as exc:
+            raise RuntimeError(f"Could not save global transport settings: {exc}") from exc
+        return {
+            "tempo": global_options["tempo"],
+            "time_signature": time_signature,
+        }
+
+    def _reset_xruns(self) -> dict[str, Any]:
+        return _reset_jack_xruns()
 
     def _save_drummer_midi_selection(self) -> dict[str, Any]:
         payload = self._read_json()

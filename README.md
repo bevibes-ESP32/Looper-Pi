@@ -144,8 +144,9 @@ The first local control panel provides:
   updates to keep animation work off the Raspberry Pi.
 - CPU and memory meters in the header, with red alerts above 80% CPU and 90%
   memory use.
-- JACK xrun counter since the web monitor connects, plus theoretical JACK
-  buffer latency estimates (not a measured round-trip latency).
+- JACK xrun counter since the web monitor connects, with a web reset button,
+  plus theoretical JACK buffer latency estimates (not a measured round-trip
+  latency).
 - Start/stop controls for the shared JACK/SooperLooper audio service and the
   Hydrogen Drummer service.
 - Installed Hydrogen demo-song and drumkit selectors, looping, web Play/Stop,
@@ -160,9 +161,14 @@ The first local control panel provides:
   controls do not depend on version-specific OSC humanization commands. Reverb
   settings are omitted because Hydrogen OSC does not expose live LADSPA
   effect parameters.
-- Per-loop volume and pan controls directly in each loop card.
-- A SooperLooper settings dialog for shared tempo, time signature, and per-loop
-  quantization, synchronization, overdub, feedback, and input-gain options.
+- Per-loop volume, pan, synchronization, and quantization controls directly in
+  each loop card. Shared tempo and time signature are always available in the
+  header.
+- Two FBV-style switch controls per loop: short press on the primary switch
+  performs state-dependent Record/Play/Overdub; short press on the second
+  toggles Mute. A long press clears or undoes the loop. Muted loops unmute on
+  either short press.
+- A SooperLooper settings dialog for per-loop feedback and input-gain options.
 - Hydrogen is configured to provide JACK timebase tempo and beat position, and
   SooperLooper follows the JACK transport. Record and Play are quantized to the
   selected cycle, with rounded recording ends. Play also enables playback sync

@@ -57,6 +57,17 @@ class JackXrunMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.status(jack_running=True)["count"], 2)
         self.assertEqual(library.open_calls, 2)
 
+    def test_reset_clears_xrun_count(self):
+        library = FakeJackLibrary()
+        with patch("web.jack_monitor.ctypes.CDLL", return_value=library):
+            monitor = JackXrunMonitor()
+        monitor.status(jack_running=True)
+        library.xrun_callback(None)
+        library.xrun_callback(None)
+
+        self.assertEqual(monitor.reset(), 0)
+        self.assertEqual(monitor.status(jack_running=True)["count"], 0)
+
     def test_closes_client_when_xrun_callback_cannot_be_registered(self):
         library = FakeJackLibrary()
         library.jack_set_xrun_callback = FakeCFunction(lambda *_arguments: 1)
