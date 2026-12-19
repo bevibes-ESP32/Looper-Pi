@@ -18,7 +18,7 @@ static void set_error(looper_xrun_monitor_t *monitor, const char *message) {
     snprintf(monitor->error, sizeof(monitor->error), "%s", message);
 }
 
-static int xrun_callback(jack_nframes_t _frames, void *argument) {
+static int xrun_callback(void *argument) {
     looper_xrun_monitor_t *monitor = argument;
     atomic_fetch_add(&monitor->count, 1);
     return 0;

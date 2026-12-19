@@ -41,6 +41,10 @@ class InstallWebTests(unittest.TestCase):
             downloads,
         )
         self.assertIn(
+            "static int xrun_callback(void *argument)",
+            (ROOT / "web" / "jack_xrun.c").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
             ("looper/shared_tempo.py", "def tap_shared_tempo"),
             downloads,
         )
