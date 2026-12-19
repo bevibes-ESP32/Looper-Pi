@@ -140,32 +140,33 @@ function renderMixerControls(card, savedSettings) {
     addOption(controlSelect, control.name, control.name);
   }
 
-  function renderOutputDevices(card, savedSettings) {
-    const select = document.querySelector("#alsa-output-device");
-    select.replaceChildren();
-    const playbackDevices = card?.playback_devices || [];
-    if (playbackDevices.length === 0) {
-      addOption(select, "", "No playback device detected");
-      select.disabled = true;
-      return;
-    }
-    select.disabled = false;
-    for (const device of playbackDevices) {
-      addOption(
-        select,
-        String(device.number),
-        `${device.name} (device ${device.number})`,
-      );
-    }
-    const preferred = String(savedSettings?.alsa_output_device ?? 0);
-    select.value = playbackDevices.some(
-      (device) => String(device.number) === preferred,
-    )
-      ? preferred
-      : String(playbackDevices[0].number);
-  }
   if (savedSettings?.mixer_control) controlSelect.value = savedSettings.mixer_control;
   updateMixerValues(savedSettings?.mixer_value || "");
+}
+
+function renderOutputDevices(card, savedSettings) {
+  const select = document.querySelector("#alsa-output-device");
+  select.replaceChildren();
+  const playbackDevices = card?.playback_devices || [];
+  if (playbackDevices.length === 0) {
+    addOption(select, "", "No playback device detected");
+    select.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  for (const device of playbackDevices) {
+    addOption(
+      select,
+      String(device.number),
+      `${device.name} (device ${device.number})`,
+    );
+  }
+  const preferred = String(savedSettings?.alsa_output_device ?? 0);
+  select.value = playbackDevices.some(
+    (device) => String(device.number) === preferred,
+  )
+    ? preferred
+    : String(playbackDevices[0].number);
 }
 
 function updateMixerValues(preferredValue = "") {
