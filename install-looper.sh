@@ -42,6 +42,33 @@ download() {
     fi
 }
 
+patch_liblo_callback_types() {
+    local source_dir="$1"
+    local file
+    local files=(
+        "$source_dir/src/control_osc.cpp"
+        "$source_dir/src/control_osc.hpp"
+    )
+
+    if ! pkg-config --atleast-version=0.32 liblo; then
+        printf 'liblo is older than 0.32; keeping the Debian source callback signatures.\n'
+        return
+    fi
+
+    for file in "${files[@]}"; do
+        [[ -s "$file" ]] || fail "Expected SooperLooper OSC source file is missing: $file"
+        grep -Fq 'void *data' "$file" ||
+            fail "SooperLooper OSC source layout changed; refusing an unverified liblo compatibility edit."
+    done
+    sed -i 's/void \*data/lo_message data/g' "${files[@]}"
+    for file in "${files[@]}"; do
+        if grep -Fq 'void *data' "$file"; then
+            fail "Could not update the SooperLooper callback signatures for liblo 0.32."
+        fi
+    done
+    printf 'Adjusted SooperLooper OSC callback signatures for liblo 0.32 or newer.\n'
+}
+
 install_from_source() {
     local source_archive="$BUILD_DIR/sooperlooper_${SOURCE_VERSION}.orig.tar.xz"
     local debian_archive="$BUILD_DIR/sooperlooper_${SOOPERLOOPER_VERSION}.debian.tar.xz"
@@ -82,6 +109,7 @@ install_from_source() {
 
     tar -xf "$source_archive" --strip-components=1 -C "$source_dir"
     tar -xf "$debian_archive" -C "$source_dir"
+    patch_liblo_callback_types "$source_dir"
     (
         cd "$source_dir"
         DEB_BUILD_OPTIONS="parallel=1" dpkg-buildpackage -us -uc -b -j1
