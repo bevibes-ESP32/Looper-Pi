@@ -38,6 +38,7 @@ TRACK_CONTROLS = frozenset(
         "sync",
         "playback_sync",
         "overdub_quantized",
+        "rel_sync",
         "feedback",
         "input_gain",
         "wet",
@@ -115,7 +116,13 @@ def _validate_track(values: Any, partial: bool = False) -> dict[str, Any]:
         if isinstance(quantize, bool) or not isinstance(quantize, int) or quantize not in range(4):
             raise SooperLooperSettingsError("Saved quantize setting is invalid.")
         normalized["quantize"] = quantize
-    for name in ("round", "sync", "playback_sync", "overdub_quantized"):
+    for name in (
+        "round",
+        "sync",
+        "playback_sync",
+        "overdub_quantized",
+        "rel_sync",
+    ):
         if name in values:
             if not isinstance(values[name], bool):
                 raise SooperLooperSettingsError(f"Saved {name} setting must be a boolean.")

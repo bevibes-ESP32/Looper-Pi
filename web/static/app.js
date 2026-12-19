@@ -342,8 +342,6 @@ function syncAudioLoopMix() {
 async function loadGlobalTransport() {
   const tempo = document.querySelector("#global-tempo");
   const meter = document.querySelector("#global-time-signature");
-  const apply = document.querySelector("#global-transport-apply");
-  apply.disabled = true;
   try {
     const result = await request("/api/looper/global");
     tempo.value = String(result.tempo);
@@ -351,20 +349,18 @@ async function loadGlobalTransport() {
     document.querySelector("#drummer-tempo").value = String(result.tempo);
   } catch (error) {
     showMessage(error.message, true);
-  } finally {
-    apply.disabled = false;
   }
 }
 
 async function saveGlobalTransport(event) {
-  event.preventDefault();
-  const apply = document.querySelector("#global-transport-apply");
-  apply.disabled = true;
+  event?.preventDefault();
+  const tempo = document.querySelector("#global-tempo");
+  if (!tempo.checkValidity()) return;
   try {
     const result = await request("/api/looper/global", {
       method: "POST",
       body: JSON.stringify({
-        tempo: Number(document.querySelector("#global-tempo").value),
+        tempo: Number(tempo.value),
         time_signature: document.querySelector("#global-time-signature").value,
       }),
     });
@@ -375,8 +371,25 @@ async function saveGlobalTransport(event) {
     showMessage("Global tempo and time signature applied.");
   } catch (error) {
     showMessage(error.message, true);
-  } finally {
-    apply.disabled = false;
+  }
+}
+
+let globalTransportSaveTimer = null;
+
+function scheduleGlobalTransportSave() {
+  if (globalTransportSaveTimer !== null) {
+    window.clearTimeout(globalTransportSaveTimer);
+  }
+  globalTransportSaveTimer = window.setTimeout(() => {
+    globalTransportSaveTimer = null;
+    void saveGlobalTransport();
+  }, 350);
+}
+
+async function tapGlobalTempo() {
+  const result = await sendDrummerCommand("tap_tempo");
+  if (result) {
+    await loadGlobalTransport();
   }
 }
 
@@ -425,6 +438,8 @@ async function loadLooperOptions(loopIndex) {
       options.track.playback_sync;
     document.querySelector("#option-overdub-quantized").checked =
       options.track.overdub_quantized;
+    document.querySelector("#option-rel-sync").checked =
+      options.track.rel_sync;
     for (const [name, value] of [
       ["feedback", options.track.feedback],
       ["input-gain", options.track.input_gain],
@@ -469,6 +484,7 @@ async function saveLooperOptions(event) {
       sync: document.querySelector("#option-sync").checked,
       playback_sync: document.querySelector("#option-playback-sync").checked,
       overdub_quantized: document.querySelector("#option-overdub-quantized").checked,
+      rel_sync: document.querySelector("#option-rel-sync").checked,
       feedback: Number(document.querySelector("#option-feedback").value),
       input_gain: Number(document.querySelector("#option-input-gain").value),
     },
@@ -592,26 +608,58 @@ function createLoopFootswitchControls(loopIndex) {
   const controls = document.createElement("section");
   controls.className = "loop-footswitch-controls";
   controls.setAttribute("aria-label", `Loop ${loopIndex + 1} footswitch actions`);
-  const title = document.createElement("h4");
-  title.textContent = "FBV switches";
   const buttons = document.createElement("div");
   buttons.className = "loop-footswitch-buttons";
   const primary = document.createElement("button");
   primary.type = "button";
   primary.className = "button loop-footswitch-primary";
-  primary.textContent = "Record / Play / Overdub";
+  primary.textContent = "●";
+  primary.setAttribute("aria-label", "Record");
   const mute = document.createElement("button");
   mute.type = "button";
   mute.className = "button loop-footswitch-mute";
-  mute.textContent = "Mute";
+  mute.textContent = "🔇";
+  mute.setAttribute("aria-label", "Mute");
   setupFootswitchButton(primary, loopIndex, "primary");
   setupFootswitchButton(mute, loopIndex, "mute");
   buttons.append(primary, mute);
-  const hint = document.createElement("p");
-  hint.className = "loop-footswitch-hint";
-  hint.textContent = "Hold 650 ms: primary clears; mute undoes.";
-  controls.append(title, buttons, hint);
+  controls.append(buttons);
   return controls;
+}
+
+function updateFootswitchButtons(card) {
+  const state = card.dataset.state || "";
+  const primary = card.querySelector(".loop-footswitch-primary");
+  const mute = card.querySelector(".loop-footswitch-mute");
+  const muted = state === "Muted" || state === "Off (muted)";
+  let primaryAction;
+  let primaryIcon;
+  let primaryLabel;
+  if (muted) {
+    primaryAction = "unmute";
+    primaryIcon = "🔊";
+    primaryLabel = "Unmute";
+  } else if (state === "Off") {
+    primaryAction = "record";
+    primaryIcon = "●";
+    primaryLabel = "Record";
+  } else if (state === "Playing") {
+    primaryAction = "overdub";
+    primaryIcon = "⊕";
+    primaryLabel = "Overdub";
+  } else {
+    primaryAction = "play";
+    primaryIcon = "▶";
+    primaryLabel = "Play";
+  }
+  primary.dataset.action = primaryAction;
+  primary.textContent = primaryIcon;
+  primary.title = `${primaryLabel} — hold for Clear`;
+  primary.setAttribute("aria-label", primaryLabel);
+  mute.dataset.action = muted ? "unmute" : "mute";
+  mute.textContent = muted ? "🔊" : "🔇";
+  mute.title = muted ? "Unmute — hold for Undo" : "Mute — hold for Undo";
+  mute.setAttribute("aria-label", muted ? "Unmute" : "Mute");
 }
 
 function setupFootswitchButton(button, loopIndex, kind) {
@@ -708,6 +756,7 @@ function createLoopSyncControls(loopIndex) {
     ["sync", "Sync"],
     ["playback_sync", "Playback sync"],
     ["overdub_quantized", "Quantized overdub"],
+    ["rel_sync", "Relative sync"],
   ]) {
     const toggle = document.createElement("label");
     toggle.className = "loop-sync-toggle";
@@ -784,6 +833,7 @@ async function saveLoopSyncOptions(loopIndex) {
     round: card.querySelector('[data-sync-control="round"]').checked,
     sync: card.querySelector('[data-sync-control="sync"]').checked,
     playback_sync: card.querySelector('[data-sync-control="playback_sync"]').checked,
+    rel_sync: card.querySelector('[data-sync-control="rel_sync"]').checked,
     overdub_quantized: card.querySelector(
       '[data-sync-control="overdub_quantized"]',
     ).checked,
@@ -938,22 +988,13 @@ function createLoopMixControls(loopIndex) {
   const panValue = document.createElement("output");
   panValue.className = "loop-pan-value";
   panValue.textContent = "Center";
-  const panHint = document.createElement("span");
-  panHint.className = "pan-control-hint";
-  panHint.textContent = "Drag or use arrow keys";
-  panControl.append(panLabel, panKnob, panValue, panHint);
+  panControl.append(panLabel, panKnob, panValue);
 
   const status = document.createElement("p");
   status.className = "loop-mix-status";
   status.setAttribute("aria-live", "polite");
-  const apply = document.createElement("button");
-  apply.className = "button button-primary loop-mix-apply";
-  apply.type = "button";
-  apply.textContent = "Apply mix";
-  apply.addEventListener("click", () => saveLoopMixSettings(loopIndex));
-
-  controls.append(volumeField, panControl, status, apply);
-  apply.hidden = true;
+  controls.append(volumeField, panControl, status);
+  status.hidden = true;
   return controls;
 }
 
@@ -1000,10 +1041,23 @@ function updateLoopCard(card, loop) {
 
   const timelineTime = card.querySelector(".loop-timeline-time");
   let nextTimelineTime = "--:--.- / --:--.-";
+  const syncSettings = loopSyncSettings.get(Number(card.dataset.loopIndex));
+  const syncActive = syncSettings && (
+    syncSettings.quantize > 0
+    || syncSettings.sync
+    || syncSettings.playback_sync
+    || syncSettings.rel_sync
+  );
+  const barCount = syncActive && hasTimeline
+    ? barCountForLength(length)
+    : null;
   if (loop.state === "Recording" && hasPosition) {
     nextTimelineTime = `REC ${formatLoopTime(position)}`;
   } else if (hasTimeline) {
     nextTimelineTime = `${formatLoopTime(position)} / ${formatLoopTime(length)}`;
+  }
+  if (barCount !== null) {
+    nextTimelineTime += ` · ${barCount}`;
   }
   if (timelineTime.textContent !== nextTimelineTime) {
     timelineTime.textContent = nextTimelineTime;
@@ -1015,6 +1069,7 @@ function updateLoopCard(card, loop) {
   for (const button of card.querySelectorAll(".loop-footswitch-controls button")) {
     button.disabled = !serviceActive || loop.state === "Unavailable";
   }
+  updateFootswitchButtons(card);
   syncLoopMixControls(card, loop);
   syncLoopSyncControls(card);
   updateLoopMeters(card, loop);
@@ -1046,6 +1101,29 @@ function formatLoopTime(seconds) {
   const minutes = Math.floor(seconds / 60);
   const remainder = (seconds % 60).toFixed(1).padStart(4, "0");
   return `${String(minutes).padStart(2, "0")}:${remainder}`;
+}
+
+function barCountForLength(seconds) {
+  const tempo = Number(document.querySelector("#global-tempo").value);
+  const meter = document.querySelector("#global-time-signature").value;
+  const match = /^(\d+)\/(\d+)$/.exec(meter);
+  if (
+    !Number.isFinite(tempo)
+    || tempo <= 0
+    || !match
+    || seconds <= 0
+  ) {
+    return null;
+  }
+  const numerator = Number(match[1]);
+  const denominator = Number(match[2]);
+  const barSeconds = (60 / tempo) * numerator * 4 / denominator;
+  const bars = seconds / barSeconds;
+  const rounded = Math.round(bars * 10) / 10;
+  const label = Number.isInteger(rounded)
+    ? String(rounded)
+    : rounded.toFixed(1);
+  return `${label} ${rounded === 1 ? "bar" : "bars"}`;
 }
 
 function updateSystemMeters(resources) {
@@ -1208,7 +1286,6 @@ function syncLoopMixControls(card, loop = null) {
   const volume = card.querySelector(".loop-volume");
   const volumeValue = card.querySelector(".loop-volume-value");
   const panKnob = card.querySelector(".loop-pan-knob");
-  const apply = card.querySelector(".loop-mix-apply");
   const status = card.querySelector(".loop-mix-status");
 
   if (settings && card.dataset.mixLoaded !== "true" && card.dataset.mixDirty !== "true") {
@@ -1221,23 +1298,30 @@ function syncLoopMixControls(card, loop = null) {
   const canEdit = serviceActive && !unavailable && Boolean(settings) && !saving;
   volume.disabled = !canEdit;
   panKnob.disabled = !canEdit;
-  apply.disabled = !canEdit;
   if (!serviceActive) {
     status.textContent = "Start the audio engine to edit mix.";
+    status.hidden = false;
   } else if (unavailable) {
     status.textContent = "Loop controls unavailable.";
+    status.hidden = false;
   } else if (loading) {
     status.textContent = "Loading mix settings…";
+    status.hidden = false;
   } else if (error) {
     status.textContent = `Mix settings unavailable: ${error}`;
+    status.hidden = false;
   } else if (saving) {
     status.textContent = "Applying mix…";
+    status.hidden = false;
   } else if (settings && card.dataset.mixDirty === "true") {
     status.textContent = "Unapplied changes";
+    status.hidden = false;
   } else if (settings) {
-    status.textContent = "Mix ready";
+    status.textContent = "";
+    status.hidden = true;
   } else {
     status.textContent = "Loading mix settings…";
+    status.hidden = false;
   }
 
   if (serviceActive && !unavailable && !settings && !loading && !error) {
@@ -1495,6 +1579,7 @@ function updateDrummerService(service) {
   for (const selector of [
     "#drummer-play",
     "#drummer-stop",
+    "#global-tap-tempo",
     "#drummer-tempo",
     "#drummer-set-tempo",
     "#drummer-volume",
@@ -2052,7 +2137,6 @@ async function initialize() {
   setupTabs();
   document.querySelector("#audio-form").addEventListener("submit", saveAudioSettings);
   document.querySelector("#loop-settings-form").addEventListener("submit", saveLoopSettings);
-  document.querySelector("#open-looper-options").addEventListener("click", openLooperOptions);
   document.querySelector("#looper-options-form").addEventListener("submit", saveLooperOptions);
   document.querySelector("#close-looper-options").addEventListener("click", () => {
     document.querySelector("#looper-options-dialog").close();
@@ -2080,6 +2164,17 @@ async function initialize() {
     "submit",
     saveGlobalTransport,
   );
+  document.querySelector("#global-tempo").addEventListener(
+    "input",
+    scheduleGlobalTransportSave,
+  );
+  document.querySelector("#global-time-signature").addEventListener(
+    "change",
+    () => void saveGlobalTransport(),
+  );
+  document.querySelector("#global-tap-tempo").addEventListener("click", () => {
+    void tapGlobalTempo();
+  });
   document.querySelector("#reset-xruns").addEventListener("click", () => {
     void resetXrunCounter();
   });

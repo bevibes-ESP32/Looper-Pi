@@ -17,33 +17,6 @@
       </div>
     </div>
     <div class="header-right">
-      <form id="global-transport-form" class="global-transport">
-        <label>
-          <span>Tempo</span>
-          <input id="global-tempo" type="number" min="20" max="300" step="0.1"
-                 value="120" required>
-          <small>BPM</small>
-        </label>
-        <label>
-          <span>Meter</span>
-          <select id="global-time-signature" required>
-            <option value="2/4">2/4</option>
-            <option value="3/4">3/4</option>
-            <option value="4/4" selected>4/4</option>
-            <option value="5/4">5/4</option>
-            <option value="6/4">6/4</option>
-            <option value="7/4">7/4</option>
-            <option value="3/8">3/8</option>
-            <option value="5/8">5/8</option>
-            <option value="6/8">6/8</option>
-            <option value="7/8">7/8</option>
-            <option value="9/8">9/8</option>
-            <option value="12/8">12/8</option>
-          </select>
-        </label>
-        <button id="global-transport-apply" class="button button-primary"
-                type="submit">Apply</button>
-      </form>
       <div class="header-metrics">
         <div class="status-strip" aria-label="System status" aria-live="polite">
           <button id="looper-indicator" class="status-item" data-state="unknown"
@@ -103,20 +76,49 @@
   </header>
 
   <main class="app-shell workspace">
-    <nav class="workspace-tabs" role="tablist" aria-label="Workspace">
-      <button id="tab-looper" class="tab-button is-active" type="button"
-              role="tab" aria-selected="true" aria-controls="panel-looper" tabindex="0">
-        Looper
-      </button>
-      <button id="tab-drummer" class="tab-button" type="button"
-              role="tab" aria-selected="false" aria-controls="panel-drummer" tabindex="-1">
-        Drummer
-      </button>
-      <button id="tab-audio" class="tab-button" type="button"
-              role="tab" aria-selected="false" aria-controls="panel-audio" tabindex="-1">
-        Audio
-      </button>
-    </nav>
+    <div class="workspace-tabs-band">
+      <nav class="workspace-tabs" role="tablist" aria-label="Workspace">
+        <button id="tab-looper" class="tab-button is-active" type="button"
+                role="tab" aria-selected="true" aria-controls="panel-looper" tabindex="0">
+          Looper
+        </button>
+        <button id="tab-drummer" class="tab-button" type="button"
+                role="tab" aria-selected="false" aria-controls="panel-drummer" tabindex="-1">
+          Drummer
+        </button>
+        <button id="tab-audio" class="tab-button" type="button"
+                role="tab" aria-selected="false" aria-controls="panel-audio" tabindex="-1">
+          Audio
+        </button>
+      </nav>
+      <form id="global-transport-form" class="global-transport">
+        <label>
+          <span>Tempo</span>
+          <input id="global-tempo" type="number" min="20" max="300" step="0.1"
+                 value="120" required>
+          <small>BPM</small>
+        </label>
+        <label>
+          <span>Meter</span>
+          <select id="global-time-signature" required>
+            <option value="2/4">2/4</option>
+            <option value="3/4">3/4</option>
+            <option value="4/4" selected>4/4</option>
+            <option value="5/4">5/4</option>
+            <option value="6/4">6/4</option>
+            <option value="7/4">7/4</option>
+            <option value="3/8">3/8</option>
+            <option value="5/8">5/8</option>
+            <option value="6/8">6/8</option>
+            <option value="7/8">7/8</option>
+            <option value="9/8">9/8</option>
+            <option value="12/8">12/8</option>
+          </select>
+        </label>
+        <button id="global-tap-tempo" class="button button-secondary"
+                type="button" disabled>Tap Tempo</button>
+      </form>
+    </div>
 
     <section id="panel-looper" class="tab-panel is-active" role="tabpanel"
              aria-labelledby="tab-looper">
@@ -125,12 +127,7 @@
           <p class="eyebrow">PERFORMANCE</p>
           <h2>Looper</h2>
         </div>
-        <div class="looper-heading-actions">
-          <span class="muted">Live loop status</span>
-          <button id="open-looper-options" class="button button-secondary" type="button">
-            SooperLooper Settings
-          </button>
-        </div>
+        <span class="muted">Live loop status</span>
       </div>
       <div class="looper-controls">
         <form id="loop-settings-form" class="loop-settings-form">
@@ -493,6 +490,10 @@
           <label class="field options-toggle">
             <input id="option-overdub-quantized" type="checkbox">
             <span>Quantize overdubs</span>
+          </label>
+          <label class="field options-toggle">
+            <input id="option-rel-sync" type="checkbox">
+            <span>Relative sync</span>
           </label>
           <label class="field option-level">
             <span>Feedback <output id="option-feedback-value" for="option-feedback">80%</output></span>

@@ -161,9 +161,9 @@ The first local control panel provides:
   controls do not depend on version-specific OSC humanization commands. Reverb
   settings are omitted because Hydrogen OSC does not expose live LADSPA
   effect parameters.
-- Per-loop volume, pan, synchronization, and quantization controls directly in
-  each loop card. Shared tempo and time signature are always available in the
-  header.
+- Per-loop volume, pan, synchronization, relative sync, and quantization controls directly in
+  each loop card. Shared tempo and time signature are always available beside
+  the tab menu, with live on-input updates and a Tap Tempo button.
 - Live loop volume and pan faders are also available in the Audio tab. Volume
   supports 0–200%, and changes apply immediately without a separate Apply
   button.
@@ -175,6 +175,8 @@ The first local control panel provides:
   performs state-dependent Record/Play/Overdub; short press on the second
   toggles Mute. A long press clears or undoes the loop. Muted loops unmute on
   either short press.
+- Per-loop icon controls show Record, Play, Overdub, Mute, and Unmute state
+  with state-specific colors. Long press performs Clear or Undo.
 - A SooperLooper settings dialog for per-loop feedback and input-gain options.
 - Hydrogen is configured to provide JACK timebase tempo and beat position, and
   SooperLooper follows the JACK transport. Record and Play are quantized to the

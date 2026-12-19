@@ -113,6 +113,7 @@ TRACK_LOOPER_OPTIONS = (
     "sync",
     "playback_sync",
     "overdub_quantized",
+    "rel_sync",
     "feedback",
     "input_gain",
 )
@@ -356,7 +357,13 @@ def _validate_looper_options(
     if isinstance(quantize, bool) or not isinstance(quantize, int) or quantize not in range(4):
         raise RequestError("Quantize must be Off, Cycle, Eighth, or Loop.")
 
-    for name in ("round", "sync", "playback_sync", "overdub_quantized"):
+    for name in (
+        "round",
+        "sync",
+        "playback_sync",
+        "overdub_quantized",
+        "rel_sync",
+    ):
         if not isinstance(track_options[name], bool):
             raise RequestError(f"{name} must be a boolean.")
 
@@ -366,6 +373,7 @@ def _validate_looper_options(
         "sync": track_options["sync"],
         "playback_sync": track_options["playback_sync"],
         "overdub_quantized": track_options["overdub_quantized"],
+        "rel_sync": track_options["rel_sync"],
     }
     for name in ("feedback", "input_gain"):
         value = track_options[name]
@@ -998,7 +1006,13 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         if not math.isfinite(quantize) or not quantize.is_integer() or int(quantize) not in range(4):
             raise RuntimeError("SooperLooper returned an unsupported quantize setting.")
         track_options: dict[str, Any] = {"quantize": int(quantize)}
-        for name in ("round", "sync", "playback_sync", "overdub_quantized"):
+        for name in (
+            "round",
+            "sync",
+            "playback_sync",
+            "overdub_quantized",
+            "rel_sync",
+        ):
             value = raw_track_options[name]
             if not math.isfinite(value):
                 raise RuntimeError(f"SooperLooper returned an invalid {name} setting.")
