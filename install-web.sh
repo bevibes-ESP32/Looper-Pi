@@ -222,8 +222,8 @@ sudo install -o root -g root -m 0644 \
 sudo install -o root -g root -m 0644 \
     "$DOWNLOAD_DIR/systemd/looper-pi-web@.service" \
     /etc/systemd/system/looper-pi-web@.service
-printf '[Unit]\nRequires=user@%s.service\nAfter=user@%s.service\n\n[Service]\nReadWritePaths=%s\n' \
-    "$SERVICE_UID" "$SERVICE_UID" "$CONFIG_PATH" > "$DOWNLOAD_DIR/ordering.conf"
+printf '[Unit]\nRequires=user@%s.service\nAfter=user@%s.service\n\n[Service]\nReadWritePaths=%s /run/user/%s\nEnvironment=XDG_RUNTIME_DIR=/run/user/%s\nEnvironment=LOOPER_PI_TRANSPORT_SOCKET=/run/user/%s/looper-pi/transport.sock\n' \
+    "$SERVICE_UID" "$SERVICE_UID" "$CONFIG_PATH" "$SERVICE_UID" "$SERVICE_UID" "$SERVICE_UID" > "$DOWNLOAD_DIR/ordering.conf"
 sudo install -d -o root -g root -m 0755 \
     "/etc/systemd/system/looper-pi-web@${SERVICE_USER}.service.d"
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/ordering.conf" \
@@ -293,7 +293,6 @@ sudo systemctl daemon-reload
 sudo systemctl enable avahi-daemon.service
 sudo systemctl restart avahi-daemon.service
 sudo systemctl enable "looper-pi-web@${SERVICE_USER}.service"
-sudo systemctl enable "looper-pi-transport.service"
 sudo systemctl restart "looper-pi-web@${SERVICE_USER}.service"
 
 if ! sudo systemctl is-active --quiet avahi-daemon.service; then

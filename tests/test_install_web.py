@@ -78,6 +78,10 @@ class InstallWebTests(unittest.TestCase):
             "command -v jack_transport",
             installer,
         )
+        self.assertIn(
+            "LOOPER_PI_TRANSPORT_SOCKET=/run/user/%s/looper-pi/transport.sock",
+            installer,
+        )
 
     def test_hydrogen_install_is_separate_from_web_installer(self):
         installer = (ROOT / "install-web.sh").read_text(encoding="utf-8")
