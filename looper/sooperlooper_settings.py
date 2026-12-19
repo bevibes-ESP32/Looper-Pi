@@ -120,9 +120,11 @@ def _validate_track(values: Any, partial: bool = False) -> dict[str, Any]:
             if not isinstance(values[name], bool):
                 raise SooperLooperSettingsError(f"Saved {name} setting must be a boolean.")
             normalized[name] = values[name]
-    for name in ("feedback", "input_gain", "wet", "pan"):
+    for name in ("feedback", "input_gain", "pan"):
         if name in values:
             normalized[name] = _number(values[name], name, 0, 1)
+    if "wet" in values:
+        normalized["wet"] = _number(values["wet"], "wet", 0, 2)
     return normalized
 
 

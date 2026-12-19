@@ -54,7 +54,7 @@ from drummer.options import (
     public_drummer_options,
     save_drummer_selection,
 )
-from web.jack_monitor import JackXrunMonitor
+from web.jack_monitor import JackLevelMonitor, JackXrunMonitor
 
 WEB_ROOT = Path(__file__).resolve().parent / "static"
 SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
@@ -76,6 +76,7 @@ _previous_cpu_counters: tuple[int, ...] | None = None
 _previous_cpu_sample_time: float | None = None
 _last_cpu_percent: float | None = None
 _jack_xrun_monitor: JackXrunMonitor | None = None
+_jack_level_monitor: JackLevelMonitor | None = None
 LOOP_STATES = {
     -1: "Unknown",
     0: "Off",
@@ -229,6 +230,32 @@ def _jack_xruns(jack_state: dict[str, Any]) -> dict[str, Any]:
     return _jack_xrun_monitor.status(jack_running=True)
 
 
+def _jack_levels(
+    jack_state: dict[str, Any],
+    settings: dict[str, Any],
+) -> dict[str, Any]:
+    global _jack_level_monitor
+
+    if "started" not in jack_state.get("state", "").lower():
+        return {"input": None, "output": None, "error": "JACK is not running."}
+    try:
+        if _jack_level_monitor is None:
+            _jack_level_monitor = JackLevelMonitor()
+    except (OSError, RuntimeError) as exc:
+        return {"input": None, "output": None, "error": str(exc)}
+    output_sources = [
+        f"sooperlooper:loop{loop_index}_out_1"
+        for loop_index in range(settings["loop_count"])
+    ]
+    if settings.get("direct_monitor"):
+        output_sources.append("system:capture_1")
+    output_sources.append("Hydrogen:out_L")
+    return _jack_level_monitor.status(
+        jack_running=True,
+        output_sources=output_sources,
+    )
+
+
 def _reset_jack_xruns() -> dict[str, Any]:
     global _jack_xrun_monitor
     try:
@@ -258,8 +285,11 @@ def _validate_loop_settings(payload: dict[str, Any], loop_count: int) -> tuple[i
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise RequestError(f"{name} must be a number from 0 to 1.")
         numeric_value = float(value)
-        if not math.isfinite(numeric_value) or not 0 <= numeric_value <= 1:
-            raise RequestError(f"{name} must be a number from 0 to 1.")
+        maximum = 2 if name == "wet" else 1
+        if not math.isfinite(numeric_value) or not 0 <= numeric_value <= maximum:
+            raise RequestError(
+                f"{name} must be a number from 0 to {maximum}."
+            )
         values.append(numeric_value)
     return loop_index, values[0], values[1]
 
@@ -881,6 +911,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "drummer_service": _drummer_service_state(),
             "jack": jack,
             "xruns": _jack_xruns(jack),
+            "audio_levels": _jack_levels(jack, settings),
             "loops": loops,
             "system_resources": _system_resources(),
             "settings": settings,

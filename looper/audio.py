@@ -13,6 +13,7 @@ from typing import Any
 DEFAULT_SETTINGS: dict[str, Any] = {
     "alsa_card_id": "",
     "alsa_device": 0,
+    "alsa_output_device": 0,
     "sample_rate": 44100,
     "period_frames": 1024,
     "periods": 2,
@@ -209,6 +210,14 @@ def validate_settings(settings: dict[str, Any], require_device: bool = True) -> 
         if not isinstance(value, str) or "\0" in value or len(value) > 128:
             raise AudioSettingsError(f"{key} must be a string of at most 128 characters.")
 
+    output_device = result["alsa_output_device"]
+    if (
+        isinstance(output_device, bool)
+        or not isinstance(output_device, int)
+        or not 0 <= output_device <= 31
+    ):
+        raise AudioSettingsError("ALSA output device number must be between 0 and 31.")
+
     if not isinstance(result["direct_monitor"], bool):
         raise AudioSettingsError("Direct monitoring must be a boolean.")
 
@@ -287,11 +296,22 @@ def configure_jack(settings: dict[str, Any]) -> None:
             "The selected ALSA device is not currently available for full-duplex JACK."
         )
 
-    jack_device = f"hw:{validated['alsa_card_id']},{validated['alsa_device']}"
+    if validated["alsa_output_device"] not in {
+        item["number"] for item in card["playback_devices"]
+    }:
+        raise AudioSettingsError(
+            "The selected ALSA output device is not currently available."
+        )
+
+    capture_device = f"hw:{validated['alsa_card_id']},{validated['alsa_device']}"
+    playback_device = (
+        f"hw:{validated['alsa_card_id']},{validated['alsa_output_device']}"
+    )
     for arguments in (
         ["jack_control", "ds", "alsa"],
-        ["jack_control", "dps", "device", jack_device],
-        ["jack_control", "dps", "duplex", "true"],
+        ["jack_control", "dps", "capture", capture_device],
+        ["jack_control", "dps", "playback", playback_device],
+        ["jack_control", "dps", "duplex", "false"],
         ["jack_control", "dps", "rate", str(validated["sample_rate"])],
         ["jack_control", "dps", "period", str(validated["period_frames"])],
         ["jack_control", "dps", "nperiods", str(validated["periods"])],

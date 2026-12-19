@@ -301,10 +301,47 @@
           Calculated from JACK buffer settings. Excludes interface and converter latency; not a measurement.
         </p>
       </section>
+      <section class="audio-level-panel" aria-labelledby="audio-level-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">JACK SIGNALS</p>
+            <h3 id="audio-level-title">Input and final output levels</h3>
+          </div>
+          <p id="audio-level-status" class="muted">Waiting for JACK</p>
+        </div>
+        <div class="audio-level-grid">
+          <div class="audio-level-meter">
+            <span>INPUT</span>
+            <progress id="audio-input-level" max="1" value="0"
+                      aria-label="JACK input level"></progress>
+            <output id="audio-input-level-value">--%</output>
+          </div>
+          <div class="audio-level-meter">
+            <span>FINAL OUTPUT</span>
+            <progress id="audio-output-level" max="1" value="0"
+                      aria-label="JACK final output level"></progress>
+            <output id="audio-output-level-value">--%</output>
+          </div>
+        </div>
+      </section>
+      <section class="audio-mixer-panel" aria-labelledby="audio-mixer-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">LIVE MIX</p>
+            <h3 id="audio-mixer-title">Loop faders</h3>
+          </div>
+          <p class="muted">Changes apply immediately.</p>
+        </div>
+        <div id="audio-loop-mix" class="audio-loop-mix"></div>
+      </section>
       <form id="audio-form" class="settings-grid">
         <label class="field field-wide">
-          <span>Duplex audio device</span>
+          <span>Input audio device</span>
           <select id="alsa-device" name="alsa-device" required></select>
+        </label>
+        <label class="field field-wide">
+          <span>Output audio device</span>
+          <select id="alsa-output-device" name="alsa-output-device" required></select>
         </label>
         <label class="field">
           <span>Sample rate</span>

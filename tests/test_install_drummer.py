@@ -37,3 +37,7 @@ class InstallDrummerTests(unittest.TestCase):
             'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py"',
             installer,
         )
+        self.assertIn(
+            "systemctl --user enable --now looper-pi-drummer.service",
+            installer,
+        )

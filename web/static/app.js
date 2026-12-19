@@ -54,6 +54,7 @@ const loopMixSettings = new Map();
 const loopMixLoading = new Set();
 const loopMixErrors = new Map();
 const loopMixSaving = new Set();
+const loopMixSaveTimers = new Map();
 const loopSyncSettings = new Map();
 const loopSyncLoading = new Set();
 const loopSyncErrors = new Map();
@@ -138,6 +139,31 @@ function renderMixerControls(card, savedSettings) {
   for (const control of card?.mixer_controls || []) {
     addOption(controlSelect, control.name, control.name);
   }
+
+  function renderOutputDevices(card, savedSettings) {
+    const select = document.querySelector("#alsa-output-device");
+    select.replaceChildren();
+    const playbackDevices = card?.playback_devices || [];
+    if (playbackDevices.length === 0) {
+      addOption(select, "", "No playback device detected");
+      select.disabled = true;
+      return;
+    }
+    select.disabled = false;
+    for (const device of playbackDevices) {
+      addOption(
+        select,
+        String(device.number),
+        `${device.name} (device ${device.number})`,
+      );
+    }
+    const preferred = String(savedSettings?.alsa_output_device ?? 0);
+    select.value = playbackDevices.some(
+      (device) => String(device.number) === preferred,
+    )
+      ? preferred
+      : String(playbackDevices[0].number);
+  }
   if (savedSettings?.mixer_control) controlSelect.value = savedSettings.mixer_control;
   updateMixerValues(savedSettings?.mixer_value || "");
 }
@@ -193,6 +219,10 @@ async function loadDevices(settings) {
     cards.find((card) => card.id === selectedCard().cardId),
     settings,
   );
+  renderOutputDevices(
+    cards.find((card) => card.id === selectedCard().cardId),
+    settings,
+  );
 }
 
 function populateSettings(settings) {
@@ -201,6 +231,8 @@ function populateSettings(settings) {
   document.querySelector("#period-frames").value = String(settings.period_frames);
   document.querySelector("#periods").value = String(settings.periods);
   document.querySelector("#channels").value = String(settings.channels);
+  document.querySelector("#alsa-output-device").value =
+    String(settings.alsa_output_device ?? 0);
   document.querySelector("#loop-count").value = String(settings.loop_count);
   document.querySelector("#direct-monitor").checked = settings.direct_monitor === true;
   const loopSelect = document.querySelector("#option-loop");
@@ -213,6 +245,97 @@ function populateSettings(settings) {
     addOption(syncSource, String(loop), `Loop ${loop}`);
   }
   updateTheoreticalLatency();
+  renderAudioLoopMix(settings.loop_count);
+}
+
+function renderAudioLoopMix(loopCount) {
+  const container = document.querySelector("#audio-loop-mix");
+  container.replaceChildren();
+  for (let loopIndex = 0; loopIndex < loopCount; loopIndex += 1) {
+    const row = document.createElement("section");
+    row.className = "audio-loop-mix-row";
+    row.dataset.loopIndex = String(loopIndex);
+    const title = document.createElement("h4");
+    title.textContent = `Loop ${loopIndex + 1}`;
+    const volume = document.createElement("label");
+    volume.className = "audio-mix-fader";
+    const volumeLabel = document.createElement("span");
+    volumeLabel.textContent = "Volume";
+    const volumeValue = document.createElement("output");
+    volumeValue.textContent = "--%";
+    const volumeInput = document.createElement("input");
+    volumeInput.type = "range";
+    volumeInput.min = "0";
+    volumeInput.max = "2";
+    volumeInput.step = "0.01";
+    volumeInput.value = "1";
+    volumeInput.dataset.audioMix = "volume";
+    volumeInput.disabled = true;
+    volume.append(volumeLabel, volumeInput, volumeValue);
+
+    const pan = document.createElement("label");
+    pan.className = "audio-mix-fader";
+    const panLabel = document.createElement("span");
+    panLabel.textContent = "Pan";
+    const panValue = document.createElement("output");
+    panValue.textContent = "Center";
+    const panInput = document.createElement("input");
+    panInput.type = "range";
+    panInput.min = "0";
+    panInput.max = "1";
+    panInput.step = "0.01";
+    panInput.value = "0.5";
+    panInput.dataset.audioMix = "pan";
+    panInput.disabled = true;
+    pan.append(panLabel, panInput, panValue);
+
+    volumeInput.addEventListener("input", () => {
+      volumeValue.textContent = `${Math.round(Number(volumeInput.value) * 100)}%`;
+      queueAudioMixSave(loopIndex, volumeInput, panInput);
+    });
+    panInput.addEventListener("input", () => {
+      panValue.textContent = panPositionLabel(Number(panInput.value));
+      queueAudioMixSave(loopIndex, volumeInput, panInput);
+    });
+    row.append(title, volume, pan);
+    container.append(row);
+  }
+}
+
+function queueAudioMixSave(loopIndex, volumeInput, panInput) {
+  const card = document.querySelector(
+    `.loop-card[data-loop-index="${loopIndex}"]`,
+  );
+  if (card) {
+    card.querySelector(".loop-volume").value = volumeInput.value;
+    card.querySelector(".loop-volume-value").textContent =
+      `${Math.round(Number(volumeInput.value) * 100)}%`;
+    setPanControl(
+      card.querySelector(".loop-pan-knob"),
+      Number(panInput.value),
+    );
+    card.dataset.mixDirty = "true";
+  }
+  queueLoopMixSave(loopIndex);
+}
+
+function syncAudioLoopMix() {
+  for (const [loopIndex, settings] of loopMixSettings) {
+    const row = document.querySelector(
+      `.audio-loop-mix-row[data-loop-index="${loopIndex}"]`,
+    );
+    if (!row) continue;
+    const volume = row.querySelector('[data-audio-mix="volume"]');
+    const pan = row.querySelector('[data-audio-mix="pan"]');
+    volume.value = String(settings.wet);
+    pan.value = String(settings.pan);
+    volume.disabled = !serviceActive;
+    pan.disabled = !serviceActive;
+    row.querySelector("output").textContent =
+      `${Math.round(settings.wet * 100)}%`;
+    row.querySelectorAll("output")[1].textContent =
+      panPositionLabel(settings.pan);
+  }
 }
 
 async function loadGlobalTransport() {
@@ -746,7 +869,7 @@ function createLoopMeters() {
   const meters = document.createElement("section");
   meters.className = "loop-level-meters";
   meters.setAttribute("aria-label", "Loop input and output peak levels");
-  for (const name of ["input", "output"]) {
+  for (const name of ["output"]) {
     const meter = document.createElement("div");
     meter.className = `loop-level-meter loop-${name}-meter`;
     const label = document.createElement("span");
@@ -780,13 +903,14 @@ function createLoopMixControls(loopIndex) {
   volume.className = "loop-volume";
   volume.type = "range";
   volume.min = "0";
-  volume.max = "1";
+  volume.max = "2";
   volume.step = "0.01";
   volume.value = "1";
   volume.setAttribute("aria-label", `Loop ${loopIndex + 1} volume`);
   volume.addEventListener("input", () => {
     volumeValue.textContent = `${Math.round(Number(volume.value) * 100)}%`;
     volume.closest(".loop-card").dataset.mixDirty = "true";
+    queueLoopMixSave(loopIndex);
   });
   volumeField.append(volumeLabel, volume);
 
@@ -828,6 +952,7 @@ function createLoopMixControls(loopIndex) {
   apply.addEventListener("click", () => saveLoopMixSettings(loopIndex));
 
   controls.append(volumeField, panControl, status, apply);
+  apply.hidden = true;
   return controls;
 }
 
@@ -895,10 +1020,7 @@ function updateLoopCard(card, loop) {
 }
 
 function updateLoopMeters(card, loop) {
-  for (const [name, value] of [
-    ["input", loop.input_level],
-    ["output", loop.output_level],
-  ]) {
+  for (const [name, value] of [["output", loop.output_level]]) {
     const meter = card.querySelector(`.loop-${name}-meter`);
     const gauge = meter.querySelector("progress");
     const label = meter.querySelector("output");
@@ -953,6 +1075,21 @@ function updateXrunMeter(xruns) {
   detail.textContent = hasCount ? xruns.scope || "Since monitor connected" : "Unavailable";
   reset.disabled = !hasCount;
   meter.title = xruns?.error || "";
+}
+
+function updateAudioLevels(levels) {
+  const status = document.querySelector("#audio-level-status");
+  for (const name of ["input", "output"]) {
+    const gauge = document.querySelector(`#audio-${name}-level`);
+    const label = document.querySelector(`#audio-${name}-level-value`);
+    const value = levels?.[name];
+    const hasValue = typeof value === "number" && Number.isFinite(value);
+    gauge.value = hasValue ? Math.max(0, Math.min(value, 1)) : 0;
+    label.textContent = hasValue
+      ? `${Math.round(Math.max(0, Math.min(value, 1)) * 100)}%`
+      : "--%";
+  }
+  status.textContent = levels?.error || "JACK levels live";
 }
 
 async function resetXrunCounter() {
@@ -1115,6 +1252,7 @@ async function loadLoopSettings(loopIndex) {
   try {
     const settings = await request(`/api/looper/settings?loop=${loopIndex}`);
     if (generation === serviceGeneration) loopMixSettings.set(loopIndex, settings);
+    syncAudioLoopMix();
   } catch (error) {
     if (generation === serviceGeneration) loopMixErrors.set(loopIndex, error.message);
   } finally {
@@ -1143,10 +1281,12 @@ async function saveLoopMixSettings(loopIndex) {
     });
     if (generation === serviceGeneration) {
       loopMixSettings.set(loopIndex, settings);
+      syncAudioLoopMix();
       card.dataset.mixDirty = "false";
       card.dataset.mixLoaded = "false";
       showMessage(`Loop ${loopIndex + 1} mix settings applied.`);
     }
+
   } catch (error) {
     showMessage(error.message, true);
   } finally {
@@ -1155,6 +1295,17 @@ async function saveLoopMixSettings(loopIndex) {
       syncLoopMixControls(card);
     }
   }
+
+}
+
+function queueLoopMixSave(loopIndex) {
+  const existing = loopMixSaveTimers.get(loopIndex);
+  if (existing !== undefined) window.clearTimeout(existing);
+  const timer = window.setTimeout(() => {
+    loopMixSaveTimers.delete(loopIndex);
+    void saveLoopMixSettings(loopIndex);
+  }, 120);
+  loopMixSaveTimers.set(loopIndex, timer);
 }
 
 async function refreshStatus() {
@@ -1186,6 +1337,7 @@ async function refreshStatus() {
     setHeaderStatus("jack", jackStatus);
     updateSystemMeters(status.system_resources);
     updateXrunMeter(status.xruns);
+    updateAudioLevels(status.audio_levels);
     const systemError = status.audio_service.error || status.jack.error;
     if (systemError) showMessage(systemError, true);
     else showMessage("");
@@ -1200,6 +1352,7 @@ async function refreshStatus() {
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     updateSystemMeters(null);
     updateXrunMeter(null);
+    updateAudioLevels(null);
     showMessage(error.message, true);
   }
 }
@@ -1275,6 +1428,8 @@ function resetLoopMixSettings() {
   loopMixLoading.clear();
   loopMixErrors.clear();
   loopMixSaving.clear();
+  for (const timer of loopMixSaveTimers.values()) window.clearTimeout(timer);
+  loopMixSaveTimers.clear();
   for (const card of document.querySelectorAll(".loop-card")) {
     card.dataset.mixLoaded = "false";
     card.dataset.mixDirty = "false";
@@ -1514,15 +1669,30 @@ function renderMidiSections(group, savedSelection, draft) {
       bars.textContent = Number.isInteger(variation.bars)
         ? `${variation.bars} ${variation.bars === 1 ? "bar" : "bars"}`
         : "Measures unknown";
-      const intensity = document.createElement("small");
+      const intensity = document.createElement("div");
       intensity.className = "drummer-midi-variation-intensity";
       const intensityValues = [
         variation.intensity,
         variation.intensity2,
       ].filter((value) => Number.isInteger(value));
-      intensity.textContent = intensityValues.length
+      const intensityLabel = document.createElement("span");
+      intensityLabel.textContent = intensityValues.length
         ? `Intensity ${intensityValues.join(" / ")}`
         : "Intensity unavailable";
+      const intensityGauge = document.createElement("progress");
+      intensityGauge.max = "100";
+      intensityGauge.value = String(
+        intensityValues.length
+          ? Math.max(0, Math.min(100, intensityValues[0]))
+          : 0,
+      );
+      intensityGauge.setAttribute(
+        "aria-label",
+        intensityValues.length
+          ? `Sequence intensity ${intensityValues[0]}`
+          : "Sequence intensity unavailable",
+      );
+      intensity.append(intensityLabel, intensityGauge);
       label.append(checkbox, name, bars, intensity);
       list.append(label);
     });
@@ -1791,8 +1961,14 @@ async function persistSettings(event, includeAudioSettings) {
     showMessage("Save an audio device in the Audio tab before applying the loop count.", true);
     return;
   }
-  if (includeAudioSettings && document.querySelector("#alsa-device").disabled) {
-    showMessage("No duplex ALSA device is available.", true);
+  if (
+    includeAudioSettings
+    && (
+      document.querySelector("#alsa-device").disabled
+      || document.querySelector("#alsa-output-device").disabled
+    )
+  ) {
+    showMessage("No compatible ALSA input/output device is available.", true);
     return;
   }
   let settings;
@@ -1803,6 +1979,9 @@ async function persistSettings(event, includeAudioSettings) {
     settings = {
       alsa_card_id: device.cardId,
       alsa_device: device.deviceNumber,
+      alsa_output_device: Number(
+        document.querySelector("#alsa-output-device").value,
+      ),
       sample_rate: Number(document.querySelector("#sample-rate").value),
       period_frames: Number(document.querySelector("#period-frames").value),
       periods: Number(document.querySelector("#periods").value),
@@ -1961,7 +2140,9 @@ async function initialize() {
   }
   document.querySelector("#stop-audio").addEventListener("click", stopAudio);
   document.querySelector("#alsa-device").addEventListener("change", () => {
-    renderMixerControls(cards.find((card) => card.id === selectedCard().cardId), currentSettings);
+    const card = cards.find((item) => item.id === selectedCard().cardId);
+    renderMixerControls(card, currentSettings);
+    renderOutputDevices(card, currentSettings);
   });
   document.querySelector("#mixer-control").addEventListener("change", () => updateMixerValues());
   updateTheoreticalLatency();
@@ -1983,6 +2164,7 @@ async function initialize() {
     updateServiceButtons();
     updateSystemMeters(null);
     updateXrunMeter(null);
+    updateAudioLevels(null);
   }
 }
 
@@ -2005,6 +2187,7 @@ function setupPanKnob(knob) {
   });
   knob.addEventListener("pointerup", () => {
     dragStart = null;
+    queueLoopMixSave(Number(knob.closest(".loop-card").dataset.loopIndex));
   });
   knob.addEventListener("pointercancel", () => {
     dragStart = null;
@@ -2020,6 +2203,7 @@ function setupPanKnob(knob) {
     event.preventDefault();
     setPanControl(knob, nextValue);
     knob.closest(".loop-card").dataset.mixDirty = "true";
+    queueLoopMixSave(Number(knob.closest(".loop-card").dataset.loopIndex));
   });
 }
 

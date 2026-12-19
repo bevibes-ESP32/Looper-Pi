@@ -138,6 +138,25 @@ class WebServerTests(unittest.TestCase):
         )
         self.assertTrue(client.closed)
 
+    def test_loop_settings_accept_wet_gain_up_to_two_hundred_percent(self):
+        client = FakeLooperClient()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sooperlooper.json"
+            with (
+                patch("web.server._service_state", return_value={"state": "active"}),
+                patch("web.server.load_settings", return_value={"loop_count": 1, "channels": 1}),
+                patch("web.server.SooperLooperOscClient", return_value=client),
+                patch("web.server.SOOPERLOOPER_SETTINGS_PATH", path),
+            ):
+                response = self._post(
+                    "/api/looper/settings",
+                    {"loop": 0, "wet": 2.0, "pan": 0.5},
+                    (("X-Looper-Pi-Request", "web-ui"),),
+                )
+
+        self.assertIn(b"HTTP/1.0 200", response)
+        self.assertIn((0, "wet", 2.0), client.set_calls)
+
     def test_loop_status_skips_osc_queries_when_audio_is_stopped(self):
         with patch("web.server.SooperLooperOscClient") as client_factory:
             loops = _looper_states(2, audio_active=False)
@@ -284,7 +303,7 @@ class WebServerTests(unittest.TestCase):
     def test_loop_settings_reject_invalid_ranges_and_unknown_parameters(self):
         for payload in (
             {"loop": 4, "wet": 0.5, "pan": 0.5},
-            {"loop": 0, "wet": 1.1, "pan": 0.5},
+            {"loop": 0, "wet": 2.1, "pan": 0.5},
             {"loop": 0, "wet": 0.5, "pan": float("nan")},
             {"loop": 0, "wet": 0.5, "pan": 0.5, "rate": 1.0},
         ):

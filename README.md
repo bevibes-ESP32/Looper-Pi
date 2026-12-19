@@ -164,6 +164,13 @@ The first local control panel provides:
 - Per-loop volume, pan, synchronization, and quantization controls directly in
   each loop card. Shared tempo and time signature are always available in the
   header.
+- Live loop volume and pan faders are also available in the Audio tab. Volume
+  supports 0–200%, and changes apply immediately without a separate Apply
+  button.
+- The Audio tab shows one shared JACK input level and the final JACK output
+  level. Per-loop input meters are omitted because capture is common to every
+  loop.
+- Separate ALSA input and playback device selection is available in Audio.
 - Two FBV-style switch controls per loop: short press on the primary switch
   performs state-dependent Record/Play/Overdub; short press on the second
   toggles Mute. A long press clears or undoes the loop. Muted loops unmute on

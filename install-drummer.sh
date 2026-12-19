@@ -157,8 +157,12 @@ sudo install -o root -g root -m 0644 \
     "$DOWNLOAD_DIR/systemd/looper-pi-drummer.service" \
     /etc/systemd/user/looper-pi-drummer.service
 systemctl --user daemon-reload
+systemctl --user enable --now looper-pi-drummer.service
+if ! systemctl --user is-active --quiet looper-pi-drummer.service; then
+    fail "Hydrogen Drummer service did not start automatically."
+fi
 
 echo
 echo "Hydrogen and the Drummer service are installed."
-echo "Start JACK/SooperLooper, then click Drummer in the web interface."
+echo "The Drummer service starts automatically with the user session."
 echo "Logs: journalctl --user -u looper-pi-drummer.service -f"

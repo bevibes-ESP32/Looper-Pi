@@ -6,6 +6,7 @@ from unittest.mock import patch
 from looper.audio import (
     AudioSettingsError,
     apply_mixer_setting,
+    configure_jack,
     discover_alsa_devices,
     save_settings,
     validate_mixer_setting,
@@ -14,6 +15,42 @@ from looper.audio import (
 
 
 class AudioSettingsTests(unittest.TestCase):
+    def test_configures_separate_capture_and_playback_devices(self):
+        cards = [
+            {
+                "id": "PODStudioUX1",
+                "devices": [0],
+                "playback_devices": [{"number": 0}, {"number": 1}],
+            }
+        ]
+        settings = {
+            "alsa_card_id": "PODStudioUX1",
+            "alsa_device": 0,
+            "alsa_output_device": 1,
+            "sample_rate": 44100,
+            "period_frames": 1024,
+            "periods": 2,
+            "channels": 2,
+            "loop_count": 4,
+            "mixer_control": "",
+            "mixer_value": "",
+            "direct_monitor": False,
+        }
+        with (
+            patch("looper.audio.discover_alsa_devices", return_value=cards),
+            patch("looper.audio._run") as run,
+        ):
+            configure_jack(settings)
+
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn(
+            ["jack_control", "dps", "capture", "hw:PODStudioUX1,0"],
+            commands,
+        )
+        self.assertIn(
+            ["jack_control", "dps", "playback", "hw:PODStudioUX1,1"],
+            commands,
+        )
     def test_discovers_only_full_duplex_devices(self):
         cards_file = Path(tempfile.mktemp())
         self.addCleanup(lambda: cards_file.unlink(missing_ok=True))
@@ -53,6 +90,7 @@ class AudioSettingsTests(unittest.TestCase):
                 {
                     "alsa_card_id": "PODStudioUX1",
                     "alsa_device": 0,
+                    "alsa_output_device": 1,
                     "sample_rate": 44100,
                     "period_frames": 1024,
                     "periods": 2,
@@ -64,6 +102,7 @@ class AudioSettingsTests(unittest.TestCase):
                 },
             )
             self.assertEqual(result["loop_count"], 4)
+            self.assertEqual(result["alsa_output_device"], 1)
             self.assertTrue(result["direct_monitor"])
             self.assertTrue(path.is_file())
             self.assertIn('"loop_count": 4', path.read_text(encoding="utf-8"))
