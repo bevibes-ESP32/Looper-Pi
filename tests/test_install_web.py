@@ -84,6 +84,11 @@ class InstallWebTests(unittest.TestCase):
                 encoding="utf-8"
             ),
         )
+        transport_unit = (
+            ROOT / "systemd" / "looper-pi-transport.service"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("BindsTo=", transport_unit)
+        self.assertNotIn("PartOf=", transport_unit)
         self.assertNotIn(
             "After=default.target",
             (ROOT / "systemd" / "looper-pi-audio.service").read_text(

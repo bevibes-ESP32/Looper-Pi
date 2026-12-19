@@ -2,7 +2,6 @@
 Description=Looper Pi JACK transport coordinator
 Requires=looper-pi-audio.service
 After=looper-pi-audio.service
-PartOf=looper-pi-audio.service
 
 [Service]
 Type=simple

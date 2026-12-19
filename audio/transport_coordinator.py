@@ -50,12 +50,31 @@ class JackTransportProcess:
             ["jack_transport"],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
         )
         self._send("master")
         self._send(f"tempo {tempo}")
+
+    def process(self) -> subprocess.Popen[str] | None:
+        return self._process
+
+    def diagnostics(self) -> str:
+        if self._process is None:
+            return "jack_transport process is not started."
+        if self._process.poll() is not None:
+            stderr = ""
+            if self._process.stderr is not None:
+                try:
+                    stderr = self._process.stderr.read()
+                except (OSError, ValueError):
+                    pass
+            return (
+                f"jack_transport exited with code {self._process.returncode}"
+                + (f": {stderr.strip()}" if stderr.strip() else "")
+            )
+        return "jack_transport is running."
 
     def play(self) -> None:
         self._send("play")
@@ -77,6 +96,10 @@ class JackTransportProcess:
             self._process.wait(timeout=3.0)
         finally:
             self._process = None
+
+    def ensure_running(self) -> None:
+        if self._process is None or self._process.poll() is not None:
+            raise RuntimeError(self.diagnostics())
 
     def _send(self, command: str) -> None:
         if self._process is None or self._process.poll() is not None:
@@ -207,6 +230,10 @@ class TransportCoordinator:
     def _start_transport(self) -> dict[str, Any]:
         if self._query is None:
             raise RuntimeError("JACK transport is not ready.")
+        try:
+            self._transport.ensure_running()
+        except RuntimeError as exc:
+            raise RuntimeError(str(exc)) from exc
         with self._lock:
             running = self._transport_running
         if not running:
@@ -218,6 +245,10 @@ class TransportCoordinator:
     def _stop_transport(self) -> dict[str, Any]:
         if self._query is None:
             raise RuntimeError("JACK transport is not ready.")
+        try:
+            self._transport.ensure_running()
+        except RuntimeError as exc:
+            raise RuntimeError(str(exc)) from exc
         self._transport.stop()
         with self._lock:
             self._transport_running = False
@@ -385,6 +416,20 @@ class TransportCoordinator:
                 "bar": None,
                 "progress": 0.0,
             }
+        transport_diagnostics = self._transport.diagnostics()
+        if self._transport.process() is not None and self._transport.process().poll() is not None:
+            return {
+                "ok": False,
+                "error": transport_diagnostics,
+                "transport_running": False,
+                "drummer_active": drummer_active,
+                "active_loops": active_loops,
+                "pending": pending,
+                "tempo": tempo,
+                "meter": meter,
+                "bar": None,
+                "progress": 0.0,
+            }
         return {
             "ok": True,
             "transport_running": query["state"] in (
@@ -400,6 +445,7 @@ class TransportCoordinator:
             "frame_rate": int(query["frame_rate"]),
             "bar": position["bar"],
             "progress": position["progress"],
+            "diagnostics": transport_diagnostics,
         }
 
     def _stop_transport_if_idle(self) -> None:
