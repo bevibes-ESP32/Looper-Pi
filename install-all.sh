@@ -16,6 +16,7 @@ readonly INSTALLERS=(
 
 FORCE_REFRESH=false
 RESET_PROGRESS=false
+REPAIR=false
 ONLY_INSTALLER=""
 TEMP_DIR=""
 
@@ -34,6 +35,7 @@ Download, validate, and run Looper Pi installers in dependency order.
 
 Options:
   --only INSTALLER   Run one installer only (for example install-audio.sh).
+  --repair           Refresh installers and rerun every component from stage 1.
   --refresh          Download installers again instead of using the valid cache.
   --reset-progress   Start the full installation again from its first stage.
   -h, --help         Show this help.
@@ -188,6 +190,10 @@ while (($#)); do
             FORCE_REFRESH=true
             shift
             ;;
+        --repair)
+            REPAIR=true
+            shift
+            ;;
         --reset-progress)
             RESET_PROGRESS=true
             shift
@@ -212,6 +218,7 @@ command -v awk >/dev/null 2>&1 || fail "awk is required."
 mkdir -p -- "$STATE_DIR"
 
 if [[ -n "$ONLY_INSTALLER" ]]; then
+    [[ "$REPAIR" == false ]] || fail "--repair cannot be combined with --only."
     [[ "$RESET_PROGRESS" == false ]] || fail "--reset-progress cannot be combined with --only."
     if [[ "$FORCE_REFRESH" == true ]] || ! cache_matches_manifest "$ONLY_INSTALLER"; then
         download_installers "$ONLY_INSTALLER"
@@ -220,12 +227,17 @@ if [[ -n "$ONLY_INSTALLER" ]]; then
     exit 0
 fi
 
-if [[ "$RESET_PROGRESS" == true ]]; then
-    rm -f -- "$STAGE_FILE"
+if [[ "$REPAIR" == true ]]; then
+    FORCE_REFRESH=true
+    RESET_PROGRESS=true
 fi
 
 if [[ "$FORCE_REFRESH" == true ]] || ! cache_matches_manifest "${INSTALLERS[@]}"; then
     download_installers "${INSTALLERS[@]}"
+fi
+
+if [[ "$RESET_PROGRESS" == true ]]; then
+    rm -f -- "$STAGE_FILE"
 fi
 
 start_index=0

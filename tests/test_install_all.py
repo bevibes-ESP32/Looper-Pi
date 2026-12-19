@@ -27,6 +27,7 @@ class InstallAllTests(unittest.TestCase):
         self.bin_directory = self.root / "bin"
         self.bin_directory.mkdir()
         self.run_log = self.root / "ran-installers.log"
+        self.download_log = self.root / "downloaded-installers.log"
         self.fake_curl = self.bin_directory / "curl"
         self.fake_curl.write_text(
             """#!/usr/bin/env bash
@@ -42,6 +43,8 @@ while (($#)); do
 done
 [[ -n "$output" ]]
 name="${output##*/}"
+if [[ "${FAIL_DOWNLOAD:-}" == "$name" ]]; then exit 22; fi
+printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
 {
     printf '%s\\n' '#!/usr/bin/env bash' 'set -Eeuo pipefail'
     printf 'if [[ "${FAIL_INSTALLER:-}" == "%s" ]]; then exit 9; fi\\n' "$name"
@@ -59,6 +62,7 @@ name="${output##*/}"
                 "XDG_CACHE_HOME": str(self.root / "cache"),
                 "XDG_STATE_HOME": str(self.root / "state"),
                 "TEST_RUN_LOG": str(self.run_log),
+                "TEST_DOWNLOAD_LOG": str(self.download_log),
                 "PATH": os.pathsep.join(
                     (str(self.bin_directory), self.environment["PATH"])
                 ),
@@ -121,6 +125,52 @@ name="${output##*/}"
                 "install-drummer.sh",
                 "install-web.sh",
             ],
+        )
+
+    def test_repair_refreshes_and_reruns_every_stage(self):
+        initial_run = self.run_installer()
+        self.assertEqual(initial_run.returncode, 0, initial_run.stderr)
+        self.run_log.write_text("", encoding="utf-8")
+        self.download_log.write_text("", encoding="utf-8")
+
+        repair_run = self.run_installer("--repair")
+
+        expected_installers = [
+            "install-server.sh",
+            "install-audio.sh",
+            "install-transport.sh",
+            "install-looper.sh",
+            "install-drummer.sh",
+            "install-web.sh",
+        ]
+        self.assertEqual(repair_run.returncode, 0, repair_run.stderr)
+        self.assertEqual(
+            self.download_log.read_text(encoding="utf-8").splitlines(),
+            expected_installers,
+        )
+        self.assertEqual(
+            self.run_log.read_text(encoding="utf-8").splitlines(),
+            expected_installers,
+        )
+
+    def test_failed_repair_download_preserves_existing_progress(self):
+        initial_run = self.run_installer()
+        self.assertEqual(initial_run.returncode, 0, initial_run.stderr)
+        progress_file = (
+            Path(self.environment["XDG_STATE_HOME"])
+            / "looper-pi-install-all"
+            / "completed-stage"
+        )
+
+        repair_run = self.run_installer(
+            "--repair",
+            FAIL_DOWNLOAD="install-server.sh",
+        )
+
+        self.assertNotEqual(repair_run.returncode, 0)
+        self.assertEqual(
+            progress_file.read_text(encoding="utf-8").strip(),
+            "install-web.sh",
         )
 
     def test_manual_reboot_request_saves_checkpoint_and_pauses(self):

@@ -77,6 +77,11 @@ comme terminées. Tant que les autres modules ne sont pas implémentés, le mode
 complet s'arrête explicitement au précontrôle et ne prétend pas avoir installé
 le projet.
 
+L'option `--repair` retélécharge et valide tous les modules, réinitialise le
+point de reprise seulement après validation, puis relance chaque installateur
+dans l'ordre. Elle ne désinstalle pas les composants au préalable. Si le
+téléchargement échoue, l'ancien point de reprise reste disponible.
+
 Un module qui a terminé ses changements mais exige une déconnexion/reconnexion
 ou un redémarrage manuel peut renvoyer le code de sortie `75`. L'orchestrateur
 enregistre alors l'étape comme terminée, s'arrête sans redémarrer le Pi et

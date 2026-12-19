@@ -48,6 +48,9 @@ and a local-network web interface.
 - `install-all.sh` is the bootstrap/orchestrator. It downloads the themed
   installer modules from the project source, validates them, and runs them in
   dependency order with clear errors and safe resume behavior.
+- `install-all.sh --repair` refreshes and validates every installer module,
+  then reruns all stages from the beginning. Keep the prior resume checkpoint
+  if refreshing the modules fails.
 - Keep installation tasks separated into focused scripts such as
   `install-server.sh`, `install-audio.sh`, `install-transport.sh`,
   `install-looper.sh`, `install-drummer.sh`, and `install-web.sh`. The audio

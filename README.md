@@ -114,9 +114,16 @@ et l'état local pour reprendre après une étape réussie. Options disponibles 
 
 ```bash
 bash install-all.sh --help
+bash install-all.sh --repair
 bash install-all.sh --refresh
 bash install-all.sh --reset-progress
 ```
+
+`--repair` actualise et valide à nouveau tous les installateurs, puis relance
+toutes les étapes dans l'ordre depuis le début, même si l'installation était
+déjà marquée terminée. Il ne désinstalle pas d'abord les composants; chaque
+module réapplique sa configuration de manière relançable. Si le téléchargement
+ou la validation échoue, l'ancien point de reprise est conservé.
 
 L'installation sera relançable, signalera chaque échec et ne redémarrera pas
 automatiquement le Raspberry Pi. Si un redémarrage est nécessaire, l'installeur
