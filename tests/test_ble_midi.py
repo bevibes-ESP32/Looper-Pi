@@ -2,7 +2,9 @@
 
 import argparse
 import asyncio
+import json
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -21,6 +23,7 @@ from midi.ble_gateway import (
     MidiEvent,
     _control_drummer,
     _drummer_command_for_event,
+    append_midi_event,
     is_application_event,
     matches_ble_midi_device,
 )
@@ -132,6 +135,7 @@ async def _run_ble_monitor(args: argparse.Namespace) -> None:
                 packet,
                 response=response,
             )
+            append_midi_event(event, direction="TX")
             print(f"TX MIDI {_format_midi_event(event)}", flush=True)
             print(f"TX BLE  {packet.hex(' ')}", flush=True)
         else:
@@ -363,6 +367,17 @@ class BleMidiParserTests(unittest.TestCase):
 
 
 class BleMidiGatewayTests(unittest.IsolatedAsyncioTestCase):
+    def test_appends_midi_event_to_json_lines(self):
+        event = MidiEvent(123, "control_change", 10, 3, 127)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "midi-events.jsonl"
+            with patch("midi.ble_gateway.MIDI_LOG_PATH", path):
+                append_midi_event(event)
+            record = json.loads(path.read_text(encoding="utf-8"))
+
+        self.assertEqual(record["direction"], "RX")
+        self.assertEqual(record["channel"], 10)
+        self.assertEqual(record["data2"], 127)
     async def test_drummer_controls_load_the_osc_client_on_demand(self):
         played = asyncio.Event()
 

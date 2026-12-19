@@ -123,10 +123,16 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(
             [control for _, control, _ in client.calls],
             [
-                "state",
-                "state", "loop_pos", "loop_len",
-                "state", "loop_pos", "loop_len",
-                "state", "loop_pos", "loop_len",
+                "state", "in_peak_meter",
+                "out_peak_meter", "state", "in_peak_meter",
+                "out_peak_meter",
+                "loop_pos", "loop_len",
+                "state", "in_peak_meter",
+                "out_peak_meter",
+                "loop_pos", "loop_len",
+                "state", "in_peak_meter",
+                "out_peak_meter",
+                "loop_pos", "loop_len",
             ],
         )
         self.assertTrue(client.closed)
@@ -674,6 +680,22 @@ class WebServerTests(unittest.TestCase):
 
         self.assertEqual(result, result_payload)
         self.assertEqual(get_library.call_args.args, (124.0, "6/8"))
+
+    def test_midi_events_reads_json_lines_and_counts_invalid_lines(self):
+        handler = object.__new__(LooperRequestHandler)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "midi-events.jsonl"
+            path.write_text(
+                '{"direction":"RX","channel":10,"kind":"control_change","data1":3,"data2":127}\n'
+                "invalid\n",
+                encoding="utf-8",
+            )
+            with patch("web.server.MIDI_LOG_PATH", path):
+                result = handler._midi_events()
+
+        self.assertTrue(result["available"])
+        self.assertEqual(result["invalid_lines"], 1)
+        self.assertEqual(result["events"][0]["direction"], "RX")
 
     def test_drummer_midi_selection_saves_using_current_session_filters(self):
         handler = object.__new__(LooperRequestHandler)

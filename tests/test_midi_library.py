@@ -19,6 +19,8 @@ def _record(
     variation=1,
     bars=2,
     folder_tempo=80,
+    intensity=5,
+    intensity2=7,
 ):
     return {
         "path": (
@@ -31,6 +33,8 @@ def _record(
         "section": section,
         "variation": variation,
         "bar_count": bars,
+        "intensity": intensity,
+        "intensity2": intensity2,
         "tempo_bpm": tempo,
         "time_signature": meter,
     }
@@ -65,6 +69,8 @@ def _database_path(directory, records):
             TempoBPM REAL,
             TimeSignature TEXT,
             BarCount INTEGER,
+            Intensity INTEGER,
+            Intensity2 INTEGER,
             Section TEXT,
             Feel TEXT,
             FolderStyleTags TEXT,
@@ -79,8 +85,9 @@ def _database_path(directory, records):
             INSERT INTO MasterMidiFiles (
                 FileID, RelativePath, FileName, EntryName, LibraryName,
                 LibraryFormattedName, TempoBPM, TimeSignature, BarCount,
+                Intensity, Intensity2,
                 Section, Feel, FolderStyleTags, Genre
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 file_id,
@@ -92,6 +99,8 @@ def _database_path(directory, records):
                 record.get("tempo_bpm"),
                 record.get("time_signature"),
                 record.get("bar_count"),
+                record.get("intensity"),
+                record.get("intensity2"),
                 record.get("section"),
                 record.get("feel"),
                 json.dumps(record.get("style_tags", [])),
@@ -123,6 +132,8 @@ class MidiLibraryTests(unittest.TestCase):
         arrangement = result["arrangements"][0]
         self.assertEqual(arrangement["sections"]["INTRO"][1]["tempo_bpm"], 125.0)
         self.assertEqual(arrangement["sections"]["INTRO"][1]["bars"], 4)
+        self.assertEqual(arrangement["sections"]["INTRO"][0]["intensity"], 5)
+        self.assertEqual(arrangement["sections"]["INTRO"][0]["intensity2"], 7)
         self.assertEqual(len(arrangement["sections"]["VERSE"]), 2)
         self.assertEqual(arrangement["sections"]["FILL"][0]["name"], "Variation_01")
         self.assertEqual(result["styles"][0]["id"], "genre:rock")

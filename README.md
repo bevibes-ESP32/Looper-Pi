@@ -174,6 +174,10 @@ The first local control panel provides:
   user's private `~/.config/looper-pi/sooperlooper.json` configuration file.
 - ALSA full-duplex device selection, available mixer controls, and JACK sample
   rate/buffer configuration.
+- Optional direct monitoring from ALSA capture to JACK playback.
+- Per-loop input/output peak meters from SooperLooper.
+- An Audio-tab MIDI traffic panel for BLE MIDI RX events and an explicit TX
+  unavailable state when no MIDI transmission source is active.
 - Audio service status and configuration diagnostics.
 
 It is a responsive first version for phones, tablets, and desktop computers at

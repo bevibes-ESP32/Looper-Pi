@@ -171,6 +171,43 @@ class AudioRunnerTests(unittest.TestCase):
             route_calls,
         )
 
+    def test_direct_monitor_routes_capture_to_playback(self):
+        settings = {"loop_count": 1, "channels": 2, "direct_monitor": True}
+        ports = [
+            "system:capture_1",
+            "system:capture_2",
+            "system:playback_1",
+            "system:playback_2",
+            "sooperlooper:loop0_in_1",
+            "sooperlooper:loop0_in_2",
+            "sooperlooper:loop0_out_1",
+            "sooperlooper:loop0_out_2",
+        ]
+        command = run_audio.subprocess.CompletedProcess
+        with patch.object(
+            run_audio,
+            "_jack_command",
+            side_effect=[
+                command(["jack_lsp"], 0, stdout="\n".join(ports)),
+                command(["jack_lsp", "-c"], 0, stdout=""),
+                *[
+                    command(["jack_connect", "source", "destination"], 0, stdout="")
+                    for _ in range(6)
+                ],
+            ],
+        ) as jack_command:
+            run_audio.connect_audio_routes(settings)
+
+        route_calls = [call.args[0] for call in jack_command.call_args_list[2:]]
+        self.assertIn(
+            ["jack_connect", "system:capture_1", "system:playback_1"],
+            route_calls,
+        )
+        self.assertIn(
+            ["jack_connect", "system:capture_2", "system:playback_2"],
+            route_calls,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

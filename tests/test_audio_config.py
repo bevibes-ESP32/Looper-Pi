@@ -60,9 +60,11 @@ class AudioSettingsTests(unittest.TestCase):
                     "loop_count": 4,
                     "mixer_control": "",
                     "mixer_value": "",
+                    "direct_monitor": True,
                 },
             )
             self.assertEqual(result["loop_count"], 4)
+            self.assertTrue(result["direct_monitor"])
             self.assertTrue(path.is_file())
             self.assertIn('"loop_count": 4', path.read_text(encoding="utf-8"))
             self.assertEqual(list(path.parent.iterdir()), [path])

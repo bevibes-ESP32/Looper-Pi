@@ -20,6 +20,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "loop_count": 4,
     "mixer_control": "",
     "mixer_value": "",
+    "direct_monitor": False,
 }
 
 SAMPLE_RATES = (22050, 32000, 44100, 48000, 88200, 96000)
@@ -207,6 +208,9 @@ def validate_settings(settings: dict[str, Any], require_device: bool = True) -> 
         value = result[key]
         if not isinstance(value, str) or "\0" in value or len(value) > 128:
             raise AudioSettingsError(f"{key} must be a string of at most 128 characters.")
+
+    if not isinstance(result["direct_monitor"], bool):
+        raise AudioSettingsError("Direct monitoring must be a boolean.")
 
     if bool(result["mixer_control"]) != bool(result["mixer_value"]):
         raise AudioSettingsError("Select both an ALSA mixer control and its value.")

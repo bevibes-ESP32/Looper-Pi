@@ -198,6 +198,7 @@ function populateSettings(settings) {
   document.querySelector("#periods").value = String(settings.periods);
   document.querySelector("#channels").value = String(settings.channels);
   document.querySelector("#loop-count").value = String(settings.loop_count);
+  document.querySelector("#direct-monitor").checked = settings.direct_monitor === true;
   const loopSelect = document.querySelector("#option-loop");
   loopSelect.replaceChildren();
   for (let loop = 0; loop < settings.loop_count; loop += 1) {
@@ -369,6 +370,7 @@ function createLoopCard(loopIndex) {
   timelineTime.className = "loop-timeline-time";
   timeline.append(timelineLabel, timelineTime);
 
+  const meters = createLoopMeters();
   const mixControls = createLoopMixControls(loopIndex);
   const message = document.createElement("p");
   message.className = "loop-state loop-error";
@@ -391,9 +393,30 @@ function createLoopCard(loopIndex) {
     button.addEventListener("click", () => sendLoopCommand(loopIndex, action));
     actions.append(button);
   }
-  card.append(progressFill, heading, timeline, mixControls, message, actions);
+  card.append(progressFill, heading, timeline, meters, mixControls, message, actions);
   syncLoopMixControls(card);
   return card;
+}
+
+function createLoopMeters() {
+  const meters = document.createElement("section");
+  meters.className = "loop-level-meters";
+  meters.setAttribute("aria-label", "Loop input and output peak levels");
+  for (const name of ["input", "output"]) {
+    const meter = document.createElement("div");
+    meter.className = `loop-level-meter loop-${name}-meter`;
+    const label = document.createElement("span");
+    label.textContent = name === "input" ? "IN" : "OUT";
+    const gauge = document.createElement("progress");
+    gauge.max = "1";
+    gauge.value = "0";
+    gauge.setAttribute("aria-label", `Loop ${name} peak level`);
+    const value = document.createElement("output");
+    value.textContent = "--%";
+    meter.append(label, gauge, value);
+    meters.append(meter);
+  }
+  return meters;
 }
 
 function createLoopMixControls(loopIndex) {
@@ -520,6 +543,27 @@ function updateLoopCard(card, loop) {
     button.disabled = !serviceActive || loop.state === "Unavailable";
   }
   syncLoopMixControls(card, loop);
+  updateLoopMeters(card, loop);
+}
+
+function updateLoopMeters(card, loop) {
+  for (const [name, value] of [
+    ["input", loop.input_level],
+    ["output", loop.output_level],
+  ]) {
+    const meter = card.querySelector(`.loop-${name}-meter`);
+    const gauge = meter.querySelector("progress");
+    const label = meter.querySelector("output");
+    const level = typeof value === "number" && Number.isFinite(value)
+      ? Math.max(0, Math.min(value, 1))
+      : null;
+    gauge.value = level === null ? 0 : level;
+    gauge.setAttribute(
+      "aria-valuetext",
+      level === null ? `${name} level unavailable` : `${name} level ${Math.round(level * 100)} percent`,
+    );
+    label.textContent = level === null ? "--%" : `${Math.round(level * 100)}%`;
+  }
 }
 
 function progressFillScale(fill) {
@@ -779,6 +823,7 @@ async function refreshStatus() {
     if (systemError) showMessage(systemError, true);
     else showMessage("");
     renderLoops(status.loops);
+    void refreshMidiEvents();
     document.querySelector("#last-updated").textContent =
       `Last updated ${new Date().toLocaleTimeString()}`;
   } catch (error) {
@@ -789,6 +834,50 @@ async function refreshStatus() {
     updateSystemMeters(null);
     updateXrunMeter(null);
     showMessage(error.message, true);
+  }
+}
+
+async function refreshMidiEvents() {
+  const status = document.querySelector("#midi-traffic-status");
+  try {
+    const result = await request("/api/midi/events");
+    const groups = { RX: [], TX: [] };
+    for (const event of result.events || []) {
+      const direction = event.direction === "TX" ? "TX" : "RX";
+      groups[direction].push(event);
+    }
+    for (const direction of ["RX", "TX"]) {
+      const list = document.querySelector(`#midi-${direction.toLowerCase()}-list`);
+      list.replaceChildren();
+      const events = groups[direction].slice(-50).reverse();
+      if (events.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = direction === "TX"
+          ? "No MIDI TX source is active."
+          : "No MIDI RX events recorded.";
+        list.append(empty);
+        continue;
+      }
+      for (const event of events) {
+        const row = document.createElement("p");
+        row.className = "midi-event";
+        const message = event.kind === "control_change"
+          ? `CC ${event.data1}=${event.data2}`
+          : event.kind === "program_change"
+            ? `PC ${event.data1}`
+            : event.kind || "MIDI";
+        row.textContent = `CH ${event.channel} · ${message}`;
+        list.append(row);
+      }
+    }
+    status.textContent = result.error || (
+      result.invalid_lines
+        ? `${result.events.length} events · ${result.invalid_lines} invalid log lines`
+        : `${result.events.length} recorded events`
+    );
+  } catch (error) {
+    status.textContent = error.message;
   }
 }
 
@@ -1050,7 +1139,16 @@ function renderMidiSections(group, savedSelection, draft) {
       bars.textContent = Number.isInteger(variation.bars)
         ? `${variation.bars} ${variation.bars === 1 ? "bar" : "bars"}`
         : "Measures unknown";
-      label.append(checkbox, name, bars);
+      const intensity = document.createElement("small");
+      intensity.className = "drummer-midi-variation-intensity";
+      const intensityValues = [
+        variation.intensity,
+        variation.intensity2,
+      ].filter((value) => Number.isInteger(value));
+      intensity.textContent = intensityValues.length
+        ? `Intensity ${intensityValues.join(" / ")}`
+        : "Intensity unavailable";
+      label.append(checkbox, name, bars, intensity);
       list.append(label);
     });
     card.append(list);
@@ -1335,6 +1433,7 @@ async function persistSettings(event, includeAudioSettings) {
       periods: Number(document.querySelector("#periods").value),
       channels: Number(document.querySelector("#channels").value),
       loop_count: Number(document.querySelector("#loop-count").value),
+      direct_monitor: document.querySelector("#direct-monitor").checked,
       mixer_control: mixerControl,
       mixer_value: mixerControl ? mixerValue : "",
     };
@@ -1344,6 +1443,7 @@ async function persistSettings(event, includeAudioSettings) {
       loop_count: Number(document.querySelector("#loop-count").value),
     };
   }
+
   showMessage("Saving settings and restarting the audio engine...");
   try {
     const result = await request("/api/config", {

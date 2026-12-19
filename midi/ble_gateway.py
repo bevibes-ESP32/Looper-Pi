@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib
+import json
 import logging
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +24,12 @@ DEFAULT_DEVICE_NAME = "FBVtoMIDI"
 APPLICATION_CHANNELS = frozenset((2, 10))
 DRUMMER_CHANNEL = 10
 LOGGER = logging.getLogger("looperpi.midi.ble")
+MIDI_LOG_PATH = Path(
+    os.environ.get(
+        "LOOPER_PI_MIDI_LOG",
+        str(Path.home() / ".local" / "state" / "looper-pi" / "midi-events.jsonl"),
+    )
+).expanduser()
 
 
 @dataclass(frozen=True)
@@ -31,6 +39,20 @@ class MidiEvent:
     channel: int
     data1: int
     data2: int | None = None
+
+
+def append_midi_event(event: MidiEvent, direction: str = "RX") -> None:
+    record = {
+        "timestamp": event.timestamp_ms,
+        "direction": direction,
+        "kind": event.kind,
+        "channel": event.channel,
+        "data1": event.data1,
+        "data2": event.data2,
+    }
+    MIDI_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with MIDI_LOG_PATH.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 class BleMidiParser:
@@ -331,6 +353,10 @@ class BleMidiGateway:
                 self.event_queue.put_nowait(event)
             except asyncio.QueueFull:
                 LOGGER.error("MIDI event queue is full; event dropped: %s", event)
+            try:
+                append_midi_event(event)
+            except OSError as exc:
+                LOGGER.error("Could not append MIDI event to log: %s", exc)
 
     async def _wait_before_retry(self, delay: float) -> None:
         try:

@@ -74,6 +74,7 @@ def connect_audio_routes(settings: dict[str, object], timeout: float = 10.0) -> 
             connections[source_port].add(line.strip())
 
     routes: list[tuple[str, str]] = []
+    direct_monitor = bool(settings.get("direct_monitor"))
     for loop_index in range(loop_count):
         for channel in range(1, channels + 1):
             routes.append(
@@ -88,10 +89,19 @@ def connect_audio_routes(settings: dict[str, object], timeout: float = 10.0) -> 
                     f"system:playback_{channel}",
                 )
             )
+            if direct_monitor:
+                routes.append(
+                    (
+                        f"system:capture_{channel}",
+                        f"system:playback_{channel}",
+                    )
+                )
         if channels == 1 and "system:playback_2" in available_ports:
             routes.append(
                 (f"sooperlooper:loop{loop_index}_out_1", "system:playback_2")
             )
+            if direct_monitor:
+                routes.append(("system:capture_1", "system:playback_2"))
 
     for source, destination in routes:
         if (

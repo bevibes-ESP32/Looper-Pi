@@ -58,6 +58,12 @@ from web.jack_monitor import JackXrunMonitor
 WEB_ROOT = Path(__file__).resolve().parent / "static"
 SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
 SOOPERLOOPER_SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "sooperlooper.json"
+MIDI_LOG_PATH = Path(
+    os.environ.get(
+        "LOOPER_PI_MIDI_LOG",
+        str(Path.home() / ".local" / "state" / "looper-pi" / "midi-events.jsonl"),
+    )
+).expanduser()
 AUDIO_SERVICE = "looper-pi-audio.service"
 DRUMMER_SERVICE = "looper-pi-drummer.service"
 MAX_BODY_SIZE = 8192
@@ -485,7 +491,25 @@ def _looper_states(
                     "raw_state": raw_state,
                     "position": None,
                     "length": None,
+                    "input_level": None,
+                    "output_level": None,
                 }
+                try:
+                    loop_status["input_level"] = client.get_parameter(
+                        loop_index,
+                        "in_peak_meter",
+                        timeout=0.1,
+                    )
+                except (OSError, TimeoutError, ValueError, KeyError):
+                    pass
+                try:
+                    loop_status["output_level"] = client.get_parameter(
+                        loop_index,
+                        "out_peak_meter",
+                        timeout=0.1,
+                    )
+                except (OSError, TimeoutError, ValueError, KeyError):
+                    pass
                 if state_number in LOOP_TIMELINE_STATES:
                     try:
                         loop_status["position"] = client.get_parameter(
@@ -635,6 +659,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/status": self._status,
             "/api/config": self._config,
             "/api/audio/devices": self._devices,
+            "/api/midi/events": self._midi_events,
             "/api/looper/settings": self._loop_settings,
             "/api/looper/options": self._loop_options,
             "/api/drummer/options": self._drummer_options,
@@ -732,6 +757,34 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 card["mixer_controls"] = []
                 card["mixer_error"] = str(exc)
         return {"cards": cards}
+
+    def _midi_events(self) -> dict[str, Any]:
+        try:
+            lines = MIDI_LOG_PATH.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return {
+                "available": False,
+                "events": [],
+                "error": "MIDI event log is not available yet.",
+            }
+        except OSError as exc:
+            raise RuntimeError(f"Could not read MIDI event log: {exc}") from exc
+
+        events: list[dict[str, Any]] = []
+        invalid_lines = 0
+        for line in lines[-200:]:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                invalid_lines += 1
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        return {
+            "available": True,
+            "events": events,
+            "invalid_lines": invalid_lines,
+        }
 
     def _status(self) -> dict[str, Any]:
         settings = load_settings(SETTINGS_PATH)

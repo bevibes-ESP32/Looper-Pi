@@ -315,12 +315,35 @@
           <span>ALSA control value</span>
           <select id="mixer-value" name="mixer-value" disabled></select>
         </label>
+        <label class="field field-wide direct-monitor-field">
+          <input id="direct-monitor" name="direct-monitor" type="checkbox">
+          <span>Direct monitoring (capture to playback)</span>
+        </label>
         <div class="field field-wide actions">
           <button class="button button-primary" type="submit">Save and start audio</button>
           <button class="button button-secondary" id="stop-audio" type="button">Stop audio engine</button>
         </div>
       </form>
       <p class="settings-note">Changing these settings restarts the audio engine and clears loops currently in memory.</p>
+      <section class="midi-panel" aria-labelledby="midi-panel-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">BLE MIDI</p>
+            <h3 id="midi-panel-title">MIDI traffic</h3>
+          </div>
+          <p id="midi-traffic-status" class="muted">Waiting for MIDI events…</p>
+        </div>
+        <div class="midi-traffic-grid">
+          <section>
+            <h4>RX (received)</h4>
+            <div id="midi-rx-list" class="midi-event-list"></div>
+          </section>
+          <section>
+            <h4>TX (emitted)</h4>
+            <div id="midi-tx-list" class="midi-event-list"></div>
+          </section>
+        </div>
+      </section>
     </section>
     <p id="action-message" class="message global-message" aria-live="polite"></p>
   </main>

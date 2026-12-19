@@ -162,6 +162,8 @@ def _build_arrangements(records: list[Any]) -> tuple[dict[str, Any], ...]:
                 "name": Path(path).stem,
                 "variation": variation,
                 "bars": bars,
+                "intensity": record.get("intensity"),
+                "intensity2": record.get("intensity2"),
                 "tempo_bpm": record.get("tempo_bpm"),
                 "time_signature": signature,
             }
@@ -218,6 +220,8 @@ def _load_arrangements(database_path: Path) -> tuple[dict[str, Any], ...]:
                     TempoBPM,
                     TimeSignature,
                     BarCount,
+                    Intensity,
+                    Intensity2,
                     Section,
                     Feel,
                     FolderStyleTags,
@@ -275,6 +279,8 @@ def _load_arrangements(database_path: Path) -> tuple[dict[str, Any], ...]:
                         else None
                     ),
                     "bar_count": row["BarCount"],
+                    "intensity": row["Intensity"],
+                    "intensity2": row["Intensity2"],
                     "tempo_bpm": row["TempoBPM"],
                     "time_signature": row["TimeSignature"],
                 }
