@@ -2,7 +2,7 @@
 
 ## Objectif
 
-Repartir sur une base propre pour créer un looper autonome destiné à un
+Créer un looper autonome destiné à un
 Raspberry Pi 4 avec 2 Go de RAM et Raspberry Pi OS Lite. Le système combine
 JACK2, le transport JACK, SooperLooper, Hydrogen, MIDI sous Python et une
 interface web locale.
@@ -79,9 +79,3 @@ diagnostic clair si l'environnement n'est pas pris en charge.
 - Mettre à jour `README.md` quand les commandes, les étapes d'installation ou
   le comportement changent.
 
-## État de reprise
-
-Le dépôt a été vidé intentionnellement. Les répertoires et noms de fichiers
-conservés sont des points de départ, pas des implémentations. Les scripts
-d'installation sont vides et ne doivent pas être présentés ou exécutés comme
-un installeur fonctionnel avant leur réécriture et leurs tests.
