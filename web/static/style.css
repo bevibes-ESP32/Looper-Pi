@@ -556,7 +556,6 @@ select:focus-visible, input:focus-visible {
   color: var(--muted);
   font-size: 0.62rem;
 }
-.loop-sync-apply { width: 100%; }
 .loop-footswitch-buttons {
   display: grid;
   grid-template-columns: 1fr 0.7fr;

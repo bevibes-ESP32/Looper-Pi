@@ -127,20 +127,18 @@
           <p class="eyebrow">PERFORMANCE</p>
           <h2>Looper</h2>
         </div>
-        <span class="muted">Live loop status</span>
-      </div>
-      <div class="looper-controls">
-        <form id="loop-settings-form" class="loop-settings-form">
-          <label class="field loop-count-field">
-            <span>Loop count</span>
-            <select id="loop-count" name="loop-count">
-              <option>1</option><option>2</option><option>3</option><option>4</option>
-              <option>5</option><option>6</option><option>7</option><option>8</option>
-            </select>
-          </label>
-          <button class="button button-primary" type="submit">Apply loop count</button>
-        </form>
-        <p class="muted loop-settings-note">Applying starts or restarts audio and clears loops currently in memory.</p>
+        <div class="looper-heading-actions">
+          <span class="muted">Live loop status</span>
+          <form id="loop-settings-form" class="loop-settings-form">
+            <label class="field loop-count-field">
+              <span>Loop count</span>
+              <select id="loop-count" name="loop-count">
+                <option>1</option><option>2</option><option>3</option><option>4</option>
+                <option>5</option><option>6</option><option>7</option><option>8</option>
+              </select>
+            </label>
+          </form>
+        </div>
       </div>
       <div id="loops" class="loops-grid"></div>
     </section>
@@ -492,7 +490,7 @@
             <span>Quantize overdubs</span>
           </label>
           <label class="field options-toggle">
-            <input id="option-rel-sync" type="checkbox">
+            <input id="option-relative-sync" type="checkbox">
             <span>Relative sync</span>
           </label>
           <label class="field option-level">

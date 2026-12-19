@@ -113,7 +113,7 @@ TRACK_LOOPER_OPTIONS = (
     "sync",
     "playback_sync",
     "overdub_quantized",
-    "rel_sync",
+    "relative_sync",
     "feedback",
     "input_gain",
 )
@@ -362,7 +362,7 @@ def _validate_looper_options(
         "sync",
         "playback_sync",
         "overdub_quantized",
-        "rel_sync",
+        "relative_sync",
     ):
         if not isinstance(track_options[name], bool):
             raise RequestError(f"{name} must be a boolean.")
@@ -373,7 +373,7 @@ def _validate_looper_options(
         "sync": track_options["sync"],
         "playback_sync": track_options["playback_sync"],
         "overdub_quantized": track_options["overdub_quantized"],
-        "rel_sync": track_options["rel_sync"],
+        "relative_sync": track_options["relative_sync"],
     }
     for name in ("feedback", "input_gain"):
         value = track_options[name]
@@ -1011,7 +1011,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "sync",
             "playback_sync",
             "overdub_quantized",
-            "rel_sync",
+            "relative_sync",
         ):
             value = raw_track_options[name]
             if not math.isfinite(value):

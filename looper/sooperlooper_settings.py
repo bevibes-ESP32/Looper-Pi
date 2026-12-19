@@ -38,7 +38,7 @@ TRACK_CONTROLS = frozenset(
         "sync",
         "playback_sync",
         "overdub_quantized",
-        "rel_sync",
+        "relative_sync",
         "feedback",
         "input_gain",
         "wet",
@@ -105,7 +105,11 @@ def eighths_per_cycle(time_signature: str) -> int:
 
 
 def _validate_track(values: Any, partial: bool = False) -> dict[str, Any]:
-    if not isinstance(values, dict) or set(values) - TRACK_CONTROLS:
+    legacy_rel_sync = "rel_sync" in values if isinstance(values, dict) else False
+    if (
+        not isinstance(values, dict)
+        or set(values) - TRACK_CONTROLS - {"rel_sync"}
+    ):
         raise SooperLooperSettingsError("Saved per-loop SooperLooper settings are invalid.")
     if not partial and not values:
         raise SooperLooperSettingsError("Per-loop settings cannot be empty.")
@@ -121,12 +125,22 @@ def _validate_track(values: Any, partial: bool = False) -> dict[str, Any]:
         "sync",
         "playback_sync",
         "overdub_quantized",
-        "rel_sync",
+        "relative_sync",
     ):
         if name in values:
             if not isinstance(values[name], bool):
                 raise SooperLooperSettingsError(f"Saved {name} setting must be a boolean.")
             normalized[name] = values[name]
+    if legacy_rel_sync:
+        if "relative_sync" in values:
+            raise SooperLooperSettingsError(
+                "Saved per-loop settings contain both rel_sync and relative_sync."
+            )
+        if not isinstance(values["rel_sync"], bool):
+            raise SooperLooperSettingsError(
+                "Saved rel_sync setting must be a boolean."
+            )
+        normalized["relative_sync"] = values["rel_sync"]
     for name in ("feedback", "input_gain", "pan"):
         if name in values:
             normalized[name] = _number(values[name], name, 0, 1)

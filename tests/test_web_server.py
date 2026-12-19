@@ -47,7 +47,7 @@ class FakeLooperClient:
             "sync": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
             "playback_sync": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
             "overdub_quantized": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
-            "rel_sync": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
+            "relative_sync": {0: 0.0, 1: 1.0, 2: 0.0, 3: 0.0},
             "feedback": {0: 0.8, 1: 0.75, 2: 0.5, 3: 0.5},
             "input_gain": {0: 0.6, 1: 0.8, 2: 0.5, 3: 0.5},
         }
@@ -349,7 +349,7 @@ class WebServerTests(unittest.TestCase):
                     "sync": True,
                     "playback_sync": True,
                     "overdub_quantized": True,
-                    "rel_sync": True,
+                    "relative_sync": True,
                     "feedback": 0.75,
                     "input_gain": 0.8,
                 },
@@ -359,6 +359,35 @@ class WebServerTests(unittest.TestCase):
             client.global_calls,
             [("sync_source", 0.2)],
         )
+        self.assertTrue(client.closed)
+
+    def test_looper_options_surfaces_unavailable_relative_sync(self):
+        handler = object.__new__(LooperRequestHandler)
+        handler.path = "/api/looper/options?loop=1"
+        client = FakeLooperClient()
+        client.fail_on = (1, "relative_sync")
+        with (
+            patch("web.server._service_state", return_value={"state": "active"}),
+            patch("web.server.load_settings", return_value={"loop_count": 4}),
+            patch(
+                "web.server.load_sooperlooper_settings",
+                return_value={
+                    "global": {
+                        "tempo": 120.0,
+                        "sync_source": -1,
+                        "time_signature": "4/4",
+                    },
+                    "loops": {"1": {"relative_sync": True}},
+                },
+            ),
+            patch("web.server.SooperLooperOscClient", return_value=client),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Could not read SooperLooper options",
+            ):
+                handler._loop_options()
+
         self.assertTrue(client.closed)
 
     def test_looper_options_post_sets_global_and_per_loop_controls(self):
@@ -376,7 +405,7 @@ class WebServerTests(unittest.TestCase):
                 "sync": True,
                 "playback_sync": True,
                 "overdub_quantized": False,
-                "rel_sync": True,
+                "relative_sync": True,
                 "feedback": 0.9,
                 "input_gain": 0.7,
             },
@@ -416,7 +445,7 @@ class WebServerTests(unittest.TestCase):
                 (1, "sync", 1.0),
                 (1, "playback_sync", 1.0),
                 (1, "overdub_quantized", 0.0),
-                (1, "rel_sync", 1.0),
+                (1, "relative_sync", 1.0),
                 (1, "feedback", 0.9),
                 (1, "input_gain", 0.7),
             ],
@@ -437,7 +466,7 @@ class WebServerTests(unittest.TestCase):
                 "sync": False,
                 "playback_sync": False,
                 "overdub_quantized": False,
-                "rel_sync": False,
+                "relative_sync": False,
                 "feedback": 0.5,
                 "input_gain": 0.5,
             },
@@ -905,6 +934,7 @@ class WebServerTests(unittest.TestCase):
         audio_panel = body.split(b'id="panel-audio"', 1)[1].split(b"</section>", 1)[0]
         self.assertIn(b'id="loop-settings-form"', looper_panel)
         self.assertIn(b'id="loop-count"', looper_panel)
+        self.assertNotIn(b"Apply loop count", looper_panel)
         self.assertNotIn(b'id="loop-count"', audio_panel)
 
 

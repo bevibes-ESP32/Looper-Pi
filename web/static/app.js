@@ -438,8 +438,8 @@ async function loadLooperOptions(loopIndex) {
       options.track.playback_sync;
     document.querySelector("#option-overdub-quantized").checked =
       options.track.overdub_quantized;
-    document.querySelector("#option-rel-sync").checked =
-      options.track.rel_sync;
+    document.querySelector("#option-relative-sync").checked =
+      options.track.relative_sync;
     for (const [name, value] of [
       ["feedback", options.track.feedback],
       ["input-gain", options.track.input_gain],
@@ -484,7 +484,7 @@ async function saveLooperOptions(event) {
       sync: document.querySelector("#option-sync").checked,
       playback_sync: document.querySelector("#option-playback-sync").checked,
       overdub_quantized: document.querySelector("#option-overdub-quantized").checked,
-      rel_sync: document.querySelector("#option-rel-sync").checked,
+      relative_sync: document.querySelector("#option-relative-sync").checked,
       feedback: Number(document.querySelector("#option-feedback").value),
       input_gain: Number(document.querySelector("#option-input-gain").value),
     },
@@ -756,7 +756,7 @@ function createLoopSyncControls(loopIndex) {
     ["sync", "Sync"],
     ["playback_sync", "Playback sync"],
     ["overdub_quantized", "Quantized overdub"],
-    ["rel_sync", "Relative sync"],
+    ["relative_sync", "Relative sync"],
   ]) {
     const toggle = document.createElement("label");
     toggle.className = "loop-sync-toggle";
@@ -772,20 +772,14 @@ function createLoopSyncControls(loopIndex) {
   const status = document.createElement("p");
   status.className = "loop-sync-status";
   status.setAttribute("aria-live", "polite");
-  const apply = document.createElement("button");
-  apply.className = "button button-primary loop-sync-apply";
-  apply.type = "button";
-  apply.textContent = "Apply sync";
-  apply.addEventListener("click", () => {
-    void saveLoopSyncOptions(loopIndex);
-  });
 
-  controls.append(quantize, toggles, status, apply);
+  controls.append(quantize, toggles, status);
   for (const control of controls.querySelectorAll("input, select")) {
     control.addEventListener("change", () => {
       const card = controls.closest(".loop-card");
       card.dataset.syncDirty = "true";
       syncLoopSyncControls(card);
+      void saveLoopSyncOptions(loopIndex);
     });
   }
   return controls;
@@ -833,7 +827,9 @@ async function saveLoopSyncOptions(loopIndex) {
     round: card.querySelector('[data-sync-control="round"]').checked,
     sync: card.querySelector('[data-sync-control="sync"]').checked,
     playback_sync: card.querySelector('[data-sync-control="playback_sync"]').checked,
-    rel_sync: card.querySelector('[data-sync-control="rel_sync"]').checked,
+    relative_sync: card.querySelector(
+      '[data-sync-control="relative_sync"]',
+    ).checked,
     overdub_quantized: card.querySelector(
       '[data-sync-control="overdub_quantized"]',
     ).checked,
@@ -878,7 +874,6 @@ function syncLoopSyncControls(card) {
   const toggles = Array.from(
     card.querySelectorAll("[data-sync-control]"),
   );
-  const apply = card.querySelector(".loop-sync-apply");
   const status = card.querySelector(".loop-sync-status");
 
   if (
@@ -896,7 +891,6 @@ function syncLoopSyncControls(card) {
   const canEdit = serviceActive && !unavailable && Boolean(settings) && !saving;
   quantize.disabled = !canEdit;
   for (const toggle of toggles) toggle.disabled = !canEdit;
-  apply.disabled = !canEdit;
   if (!serviceActive) {
     status.textContent = "Start the audio engine to edit sync.";
   } else if (unavailable) {
@@ -907,8 +901,6 @@ function syncLoopSyncControls(card) {
     status.textContent = `Synchronization unavailable: ${error}`;
   } else if (saving) {
     status.textContent = "Applying synchronization…";
-  } else if (settings && card.dataset.syncDirty === "true") {
-    status.textContent = "Unapplied changes";
   } else if (settings) {
     status.textContent = "Synchronization ready";
   } else {
@@ -1046,7 +1038,7 @@ function updateLoopCard(card, loop) {
     syncSettings.quantize > 0
     || syncSettings.sync
     || syncSettings.playback_sync
-    || syncSettings.rel_sync
+    || syncSettings.relative_sync
   );
   const barCount = syncActive && hasTimeline
     ? barCountForLength(length)
@@ -2033,12 +2025,12 @@ async function saveAudioSettings(event) {
 }
 
 async function saveLoopSettings(event) {
-  await persistSettings(event, false);
+  await persistSettings(event, false, false);
 }
 
-async function persistSettings(event, includeAudioSettings) {
+async function persistSettings(event, includeAudioSettings, confirmRestart = true) {
   event.preventDefault();
-  if (serviceActive && !window.confirm(
+  if (confirmRestart && serviceActive && !window.confirm(
     "Restarting JACK and SooperLooper will stop the audio engine and clear loops currently in memory. Continue?",
   )) {
     return;
@@ -2136,7 +2128,7 @@ async function stopAudio() {
 async function initialize() {
   setupTabs();
   document.querySelector("#audio-form").addEventListener("submit", saveAudioSettings);
-  document.querySelector("#loop-settings-form").addEventListener("submit", saveLoopSettings);
+  document.querySelector("#loop-count").addEventListener("change", saveLoopSettings);
   document.querySelector("#looper-options-form").addEventListener("submit", saveLooperOptions);
   document.querySelector("#close-looper-options").addEventListener("click", () => {
     document.querySelector("#looper-options-dialog").close();

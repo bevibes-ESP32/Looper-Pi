@@ -43,7 +43,7 @@ class SooperLooperSettingsTests(unittest.TestCase):
                     "sync": True,
                     "playback_sync": True,
                     "overdub_quantized": False,
-                    "rel_sync": True,
+                    "relative_sync": True,
                     "feedback": 0.9,
                     "input_gain": 0.7,
                 },
@@ -64,7 +64,7 @@ class SooperLooperSettingsTests(unittest.TestCase):
                     "sync": True,
                     "playback_sync": True,
                     "overdub_quantized": False,
-                    "rel_sync": True,
+                    "relative_sync": True,
                     "feedback": 0.9,
                     "input_gain": 0.7,
                 },
@@ -87,6 +87,30 @@ class SooperLooperSettingsTests(unittest.TestCase):
 
             with self.assertRaises(SooperLooperSettingsError):
                 load_sooperlooper_settings(path)
+
+    def test_migrates_legacy_rel_sync_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sooperlooper.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "global": {
+                            "tempo": 120,
+                            "sync_source": -1,
+                            "time_signature": "4/4",
+                        },
+                        "loops": {"0": {"rel_sync": True}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            settings = load_sooperlooper_settings(path)
+
+        self.assertEqual(
+            settings["loops"]["0"],
+            {"relative_sync": True},
+        )
 
     def test_rejects_invalid_values_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
