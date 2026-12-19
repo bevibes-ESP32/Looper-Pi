@@ -681,6 +681,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/config": self._config,
             "/api/audio/devices": self._devices,
             "/api/looper/global": self._global_options,
+            "/api/transport": self._transport_status,
             "/api/midi/events": self._midi_events,
             "/api/looper/settings": self._loop_settings,
             "/api/looper/options": self._loop_options,
@@ -700,6 +701,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "/api/audio/service": self._audio_service,
             "/api/looper/global": self._save_global_options,
             "/api/xruns/reset": self._reset_xruns,
+            "/api/transport": self._transport_control,
             "/api/looper/command": self._looper_command,
             "/api/looper/settings": self._save_loop_settings,
             "/api/looper/options": self._save_loop_options,
@@ -824,6 +826,18 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
 
     def _reset_xruns(self) -> dict[str, Any]:
         return _reset_jack_xruns()
+
+    def _transport_status(self) -> dict[str, Any]:
+        return request_transport("status")
+
+    def _transport_control(self) -> dict[str, Any]:
+        payload = self._read_json()
+        action = payload.get("action")
+        if action not in ("start", "stop"):
+            raise RequestError("Transport action must be start or stop.")
+        return request_transport(
+            "start_transport" if action == "start" else "stop_transport"
+        )
 
     def _save_drummer_midi_selection(self) -> dict[str, Any]:
         payload = self._read_json()

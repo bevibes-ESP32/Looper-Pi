@@ -291,7 +291,71 @@ h2 { font-size: 1.42rem; font-weight: 680; letter-spacing: -0.035em; }
   border: 0;
   background: transparent;
 }
-
+.transport-timeline-panel {
+  display: grid;
+  grid-template-columns: auto 58px minmax(120px, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 230px;
+  margin-bottom: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.transport-controls { display: flex; gap: 5px; }
+.transport-icon-button {
+  display: grid;
+  width: 31px;
+  height: 31px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid #4c4e50;
+  border-radius: 4px;
+  background: #171819;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.78rem;
+}
+.transport-icon-button:hover:not(:disabled) {
+  border-color: var(--orange);
+  color: var(--orange);
+}
+.transport-icon-button:disabled { cursor: not-allowed; opacity: 0.45; }
+.transport-bar {
+  color: var(--orange);
+  font-size: 0.66rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+.transport-timeline { display: grid; gap: 3px; min-width: 0; }
+.transport-timeline-track {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border: 1px solid #4c4e50;
+  border-radius: 4px;
+  background:
+    linear-gradient(90deg, transparent 24.5%, #ffffff22 24.5%, #ffffff22 25.5%, transparent 25.5%),
+    linear-gradient(90deg, transparent 49.5%, #ffffff22 49.5%, #ffffff22 50.5%, transparent 50.5%),
+    linear-gradient(90deg, transparent 74.5%, #ffffff22 74.5%, #ffffff22 75.5%, transparent 75.5%),
+    #171819;
+}
+.transport-timeline-progress {
+  width: 0;
+  height: 100%;
+  background: var(--orange);
+  transition: width 80ms linear;
+}
+.transport-status {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.55rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tab-button {
   position: relative;
   min-width: 105px;
@@ -957,6 +1021,11 @@ select:disabled, input:disabled { opacity: 0.5; }
   .workspace-tabs-band .global-transport {
     width: 100%;
     margin-bottom: 8px;
+  }
+  .transport-timeline-panel {
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: auto 58px minmax(90px, 1fr);
   }
   .tab-button { flex: 1; min-width: 0; padding-inline: 8px; }
   .tab-panel { padding-top: 20px; }

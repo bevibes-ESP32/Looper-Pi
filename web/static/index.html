@@ -118,6 +118,24 @@
         <button id="global-tap-tempo" class="button button-secondary"
                 type="button" disabled>Tap Tempo</button>
       </form>
+      <section class="transport-timeline-panel" aria-label="JACK transport timeline">
+        <div class="transport-controls">
+          <button id="transport-play" class="transport-icon-button"
+                  type="button" aria-label="Start transport" disabled>▶</button>
+          <button id="transport-stop" class="transport-icon-button"
+                  type="button" aria-label="Stop transport" disabled>■</button>
+        </div>
+        <output id="transport-bar" class="transport-bar">BAR —</output>
+        <div class="transport-timeline">
+          <div id="transport-timeline" class="transport-timeline-track"
+               role="progressbar" aria-label="Position within current bar"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="transport-timeline-progress"
+                 class="transport-timeline-progress"></div>
+          </div>
+          <span id="transport-status" class="transport-status">Waiting for transport</span>
+        </div>
+      </section>
     </div>
 
     <section id="panel-looper" class="tab-panel is-active" role="tabpanel"

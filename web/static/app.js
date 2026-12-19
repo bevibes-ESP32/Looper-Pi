@@ -53,6 +53,7 @@ let optionsSaving = false;
 let loopRefreshInFlight = false;
 let systemRefreshInFlight = false;
 let midiRefreshInFlight = false;
+let transportRefreshInFlight = false;
 const loopMixSettings = new Map();
 const loopMixLoading = new Set();
 const loopMixErrors = new Map();
@@ -1476,6 +1477,55 @@ async function refreshSystemStatus() {
   }
 }
 
+async function refreshTransportStatus() {
+  if (transportRefreshInFlight) return;
+  transportRefreshInFlight = true;
+  try {
+    const status = await request("/api/transport");
+    const bar = document.querySelector("#transport-bar");
+    const timeline = document.querySelector("#transport-timeline");
+    const progress = document.querySelector("#transport-timeline-progress");
+    const statusLabel = document.querySelector("#transport-status");
+    const play = document.querySelector("#transport-play");
+    const stop = document.querySelector("#transport-stop");
+    const percent = Math.max(0, Math.min(1, Number(status.progress) || 0));
+    bar.textContent = `BAR ${status.bar || "—"}`;
+    progress.style.width = `${percent * 100}%`;
+    timeline.setAttribute("aria-valuenow", String(Math.round(percent * 100)));
+    statusLabel.textContent = status.transport_running
+      ? `${status.tempo} BPM · ${status.meter}`
+      : "Stopped";
+    play.disabled = status.transport_running;
+    stop.disabled = !status.transport_running;
+  } catch (_error) {
+    document.querySelector("#transport-status").textContent =
+      "Transport unavailable";
+    document.querySelector("#transport-play").disabled = true;
+    document.querySelector("#transport-stop").disabled = true;
+  } finally {
+    transportRefreshInFlight = false;
+  }
+}
+
+async function setTransport(action) {
+  try {
+    await request("/api/transport", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    await refreshTransportStatus();
+  } catch (error) {
+    document.querySelector("#transport-status").textContent = error.message;
+  }
+}
+
+function scheduleTransportRefresh() {
+  window.setTimeout(async () => {
+    await refreshTransportStatus();
+    scheduleTransportRefresh();
+  }, 250);
+}
+
 async function refreshMidiEvents() {
   if (midiRefreshInFlight) return;
   midiRefreshInFlight = true;
@@ -2215,6 +2265,12 @@ async function initialize() {
   document.querySelector("#global-tap-tempo").addEventListener("click", () => {
     void tapGlobalTempo();
   });
+  document.querySelector("#transport-play").addEventListener("click", () => {
+    void setTransport("start");
+  });
+  document.querySelector("#transport-stop").addEventListener("click", () => {
+    void setTransport("stop");
+  });
   document.querySelector("#reset-xruns").addEventListener("click", () => {
     void resetXrunCounter();
   });
@@ -2293,9 +2349,11 @@ async function initialize() {
     await refreshStatus();
     await refreshSystemStatus();
     await refreshMidiEvents();
+    await refreshTransportStatus();
     void scheduleLoopRefresh();
     void scheduleSystemRefresh();
     void scheduleMidiRefresh();
+    void scheduleTransportRefresh();
   } catch (error) {
     showMessage(error.message, true);
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
