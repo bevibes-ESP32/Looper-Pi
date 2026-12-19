@@ -50,15 +50,20 @@ let midiLibraryBusy = false;
 let serviceGeneration = 0;
 let optionsLoadGeneration = 0;
 let optionsSaving = false;
+let loopRefreshInFlight = false;
+let systemRefreshInFlight = false;
+let midiRefreshInFlight = false;
 const loopMixSettings = new Map();
 const loopMixLoading = new Set();
 const loopMixErrors = new Map();
 const loopMixSaving = new Set();
 const loopMixSaveTimers = new Map();
+const loopMixPending = new Set();
 const loopSyncSettings = new Map();
 const loopSyncLoading = new Set();
 const loopSyncErrors = new Map();
 const loopSyncSaving = new Set();
+const loopSyncPending = new Set();
 
 function shuffleLoopPalette(palette) {
   for (let index = palette.length - 1; index > 0; index -= 1) {
@@ -819,7 +824,11 @@ async function saveLoopSyncOptions(loopIndex) {
   const card = document.querySelector(
     `.loop-card[data-loop-index="${loopIndex}"]`,
   );
-  if (!settings || !card || loopSyncSaving.has(loopIndex)) return;
+  if (!settings || !card) return;
+  if (loopSyncSaving.has(loopIndex)) {
+    loopSyncPending.add(loopIndex);
+    return;
+  }
   const quantize = Number(card.querySelector(".loop-sync-quantize-select").value);
   const track = {
     ...settings,
@@ -860,6 +869,9 @@ async function saveLoopSyncOptions(loopIndex) {
   } finally {
     loopSyncSaving.delete(loopIndex);
     syncLoopSyncControls(card);
+    if (loopSyncPending.delete(loopIndex)) {
+      void saveLoopSyncOptions(loopIndex);
+    }
   }
 }
 
@@ -1333,7 +1345,11 @@ async function loadLoopSettings(loopIndex) {
 
 async function saveLoopMixSettings(loopIndex) {
   const card = document.querySelector(`.loop-card[data-loop-index="${loopIndex}"]`);
-  if (!card || !loopMixSettings.has(loopIndex) || loopMixSaving.has(loopIndex)) return;
+  if (!card || !loopMixSettings.has(loopIndex)) return;
+  if (loopMixSaving.has(loopIndex)) {
+    loopMixPending.add(loopIndex);
+    return;
+  }
   const pan = Number(card.querySelector(".loop-pan-knob").getAttribute("aria-valuenow"));
   const wet = Number(card.querySelector(".loop-volume").value);
   const generation = serviceGeneration;
@@ -1358,6 +1374,9 @@ async function saveLoopMixSettings(loopIndex) {
     if (generation === serviceGeneration) {
       loopMixSaving.delete(loopIndex);
       syncLoopMixControls(card);
+      if (loopMixPending.delete(loopIndex)) {
+        void saveLoopMixSettings(loopIndex);
+      }
     }
   }
 
@@ -1374,6 +1393,8 @@ function queueLoopMixSave(loopIndex) {
 }
 
 async function refreshStatus() {
+  if (loopRefreshInFlight) return;
+  loopRefreshInFlight = true;
   try {
     const status = await request("/api/status");
     const serviceState = status.audio_service.state.toLowerCase();
@@ -1389,6 +1410,50 @@ async function refreshStatus() {
             : serviceState === "deactivating"
               ? { label: "Stopping", state: "unknown" }
               : { label: "Unknown", state: "unknown" };
+    setHeaderStatus("looper", looperStatus);
+    const systemError = status.audio_service.error;
+    if (systemError) showMessage(systemError, true);
+    else showMessage("");
+    renderLoops(status.loops);
+    document.querySelector("#last-updated").textContent =
+      `Last updated ${new Date().toLocaleTimeString()}`;
+  } catch (error) {
+    setAudioServiceState("unknown");
+    setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
+    showMessage(error.message, true);
+  } finally {
+    loopRefreshInFlight = false;
+  }
+}
+
+function scheduleLoopRefresh() {
+  window.setTimeout(async () => {
+    await refreshStatus();
+    scheduleLoopRefresh();
+  }, STATUS_REFRESH_INTERVAL_MS);
+}
+
+function scheduleSystemRefresh() {
+  window.setTimeout(async () => {
+    await refreshSystemStatus();
+    scheduleSystemRefresh();
+  }, 5000);
+}
+
+function scheduleMidiRefresh() {
+  window.setTimeout(async () => {
+    await refreshMidiEvents();
+    scheduleMidiRefresh();
+  }, 3000);
+}
+
+async function refreshSystemStatus() {
+  if (systemRefreshInFlight) return;
+  systemRefreshInFlight = true;
+  try {
+    const status = await request("/api/system");
+    const serviceState = status.audio_service.state.toLowerCase();
+    setAudioServiceState(serviceState);
     const jackState = status.jack.state.toLowerCase();
     const jackStatus = jackState.includes("started")
       ? { label: "Running", state: "running" }
@@ -1397,30 +1462,23 @@ async function refreshStatus() {
         : jackState === "unknown"
           ? { label: "Unknown", state: "unknown" }
           : { label: status.jack.state, state: "unknown" };
-    setHeaderStatus("looper", looperStatus);
     updateDrummerService(status.drummer_service);
     setHeaderStatus("jack", jackStatus);
     updateSystemMeters(status.system_resources);
     updateXrunMeter(status.xruns);
-    const systemError = status.audio_service.error || status.jack.error;
-    if (systemError) showMessage(systemError, true);
-    else showMessage("");
-    renderLoops(status.loops);
-    void refreshMidiEvents();
-    document.querySelector("#last-updated").textContent =
-      `Last updated ${new Date().toLocaleTimeString()}`;
   } catch (error) {
-    setAudioServiceState("unknown");
-    setHeaderStatus("looper", { label: "Unknown", state: "unknown" });
     updateDrummerService({ state: "unknown", error: error.message });
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     updateSystemMeters(null);
     updateXrunMeter(null);
-    showMessage(error.message, true);
+  } finally {
+    systemRefreshInFlight = false;
   }
 }
 
 async function refreshMidiEvents() {
+  if (midiRefreshInFlight) return;
+  midiRefreshInFlight = true;
   const status = document.querySelector("#midi-traffic-status");
   try {
     const result = await request("/api/midi/events");
@@ -1461,6 +1519,8 @@ async function refreshMidiEvents() {
     );
   } catch (error) {
     status.textContent = error.message;
+  } finally {
+    midiRefreshInFlight = false;
   }
 }
 
@@ -1472,6 +1532,7 @@ function setAudioServiceState(state) {
     loopSyncLoading.clear();
     loopSyncErrors.clear();
     loopSyncSaving.clear();
+    loopSyncPending.clear();
     for (const card of document.querySelectorAll(".loop-card")) {
       card.dataset.syncLoaded = "false";
       card.dataset.syncDirty = "false";
@@ -1491,6 +1552,7 @@ function resetLoopMixSettings() {
   loopMixLoading.clear();
   loopMixErrors.clear();
   loopMixSaving.clear();
+  loopMixPending.clear();
   for (const timer of loopMixSaveTimers.values()) window.clearTimeout(timer);
   loopMixSaveTimers.clear();
   for (const card of document.querySelectorAll(".loop-card")) {
@@ -2229,7 +2291,11 @@ async function initialize() {
     await loadDevices(result.settings);
     await loadDrummerOptions();
     await refreshStatus();
-    window.setInterval(refreshStatus, STATUS_REFRESH_INTERVAL_MS);
+    await refreshSystemStatus();
+    await refreshMidiEvents();
+    void scheduleLoopRefresh();
+    void scheduleSystemRefresh();
+    void scheduleMidiRefresh();
   } catch (error) {
     showMessage(error.message, true);
     setHeaderStatus("looper", { label: "Unknown", state: "unknown" });

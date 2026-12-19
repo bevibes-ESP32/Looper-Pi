@@ -3,56 +3,63 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.util
+import os
 import threading
 from typing import Any
 
-JACK_NO_START_SERVER = 1
-JackXrunCallback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
-JackShutdownCallback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+DEFAULT_XRUN_LIBRARY_PATH = "/opt/looper-pi/web/liblooper_jack_xrun.so"
 
 
 class JackXrunMonitor:
-    def __init__(self) -> None:
-        library_name = ctypes.util.find_library("jack") or "libjack.so.0"
-        self._jack = ctypes.CDLL(library_name)
-        self._jack.jack_client_open.argtypes = [
+    def __init__(self, library_path: str | None = None) -> None:
+        path = library_path or os.environ.get(
+            "LOOPER_PI_JACK_XRUN_LIBRARY",
+            DEFAULT_XRUN_LIBRARY_PATH,
+        )
+        self._jack = ctypes.CDLL(path)
+        self._jack.looper_xrun_create.argtypes = [
             ctypes.c_char_p,
-            ctypes.c_uint,
-            ctypes.POINTER(ctypes.c_uint),
+            ctypes.c_size_t,
         ]
-        self._jack.jack_client_open.restype = ctypes.c_void_p
-        self._jack.jack_set_xrun_callback.argtypes = [
+        self._jack.looper_xrun_create.restype = ctypes.c_void_p
+        self._jack.looper_xrun_status.argtypes = [
             ctypes.c_void_p,
-            JackXrunCallback,
-            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_char_p,
+            ctypes.c_size_t,
         ]
-        self._jack.jack_set_xrun_callback.restype = ctypes.c_int
-        self._jack.jack_on_shutdown.argtypes = [
-            ctypes.c_void_p,
-            JackShutdownCallback,
-            ctypes.c_void_p,
-        ]
-        self._jack.jack_on_shutdown.restype = None
-        self._jack.jack_activate.argtypes = [ctypes.c_void_p]
-        self._jack.jack_activate.restype = ctypes.c_int
-        self._jack.jack_client_close.argtypes = [ctypes.c_void_p]
-        self._jack.jack_client_close.restype = ctypes.c_int
-
+        self._jack.looper_xrun_status.restype = ctypes.c_int
+        self._jack.looper_xrun_reset.argtypes = [ctypes.c_void_p]
+        self._jack.looper_xrun_reset.restype = ctypes.c_int
+        self._jack.looper_xrun_destroy.argtypes = [ctypes.c_void_p]
+        self._jack.looper_xrun_destroy.restype = None
         self._lock = threading.Lock()
-        self._client: int | None = None
-        self._count = 0
-        self._xrun_callback = JackXrunCallback(self._on_xrun)
-        self._shutdown_callback = JackShutdownCallback(self._on_shutdown)
+        error = ctypes.create_string_buffer(256)
+        self._monitor = self._jack.looper_xrun_create(error, len(error))
+        if not self._monitor:
+            raise RuntimeError(error.value.decode("utf-8", errors="replace"))
 
     def status(self, jack_running: bool) -> dict[str, Any]:
         if not jack_running:
             return {"count": None, "error": "JACK is not running."}
         try:
             with self._lock:
-                if self._client is None:
-                    self._start_client()
-                return {"count": self._count, "scope": "Since monitor connected"}
+                count = ctypes.c_uint64()
+                error = ctypes.create_string_buffer(256)
+                result = self._jack.looper_xrun_status(
+                    self._monitor,
+                    ctypes.byref(count),
+                    error,
+                    len(error),
+                )
+                if result != 0:
+                    raise RuntimeError(
+                        error.value.decode("utf-8", errors="replace")
+                    )
+                return {
+                    "count": int(count.value),
+                    "scope": "Since monitor connected",
+                }
         except OSError as exc:
             return {"count": None, "error": str(exc)}
         except RuntimeError as exc:
@@ -60,38 +67,13 @@ class JackXrunMonitor:
 
     def reset(self) -> int:
         with self._lock:
-            self._count = 0
-            return self._count
+            result = self._jack.looper_xrun_reset(self._monitor)
+            if result != 0:
+                raise RuntimeError("Could not reset JACK xrun counter.")
+            return 0
 
-    def _start_client(self) -> None:
-        jack_status = ctypes.c_uint()
-        client = self._jack.jack_client_open(
-            b"LooperPiXrunMonitor",
-            JACK_NO_START_SERVER,
-            ctypes.byref(jack_status),
-        )
-        if not client:
-            raise RuntimeError(
-                f"Could not connect the JACK xrun monitor (status {jack_status.value})."
-            )
-
-        if self._jack.jack_set_xrun_callback(
-            client,
-            self._xrun_callback,
-            None,
-        ) != 0:
-            self._jack.jack_client_close(client)
-            raise RuntimeError("Could not register the JACK xrun callback.")
-
-        self._jack.jack_on_shutdown(client, self._shutdown_callback, None)
-        if self._jack.jack_activate(client) != 0:
-            self._jack.jack_client_close(client)
-            raise RuntimeError("Could not activate the JACK xrun monitor.")
-        self._client = client
-
-    def _on_xrun(self, _argument: int) -> int:
-        self._count += 1
-        return 0
-
-    def _on_shutdown(self, _argument: int) -> None:
-        self._client = None
+    def close(self) -> None:
+        with self._lock:
+            if self._monitor:
+                self._jack.looper_xrun_destroy(self._monitor)
+                self._monitor = None

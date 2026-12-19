@@ -1,5 +1,6 @@
 import socket
 import struct
+import threading
 import unittest
 from urllib.parse import urlparse
 
@@ -7,6 +8,7 @@ from looper.sooperlooper import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     SooperLooperOscClient,
+    SooperLooperMonitor,
     decode_osc_message,
     encode_osc_message,
 )
@@ -153,6 +155,73 @@ class SooperLooperOscClientTests(unittest.TestCase):
         client.close()
 
         self.assertTrue(transport.closed)
+
+    def test_register_auto_update_sends_documented_osc_message(self):
+        transport = FakeDatagramTransport()
+        client = SooperLooperOscClient(transport=transport)
+
+        client.register_auto_update(
+            1,
+            "state",
+            100,
+            "osc.udp://127.0.0.1:12345",
+            "/looper/update",
+        )
+
+        packet, _address = transport.datagrams[0]
+        self.assertEqual(
+            decode_osc_message(packet),
+            (
+                "/sl/1/register_auto_update",
+                ("state", 100, "osc.udp://127.0.0.1:12345", "/looper/update"),
+            ),
+        )
+
+
+class SooperLooperMonitorTests(unittest.TestCase):
+    def test_registers_all_loop_controls(self):
+        class FakeMonitorClient:
+            def __init__(self):
+                self.calls = []
+
+            def register_auto_update(
+                self,
+                loop_index,
+                control,
+                interval_ms,
+                return_url,
+                return_path,
+            ):
+                self.calls.append(
+                    (loop_index, control, interval_ms, return_url, return_path)
+                )
+
+        monitor = object.__new__(SooperLooperMonitor)
+        monitor._loop_count = 2
+        monitor._interval_ms = 100
+        monitor._return_url = "osc.udp://127.0.0.1:12345"
+        monitor._return_path = "/looper/update"
+        monitor._client = FakeMonitorClient()
+        monitor._registration_lock = threading.Lock()
+
+        monitor._register()
+
+        self.assertEqual(
+            [
+                (loop_index, control)
+                for loop_index, control, *_rest in monitor._client.calls
+            ],
+            [
+                (0, "state"),
+                (0, "loop_pos"),
+                (0, "loop_len"),
+                (0, "out_peak_meter"),
+                (1, "state"),
+                (1, "loop_pos"),
+                (1, "loop_len"),
+                (1, "out_peak_meter"),
+            ],
+        )
 
 
 if __name__ == "__main__":

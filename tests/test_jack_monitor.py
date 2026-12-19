@@ -1,3 +1,4 @@
+import ctypes
 import unittest
 from unittest.mock import patch
 
@@ -16,69 +17,43 @@ class FakeCFunction:
 
 class FakeJackLibrary:
     def __init__(self):
-        self.xrun_callback = None
-        self.shutdown_callback = None
-        self.closed_clients = []
-        self.open_calls = 0
-        self.jack_client_open = FakeCFunction(self._open)
-        self.jack_set_xrun_callback = FakeCFunction(self._set_xrun_callback)
-        self.jack_on_shutdown = FakeCFunction(self._set_shutdown_callback)
-        self.jack_activate = FakeCFunction(lambda _client: 0)
-        self.jack_client_close = FakeCFunction(self.closed_clients.append)
+        self.count = 0
+        self.destroyed = False
+        self.looper_xrun_create = FakeCFunction(self._create)
+        self.looper_xrun_status = FakeCFunction(self._status)
+        self.looper_xrun_reset = FakeCFunction(self._reset)
+        self.looper_xrun_destroy = FakeCFunction(self._destroy)
 
-    def _open(self, _name, _options, _status):
-        self.open_calls += 1
+    def _create(self, error, size):
+        ctypes.memmove(error, b"native monitor ready\0", 21)
         return 123
 
-    def _set_xrun_callback(self, _client, callback, _argument):
-        self.xrun_callback = callback
+    def _status(self, _monitor, count, error, size):
+        count._obj.value = self.count
+        ctypes.memmove(error, b"\0", 1)
         return 0
 
-    def _set_shutdown_callback(self, _client, callback, _argument):
-        self.shutdown_callback = callback
+    def _reset(self, _monitor):
+        self.count = 0
+        return 0
+
+    def _destroy(self, _monitor):
+        self.destroyed = True
 
 
 class JackXrunMonitorTests(unittest.TestCase):
-    def test_counts_xrun_callbacks_and_reconnects_without_resetting_count(self):
+    def test_reads_and_resets_native_xrun_count(self):
         library = FakeJackLibrary()
         with patch("web.jack_monitor.ctypes.CDLL", return_value=library):
             monitor = JackXrunMonitor()
 
         self.assertEqual(monitor.status(jack_running=False)["count"], None)
-        self.assertEqual(library.open_calls, 0)
-
-        first_status = monitor.status(jack_running=True)
-        library.xrun_callback(None)
-        library.xrun_callback(None)
-        self.assertEqual(first_status["count"], 0)
+        library.count = 2
         self.assertEqual(monitor.status(jack_running=True)["count"], 2)
-
-        library.shutdown_callback(None)
-        self.assertEqual(monitor.status(jack_running=True)["count"], 2)
-        self.assertEqual(library.open_calls, 2)
-
-    def test_reset_clears_xrun_count(self):
-        library = FakeJackLibrary()
-        with patch("web.jack_monitor.ctypes.CDLL", return_value=library):
-            monitor = JackXrunMonitor()
-        monitor.status(jack_running=True)
-        library.xrun_callback(None)
-        library.xrun_callback(None)
-
         self.assertEqual(monitor.reset(), 0)
         self.assertEqual(monitor.status(jack_running=True)["count"], 0)
-
-    def test_closes_client_when_xrun_callback_cannot_be_registered(self):
-        library = FakeJackLibrary()
-        library.jack_set_xrun_callback = FakeCFunction(lambda *_arguments: 1)
-        with patch("web.jack_monitor.ctypes.CDLL", return_value=library):
-            monitor = JackXrunMonitor()
-
-        status = monitor.status(jack_running=True)
-
-        self.assertIsNone(status["count"])
-        self.assertIn("register the JACK xrun callback", status["error"])
-        self.assertEqual(library.closed_clients, [123])
+        monitor.close()
+        self.assertTrue(library.destroyed)
 
 
 if __name__ == "__main__":

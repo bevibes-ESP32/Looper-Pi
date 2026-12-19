@@ -33,7 +33,7 @@ from looper.audio import (
     save_settings,
     validate_mixer_setting,
 )
-from looper.sooperlooper import SooperLooperOscClient
+from looper.sooperlooper import SooperLooperMonitor, SooperLooperOscClient
 from looper.sooperlooper_settings import (
     JACK_SYNC_SOURCE,
     SooperLooperSettingsError,
@@ -75,6 +75,8 @@ _previous_cpu_counters: tuple[int, ...] | None = None
 _previous_cpu_sample_time: float | None = None
 _last_cpu_percent: float | None = None
 _jack_xrun_monitor: JackXrunMonitor | None = None
+_looper_monitor: SooperLooperMonitor | None = None
+_looper_monitor_lock = threading.Lock()
 LOOP_STATES = {
     -1: "Unknown",
     0: "Off",
@@ -490,9 +492,18 @@ def _looper_states(
             for loop_index in range(loop_count)
         ]
 
-    loops: list[dict[str, Any]] = []
+    global _looper_monitor
     try:
-        client = SooperLooperOscClient()
+        with _looper_monitor_lock:
+            if (
+                _looper_monitor is None
+                or _looper_monitor.loop_count != loop_count
+            ):
+                if _looper_monitor is not None:
+                    _looper_monitor.close()
+                _looper_monitor = SooperLooperMonitor(loop_count)
+                _looper_monitor.start()
+            monitor = _looper_monitor
     except OSError as exc:
         return [
             {
@@ -505,63 +516,46 @@ def _looper_states(
             for loop_index in range(loop_count)
         ]
     try:
-        for loop_index in range(loop_count):
-            try:
-                raw_state = client.get_parameter(loop_index, "state", timeout=0.2)
-                state_number = round(raw_state)
-                state = LOOP_STATES.get(state_number, "Unknown")
-                loop_status: dict[str, Any] = {
+        snapshots = monitor.snapshot()
+    except (OSError, TimeoutError, ValueError) as exc:
+        return [
+            {
+                "index": loop_index,
+                "state": "Unavailable",
+                "error": str(exc),
+                "position": None,
+                "length": None,
+            }
+            for loop_index in range(loop_count)
+        ]
+
+    loops: list[dict[str, Any]] = []
+    for loop_index, snapshot in enumerate(snapshots):
+        raw_state = snapshot["state"]
+        if raw_state is None:
+            loops.append(
+                {
                     "index": loop_index,
-                    "state": state,
-                    "raw_state": raw_state,
+                    "state": "Unavailable",
+                    "error": "Waiting for SooperLooper state updates.",
                     "position": None,
                     "length": None,
-                    "input_level": None,
-                    "output_level": None,
                 }
-                try:
-                    loop_status["input_level"] = client.get_parameter(
-                        loop_index,
-                        "in_peak_meter",
-                        timeout=0.1,
-                    )
-                except (OSError, TimeoutError, ValueError, KeyError):
-                    pass
-                try:
-                    loop_status["output_level"] = client.get_parameter(
-                        loop_index,
-                        "out_peak_meter",
-                        timeout=0.1,
-                    )
-                except (OSError, TimeoutError, ValueError, KeyError):
-                    pass
-                if state_number in LOOP_TIMELINE_STATES:
-                    try:
-                        loop_status["position"] = client.get_parameter(
-                            loop_index,
-                            "loop_pos",
-                            timeout=0.2,
-                        )
-                        loop_status["length"] = client.get_parameter(
-                            loop_index,
-                            "loop_len",
-                            timeout=0.2,
-                        )
-                    except (OSError, TimeoutError, ValueError) as exc:
-                        loop_status["timeline_error"] = str(exc)
-                loops.append(loop_status)
-            except (OSError, TimeoutError, ValueError) as exc:
-                loops.append(
-                    {
-                        "index": loop_index,
-                        "state": "Unavailable",
-                        "error": str(exc),
-                        "position": None,
-                        "length": None,
-                    }
-                )
-    finally:
-        client.close()
+            )
+            continue
+        state_number = round(raw_state)
+        loop_status: dict[str, Any] = {
+            "index": loop_index,
+            "state": LOOP_STATES.get(state_number, "Unknown"),
+            "raw_state": raw_state,
+            "position": snapshot["loop_pos"],
+            "length": snapshot["loop_len"],
+            "output_level": snapshot["out_peak_meter"],
+        }
+        if state_number not in LOOP_TIMELINE_STATES:
+            loop_status["position"] = None
+            loop_status["length"] = None
+        loops.append(loop_status)
     return loops
 
 
@@ -682,6 +676,7 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
 
         routes = {
             "/api/status": self._status,
+            "/api/system": self._system_status,
             "/api/config": self._config,
             "/api/audio/devices": self._devices,
             "/api/looper/global": self._global_options,
@@ -883,17 +878,24 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
     def _status(self) -> dict[str, Any]:
         settings = load_settings(SETTINGS_PATH)
         service = _service_state()
-        jack = _jack_state()
         loops = _looper_states(
             settings["loop_count"],
             audio_active=service["state"] == "active",
         )
         return {
             "audio_service": service,
+            "loops": loops,
+        }
+
+    def _system_status(self) -> dict[str, Any]:
+        settings = load_settings(SETTINGS_PATH)
+        service = _service_state()
+        jack = _jack_state()
+        return {
+            "audio_service": service,
             "drummer_service": _drummer_service_state(),
             "jack": jack,
             "xruns": _jack_xruns(jack),
-            "loops": loops,
             "system_resources": _system_resources(),
             "settings": settings,
         }

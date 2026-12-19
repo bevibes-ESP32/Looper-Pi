@@ -67,7 +67,7 @@ if [[ ! -t 0 ]]; then
     fail "Run this installer from an interactive Raspberry Pi terminal."
 fi
 
-for command_name in apt-get bash cp dirname grep id install loginctl mkdir mktemp mv python3 rm sudo systemctl tr; do
+for command_name in apt-get bash cp dirname grep id install loginctl mkdir mktemp mv python3 rm sudo systemctl tr cc; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
         fail "Required command not found: $command_name"
     fi
@@ -149,11 +149,18 @@ fetch_file "drummer/catalog.py" "def build_catalog"
 fetch_file "drummer/midi_library.py" "def get_midi_library"
 fetch_file "web/server.py" "class LooperRequestHandler"
 fetch_file "web/jack_monitor.py" "class JackXrunMonitor"
+fetch_file "web/jack_xrun.c" "looper_xrun_create"
 fetch_file "web/static/index.html" "<title>Looper Pi</title>"
 fetch_file "web/static/app.js" "async function refreshStatus"
 fetch_file "web/static/style.css" ":root"
 fetch_file "systemd/looper-pi-audio.service" "ExecStart=/usr/bin/python3 /opt/looper-pi/audio/run_audio.py"
 fetch_file "systemd/looper-pi-web@.service" "CAP_NET_BIND_SERVICE"
+
+if ! cc -std=c11 -O2 -fPIC -shared -Wall -Wextra \
+    -o "$DOWNLOAD_DIR/web/liblooper_jack_xrun.so" \
+    "$DOWNLOAD_DIR/web/jack_xrun.c" -ljack -pthread; then
+    fail "Could not compile the native JACK xrun monitor."
+fi
 
 sudo install -d -o root -g root -m 0755 \
     /opt/looper-pi/audio \
@@ -187,6 +194,9 @@ sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/server.py" \
     /opt/looper-pi/web/server.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/jack_monitor.py" \
     /opt/looper-pi/web/jack_monitor.py
+sudo install -o root -g root -m 0755 \
+    "$DOWNLOAD_DIR/web/liblooper_jack_xrun.so" \
+    /opt/looper-pi/web/liblooper_jack_xrun.so
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/static/index.html" \
     /opt/looper-pi/web/static/index.html
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/static/app.js" \

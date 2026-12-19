@@ -208,6 +208,10 @@ def main() -> int:
     process: subprocess.Popen[bytes] | None = None
     try:
         process = subprocess.Popen(command)
+        print(
+            "SooperLooper started; waiting for JACK routing and saved settings.",
+            flush=True,
+        )
         connect_audio_routes(settings)
         apply_saved_sooperlooper_settings(int(settings["loop_count"]))
         while process.poll() is None and not _stop_requested:
@@ -222,14 +226,27 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        return process.returncode or 0
+        return_code = process.returncode or 0
+        if return_code != 0:
+            print(
+                f"SooperLooper exited with code {return_code}.",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            print("SooperLooper exited normally.", flush=True)
+        return return_code
     except (
         AudioSettingsError,
         OSError,
         SooperLooperSettingsError,
         subprocess.SubprocessError,
     ) as exc:
-        print(f"Could not start SooperLooper: {exc}", file=sys.stderr, flush=True)
+        print(
+            f"SooperLooper runtime failed: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
         return 1
     finally:
         if process is not None and process.poll() is None:

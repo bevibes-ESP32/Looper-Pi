@@ -37,6 +37,10 @@ class InstallWebTests(unittest.TestCase):
             downloads,
         )
         self.assertIn(
+            ("web/jack_xrun.c", "looper_xrun_create"),
+            downloads,
+        )
+        self.assertIn(
             ("looper/shared_tempo.py", "def tap_shared_tempo"),
             downloads,
         )

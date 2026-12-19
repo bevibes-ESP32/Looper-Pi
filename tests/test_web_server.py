@@ -78,6 +78,23 @@ class FakeLooperClient:
         self.closed = True
 
 
+class FakeSooperLooperMonitor:
+    def __init__(self, loop_count, snapshots):
+        self.loop_count = loop_count
+        self.snapshots = snapshots
+        self.started = False
+        self.closed = False
+
+    def start(self):
+        self.started = True
+
+    def snapshot(self):
+        return self.snapshots
+
+    def close(self):
+        self.closed = True
+
+
 class WebServerTests(unittest.TestCase):
     def _post(self, path, payload, headers=()):
         server = create_server("127.0.0.1", 0)
@@ -111,8 +128,19 @@ class WebServerTests(unittest.TestCase):
             thread.join(timeout=3)
 
     def test_loop_status_uses_documented_sooperlooper_states(self):
-        client = FakeLooperClient()
-        with patch("web.server.SooperLooperOscClient", return_value=client):
+        monitor = FakeSooperLooperMonitor(
+            4,
+            [
+                {"state": 0.0, "loop_pos": None, "loop_len": None, "out_peak_meter": 0.0},
+                {"state": 2.0, "loop_pos": 1.25, "loop_len": 4.0, "out_peak_meter": 0.2},
+                {"state": 4.0, "loop_pos": 2.5, "loop_len": 5.0, "out_peak_meter": 0.3},
+                {"state": 10.0, "loop_pos": 0.5, "loop_len": 2.0, "out_peak_meter": 0.4},
+            ],
+        )
+        with (
+            patch("web.server._looper_monitor", None),
+            patch("web.server.SooperLooperMonitor", return_value=monitor),
+        ):
             loops = _looper_states(4)
 
         self.assertEqual(
@@ -122,22 +150,7 @@ class WebServerTests(unittest.TestCase):
         self.assertIsNone(loops[0]["position"])
         self.assertEqual(loops[1]["position"], 1.25)
         self.assertEqual(loops[1]["length"], 4.0)
-        self.assertEqual(
-            [control for _, control, _ in client.calls],
-            [
-                "state", "in_peak_meter",
-                "out_peak_meter", "state", "in_peak_meter",
-                "out_peak_meter",
-                "loop_pos", "loop_len",
-                "state", "in_peak_meter",
-                "out_peak_meter",
-                "loop_pos", "loop_len",
-                "state", "in_peak_meter",
-                "out_peak_meter",
-                "loop_pos", "loop_len",
-            ],
-        )
-        self.assertTrue(client.closed)
+        self.assertTrue(monitor.started)
 
     def test_loop_settings_accept_wet_gain_up_to_two_hundred_percent(self):
         client = FakeLooperClient()
@@ -159,23 +172,30 @@ class WebServerTests(unittest.TestCase):
         self.assertIn((0, "wet", 2.0), client.set_calls)
 
     def test_loop_status_skips_osc_queries_when_audio_is_stopped(self):
-        with patch("web.server.SooperLooperOscClient") as client_factory:
+        with patch("web.server.SooperLooperMonitor") as monitor_factory:
             loops = _looper_states(2, audio_active=False)
 
-        client_factory.assert_not_called()
+        monitor_factory.assert_not_called()
         self.assertEqual([loop["state"] for loop in loops], ["Unavailable", "Unavailable"])
         self.assertTrue(all(loop["position"] is None for loop in loops))
 
     def test_loop_status_preserves_state_when_timeline_data_is_unavailable(self):
-        client = FakeLooperClient()
-        client.fail_on = (1, "loop_pos")
-        with patch("web.server.SooperLooperOscClient", return_value=client):
+        monitor = FakeSooperLooperMonitor(
+            2,
+            [
+                {"state": 0.0, "loop_pos": None, "loop_len": None, "out_peak_meter": 0.0},
+                {"state": 2.0, "loop_pos": None, "loop_len": None, "out_peak_meter": 0.2},
+            ],
+        )
+        with (
+            patch("web.server._looper_monitor", None),
+            patch("web.server.SooperLooperMonitor", return_value=monitor),
+        ):
             loops = _looper_states(2)
 
         self.assertEqual(loops[1]["state"], "Recording")
         self.assertIsNone(loops[1]["position"])
-        self.assertIn("loop_pos is unavailable", loops[1]["timeline_error"])
-        self.assertTrue(client.closed)
+        self.assertIsNone(loops[1]["length"])
 
     def test_cpu_usage_is_calculated_from_total_cpu_counters(self):
         previous = _parse_cpu_counters("cpu 100 10 20 800 30 2 3 0 50 2\n")
@@ -197,7 +217,7 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(metrics["used_bytes"], 536870912)
         self.assertEqual(metrics["total_bytes"], 1073741824)
 
-    def test_status_includes_system_resources_and_skips_inactive_looper_queries(self):
+    def test_system_status_includes_resources_and_skips_inactive_looper_queries(self):
         handler = object.__new__(LooperRequestHandler)
         resources = {
             "cpu": {"percent": 42.0},
@@ -208,14 +228,12 @@ class WebServerTests(unittest.TestCase):
             patch("web.server._service_state", return_value={"state": "inactive"}),
             patch("web.server._drummer_service_state", return_value={"state": "inactive"}),
             patch("web.server._jack_state", return_value={"state": "stopped"}),
-            patch("web.server._looper_states", return_value=[]) as looper_states,
             patch("web.server._system_resources", return_value=resources),
         ):
-            status = handler._status()
+            status = handler._system_status()
 
         self.assertEqual(status["system_resources"], resources)
         self.assertEqual(status["drummer_service"], {"state": "inactive"})
-        looper_states.assert_called_once_with(2, audio_active=False)
 
     def test_loop_settings_get_reads_documented_wet_and_pan_parameters(self):
         handler = object.__new__(LooperRequestHandler)

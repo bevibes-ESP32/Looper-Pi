@@ -147,6 +147,8 @@ The first local control panel provides:
 - JACK xrun counter since the web monitor connects, with a web reset button,
   plus theoretical JACK buffer latency estimates (not a measured round-trip
   latency).
+- The xrun counter uses a native JACK helper, so Python callbacks are not
+  executed in JACK's real-time thread.
 - Start/stop controls for the shared JACK/SooperLooper audio service and the
   Hydrogen Drummer service.
 - Installed Hydrogen demo-song and drumkit selectors, looping, web Play/Stop,

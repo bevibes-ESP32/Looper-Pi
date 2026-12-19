@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import socket
 import struct
+import threading
+import time
 from typing import Protocol
 from uuid import uuid4
 
@@ -158,6 +160,7 @@ class SooperLooperOscClient:
         self._target = (host, port)
         self._reply_host = reply_host
         self._transport = transport or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._reply_socket: socket.socket | None = None
 
     def hit(self, loop_index: int, command: str) -> None:
         self._send_command("hit", loop_index, command)
@@ -198,6 +201,38 @@ class SooperLooperOscClient:
     def get_global_parameter(self, control: str, timeout: float = 1.0) -> float:
         return self._get_parameter_value("/get", -2, control, timeout)
 
+    def register_auto_update(
+        self,
+        loop_index: int,
+        control: str,
+        interval_ms: int,
+        return_url: str,
+        return_path: str,
+    ) -> None:
+        _validate_loop_index(loop_index)
+        self._send(
+            f"/sl/{loop_index}/register_auto_update",
+            control,
+            interval_ms,
+            return_url,
+            return_path,
+        )
+
+    def unregister_auto_update(
+        self,
+        loop_index: int,
+        control: str,
+        return_url: str,
+        return_path: str,
+    ) -> None:
+        _validate_loop_index(loop_index)
+        self._send(
+            f"/sl/{loop_index}/unregister_auto_update",
+            control,
+            return_url,
+            return_path,
+        )
+
     def _get_parameter_value(
         self,
         address: str,
@@ -214,23 +249,24 @@ class SooperLooperOscClient:
             raise ValueError("SooperLooper query timeout must be finite and positive")
 
         return_path = f"/looper/reply/{uuid4().hex}"
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
-            receiver.bind((self._reply_host, 0))
-            receiver.settimeout(timeout_seconds)
-            reply_host, reply_port = receiver.getsockname()
-            return_url = f"osc.udp://{reply_host}:{reply_port}"
-            self._send(address, control, return_url, return_path)
-            try:
-                packet, _sender = receiver.recvfrom(65535)
-            except socket.timeout as exc:
-                target = (
-                    "global settings"
-                    if expected_instance == -2
-                    else f"loop {expected_instance}"
-                )
-                raise TimeoutError(
-                    f"SooperLooper did not return {control!r} for {target}"
-                ) from exc
+        if self._reply_socket is None:
+            self._reply_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self._reply_socket.bind((self._reply_host, 0))
+        self._reply_socket.settimeout(timeout_seconds)
+        reply_host, reply_port = self._reply_socket.getsockname()
+        return_url = f"osc.udp://{reply_host}:{reply_port}"
+        self._send(address, control, return_url, return_path)
+        try:
+            packet, _sender = self._reply_socket.recvfrom(65535)
+        except socket.timeout as exc:
+            target = (
+                "global settings"
+                if expected_instance == -2
+                else f"loop {expected_instance}"
+            )
+            raise TimeoutError(
+                f"SooperLooper did not return {control!r} for {target}"
+            ) from exc
 
         response_path, arguments = decode_osc_message(packet)
         if response_path != return_path:
@@ -254,7 +290,15 @@ class SooperLooperOscClient:
         self._send(address, control, numeric_value)
 
     def close(self) -> None:
+        if self._reply_socket is not None:
+            self._reply_socket.close()
+            self._reply_socket = None
         self._transport.close()
+
+    def __del__(self) -> None:
+        if self._reply_socket is not None:
+            self._reply_socket.close()
+            self._reply_socket = None
 
     def _send_command(self, phase: str, loop_index: int, command: str) -> None:
         _validate_loop_index(loop_index)
@@ -267,3 +311,165 @@ class SooperLooperOscClient:
         sent = self._transport.sendto(message, self._target)
         if sent != len(message):
             raise OSError(f"Incomplete OSC datagram sent: {sent} of {len(message)} bytes")
+
+
+class SooperLooperMonitor:
+    CONTROLS = ("state", "loop_pos", "loop_len", "out_peak_meter")
+
+    def __init__(
+        self,
+        loop_count: int,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+        reply_host: str = "127.0.0.1",
+        interval_ms: int = 100,
+    ) -> None:
+        if isinstance(loop_count, bool) or not isinstance(loop_count, int) or loop_count <= 0:
+            raise ValueError("Loop count must be a positive integer.")
+        if isinstance(interval_ms, bool) or not isinstance(interval_ms, int) or interval_ms <= 0:
+            raise ValueError("Update interval must be a positive integer.")
+        self._loop_count = loop_count
+        self._target = (host, port)
+        self._interval_ms = interval_ms
+        self._return_path = "/looper/update"
+        self._reply_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._reply_socket.bind((reply_host, 0))
+        self._reply_socket.settimeout(0.2)
+        reply_host, reply_port = self._reply_socket.getsockname()
+        self._return_url = f"osc.udp://{reply_host}:{reply_port}"
+        self._client = SooperLooperOscClient(
+            host=host,
+            port=port,
+            reply_host=reply_host,
+        )
+        self._updates: dict[int, dict[str, float | None]] = {
+            loop_index: {
+                control: None
+                for control in self.CONTROLS
+            }
+            for loop_index in range(loop_count)
+        }
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._receive_updates,
+            daemon=True,
+            name="sooperlooper-monitor",
+        )
+        self._initial_thread = threading.Thread(
+            target=self._initialize,
+            daemon=True,
+            name="sooperlooper-monitor-init",
+        )
+        self._registration_lock = threading.Lock()
+        self._last_registration = 0.0
+
+    @property
+    def loop_count(self) -> int:
+        return self._loop_count
+
+    def start(self) -> None:
+        self._thread.start()
+        self._initial_thread.start()
+
+    def _initialize(self) -> None:
+        self._register()
+        for loop_index in range(self._loop_count):
+            try:
+                state = self._client.get_parameter(
+                    loop_index,
+                    "state",
+                    timeout=0.2,
+                )
+            except (OSError, TimeoutError, ValueError):
+                continue
+            with self._lock:
+                self._updates[loop_index]["state"] = state
+
+    def snapshot(self) -> list[dict[str, float | None]]:
+        self._ensure_registered()
+        with self._lock:
+            return [
+                dict(self._updates[loop_index])
+                for loop_index in range(self._loop_count)
+            ]
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._unregister()
+        except OSError:
+            pass
+        self._client.close()
+        self._reply_socket.close()
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        if self._initial_thread.is_alive():
+            self._initial_thread.join(timeout=1.0)
+
+    def _register(self) -> None:
+        with self._registration_lock:
+            self._register_locked()
+
+    def _unregister(self) -> None:
+        with self._registration_lock:
+            self._unregister_locked()
+
+    def _register_locked(self) -> None:
+        for loop_index in range(self._loop_count):
+            for control in self.CONTROLS:
+                self._client.register_auto_update(
+                    loop_index,
+                    control,
+                    self._interval_ms,
+                    self._return_url,
+                    self._return_path,
+                )
+        self._last_registration = time.monotonic()
+
+    def _unregister_locked(self) -> None:
+        for loop_index in range(self._loop_count):
+            for control in self.CONTROLS:
+                self._client.unregister_auto_update(
+                    loop_index,
+                    control,
+                    self._return_url,
+                    self._return_path,
+                )
+
+    def _ensure_registered(self) -> None:
+        with self._registration_lock:
+            if time.monotonic() - self._last_registration < 5.0:
+                return
+            try:
+                self._unregister_locked()
+            except OSError:
+                pass
+            self._register_locked()
+
+    def _receive_updates(self) -> None:
+        while not self._stop.is_set():
+            try:
+                packet, _sender = self._reply_socket.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                address, arguments = decode_osc_message(packet)
+            except ValueError:
+                continue
+            if address != self._return_path or len(arguments) != 3:
+                continue
+            loop_index, control, value = arguments
+            if (
+                isinstance(loop_index, bool)
+                or not isinstance(loop_index, int)
+                or not 0 <= loop_index < self._loop_count
+                or control not in self.CONTROLS
+                or isinstance(value, bool)
+                or not isinstance(value, (int, float))
+            ):
+                continue
+            with self._lock:
+                self._updates[loop_index][control] = float(value)
