@@ -80,7 +80,7 @@ def configure_hydrogen_osc(
         {
             "jack_transport_mode": "USE_JACK_TRANSPORT",
             "jack_timebase_enabled": "true",
-            "jack_transport_mode_master": "USE_JACK_TIMEBASE_CONTROL",
+            "jack_transport_mode_master": "NO_JACK_TIME_MASTER",
         },
     )
     if updated != contents:

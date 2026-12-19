@@ -251,7 +251,6 @@ class WebServerTests(unittest.TestCase):
             [control for _, control, _ in client.calls],
             ["wet", "pan_1"],
         )
-        self.assertTrue(client.closed)
 
     def test_stereo_loop_settings_use_linked_pan_parameters(self):
         handler = object.__new__(LooperRequestHandler)
@@ -553,17 +552,16 @@ class WebServerTests(unittest.TestCase):
                 with (
                     patch("web.server.load_settings", return_value={"loop_count": 4}),
                     patch("web.server.SooperLooperOscClient", return_value=client),
+                    patch("web.server.request_transport") as request_transport,
                 ):
                     result = handler._looper_command()
 
                 self.assertEqual(result, {"loop": 1, "action": action})
-                self.assertFalse(hasattr(client, "global_set_calls"))
-                self.assertFalse(hasattr(client, "set_calls"))
-                self.assertEqual(
-                    client.hit_calls,
-                    [(1, LOOP_ACTIONS[action])],
+                request_transport.assert_called_once_with(
+                    "start_looper",
+                    loop=1,
+                    action=action,
                 )
-                self.assertTrue(client.closed)
 
     def test_jack_status_uses_the_user_dbus_session(self):
         result = subprocess.CompletedProcess(
@@ -606,8 +604,10 @@ class WebServerTests(unittest.TestCase):
 
     @patch("web.server._drummer_service_state", return_value={"state": "active"})
     @patch("web.server.set_shared_tempo")
+    @patch("web.server.request_transport")
     def test_drummer_tempo_command_uses_the_shared_tempo_controller(
         self,
+        request_transport,
         set_shared_tempo_mock,
         _service_state,
     ):
@@ -619,6 +619,11 @@ class WebServerTests(unittest.TestCase):
 
         self.assertIn(b"HTTP/1.0 200", response)
         set_shared_tempo_mock.assert_called_once_with(140.0)
+        request_transport.assert_called_once_with(
+            "set_global",
+            tempo=140.0,
+            meter="4/4",
+        )
 
     def test_drummer_song_selection_loads_song_kit_and_loop_mode(self):
         handler = object.__new__(LooperRequestHandler)
@@ -740,6 +745,7 @@ class WebServerTests(unittest.TestCase):
         with (
             patch("web.server._service_state", return_value={"state": "inactive"}),
             patch("web.server.save_sooperlooper_global_settings") as save_global,
+            patch("web.server.request_transport") as request_transport,
         ):
             result = handler._save_global_options()
 
@@ -755,6 +761,7 @@ class WebServerTests(unittest.TestCase):
                 "time_signature": "3/4",
             },
         )
+        request_transport.assert_not_called()
 
     def test_reset_xruns_returns_zero_counter(self):
         handler = object.__new__(LooperRequestHandler)

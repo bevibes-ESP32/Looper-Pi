@@ -34,6 +34,7 @@ from looper.audio import (
     validate_mixer_setting,
 )
 from looper.sooperlooper import SooperLooperMonitor, SooperLooperOscClient
+from looper.transport import request_transport
 from looper.sooperlooper_settings import (
     JACK_SYNC_SOURCE,
     SooperLooperSettingsError,
@@ -785,7 +786,8 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "sync_source": JACK_SYNC_SOURCE,
             "time_signature": time_signature,
         }
-        if _service_state()["state"] == "active":
+        audio_active = _service_state()["state"] == "active"
+        if audio_active:
             from drummer.hydrogen import HydrogenOscClient
 
             hydrogen = HydrogenOscClient()
@@ -802,6 +804,12 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
                 )
             finally:
                 client.close()
+        if audio_active:
+            request_transport(
+                "set_global",
+                tempo=global_options["tempo"],
+                meter=time_signature,
+            )
         try:
             save_sooperlooper_global_settings(
                 SOOPERLOOPER_SETTINGS_PATH,
@@ -1181,20 +1189,30 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
 
         if command == "tempo":
             set_shared_tempo(float(value))
+            meter = load_sooperlooper_settings(
+                SOOPERLOOPER_SETTINGS_PATH
+            )["global"]["time_signature"]
+            request_transport("set_global", tempo=float(value), meter=meter)
             return {"command": command, "value": value, "selection": None}
         if command == "tap_tempo":
             value = tap_shared_tempo()
+            meter = load_sooperlooper_settings(
+                SOOPERLOOPER_SETTINGS_PATH
+            )["global"]["time_signature"]
+            request_transport("set_global", tempo=value, meter=meter)
             return {"command": command, "value": value, "selection": None}
+        if command == "play":
+            request_transport("start_drummer")
+            return {"command": command, "value": None, "selection": None}
+        if command == "stop":
+            request_transport("stop_drummer")
+            return {"command": command, "value": None, "selection": None}
 
         from drummer.hydrogen import HydrogenOscClient
 
         client = HydrogenOscClient()
         try:
-            if command == "play":
-                client.play()
-            elif command == "stop":
-                client.stop()
-            elif command == "master_volume":
+            if command == "master_volume":
                 client.set_master_volume(value)
             elif command == "loop_mode":
                 client.set_loop_mode(value)
@@ -1308,11 +1326,18 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         settings = load_settings(SETTINGS_PATH)
         if loop_index >= settings["loop_count"]:
             raise RequestError("The requested loop is not configured.")
-        client = SooperLooperOscClient()
-        try:
-            client.hit(loop_index, command)
-        finally:
-            client.close()
+        if action in ("record", "play", "overdub"):
+            request_transport(
+                "start_looper",
+                loop=loop_index,
+                action=action,
+            )
+        else:
+            client = SooperLooperOscClient()
+            try:
+                client.hit(loop_index, command)
+            finally:
+                client.close()
         return {"loop": loop_index, "action": action}
 
 

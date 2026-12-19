@@ -373,6 +373,10 @@ while true; do
             if ! systemctl is-active --quiet avahi-daemon.service; then
                 fail "Avahi is not active; looper-pi.local may not resolve."
             fi
+            if systemctl --user is-active --quiet looper-pi-audio.service \
+                && ! systemctl --user is-active --quiet looper-pi-transport.service; then
+                fail "The transport coordinator service is not active."
+            fi
 
             stage="drummer"
             write_stage "$stage"

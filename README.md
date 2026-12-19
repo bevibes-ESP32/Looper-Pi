@@ -152,9 +152,10 @@ The first local control panel provides:
 - Start/stop controls for the shared JACK/SooperLooper audio service and the
   Hydrogen Drummer service.
 - Installed Hydrogen demo-song and drumkit selectors, looping, web Play/Stop,
-  shared tempo, and master-volume controls. Hydrogen provides the JACK
-  timebase; web and BLE tap-tempo commands update Hydrogen, and SooperLooper
-  follows that JACK tempo. The BLE pedal mapping on channel 10
+  shared tempo, and master-volume controls. A lightweight transport coordinator
+  runs `jack_transport` as the JACK timebase master; web and BLE tap-tempo
+  commands update the shared tempo and SooperLooper follows that JACK tempo.
+  The BLE pedal mapping on channel 10
   supports A/CC3 for Play, B/CC4 for Stop, Tap/CC14, and Expression/CC15 for
   master volume. The selected song, kit, and loop mode are restored at startup.
 - Swing, timing, and velocity settings are written to a generated copy of the
@@ -177,12 +178,12 @@ The first local control panel provides:
 - Per-loop icon controls show Record, Play, Overdub, Mute, and Unmute state
   with state-specific colors. Long press performs Clear or Undo.
 - A SooperLooper settings dialog for per-loop feedback and input-gain options.
-- Hydrogen is configured to provide JACK timebase tempo and beat position, and
-  SooperLooper follows the JACK transport. Record and Play are quantized to the
-  selected cycle, with rounded recording ends. Play also enables playback sync
-  for that loop. Hydrogen Play/Stop starts or stops the shared transport and
-  therefore affects both engines. Both engines use JACK transport, but phase
-  alignment still needs validation on the Raspberry Pi.
+- The transport coordinator uses `jack_transport` as the JACK timebase master.
+  The first requested engine starts immediately; a second engine is queued for
+  the next bar boundary. Hydrogen follows JACK transport rather than acting as
+  the timebase master, and SooperLooper follows the same shared transport.
+  Pending SooperLooper starts use cycle quantization and rounded actions, then
+  restore the selected per-loop settings.
 - Saved SooperLooper tempo, time signature, track, volume, and pan settings are
   restored when the JACK/SooperLooper service starts. They are stored in the
   user's private `~/.config/looper-pi/sooperlooper.json` configuration file.

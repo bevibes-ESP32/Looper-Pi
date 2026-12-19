@@ -1,7 +1,7 @@
 [Unit]
 Description=Looper Pi Hydrogen Drummer
-Requires=looper-pi-audio.service
-After=looper-pi-audio.service
+Requires=looper-pi-audio.service looper-pi-transport.service
+After=looper-pi-audio.service looper-pi-transport.service
 PartOf=looper-pi-audio.service
 
 [Service]

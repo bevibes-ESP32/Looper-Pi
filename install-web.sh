@@ -77,8 +77,10 @@ if ! command -v wget >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1; then
     fail "Install curl or wget to download the web application files."
 fi
 
-if [[ ! -x /usr/local/bin/sooperlooper ]] || ! command -v jack_control >/dev/null 2>&1; then
-    fail "Install SooperLooper and JACK before installing the web interface."
+if [[ ! -x /usr/local/bin/sooperlooper ]] \
+    || ! command -v jack_control >/dev/null 2>&1 \
+    || ! command -v jack_transport >/dev/null 2>&1; then
+    fail "Install SooperLooper, JACK, and jack_transport before installing the web interface."
 fi
 for command_name in jack_connect jack_lsp; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
@@ -143,6 +145,8 @@ fetch_file "looper/__init__.py" "Looper engine integrations"
 fetch_file "looper/sooperlooper.py" "class SooperLooperOscClient"
 fetch_file "looper/sooperlooper_settings.py" "def load_sooperlooper_settings"
 fetch_file "looper/shared_tempo.py" "def tap_shared_tempo"
+fetch_file "looper/transport.py" "def request_transport"
+fetch_file "audio/transport_coordinator.py" "class TransportCoordinator"
 fetch_file "drummer/options.py" "def discover_drummer_options"
 fetch_file "drummer/humanization.py" "def prepare_hydrogen_song"
 fetch_file "drummer/catalog.py" "def build_catalog"
@@ -154,6 +158,7 @@ fetch_file "web/static/index.html" "<title>Looper Pi</title>"
 fetch_file "web/static/app.js" "async function refreshStatus"
 fetch_file "web/static/style.css" ":root"
 fetch_file "systemd/looper-pi-audio.service" "ExecStart=/usr/bin/python3 /opt/looper-pi/audio/run_audio.py"
+fetch_file "systemd/looper-pi-transport.service" "ExecStart=/usr/bin/python3 /opt/looper-pi/audio/transport_coordinator.py"
 fetch_file "systemd/looper-pi-web@.service" "CAP_NET_BIND_SERVICE"
 
 if ! cc -std=c11 -O2 -fPIC -shared -Wall -Wextra \
@@ -172,6 +177,9 @@ sudo install -d -o root -g root -m 0755 \
     /etc/systemd/system
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/audio/run_audio.py" \
     /opt/looper-pi/audio/run_audio.py
+sudo install -o root -g root -m 0644 \
+    "$DOWNLOAD_DIR/audio/transport_coordinator.py" \
+    /opt/looper-pi/audio/transport_coordinator.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/audio.py" \
     /opt/looper-pi/looper/audio.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/__init__.py" \
@@ -182,6 +190,8 @@ sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/sooperlooper_settings
     /opt/looper-pi/looper/sooperlooper_settings.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/shared_tempo.py" \
     /opt/looper-pi/looper/shared_tempo.py
+sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/looper/transport.py" \
+    /opt/looper-pi/looper/transport.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/options.py" \
     /opt/looper-pi/drummer/options.py
 sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py" \
@@ -206,6 +216,9 @@ sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/web/static/style.css" \
 sudo install -o root -g root -m 0644 \
     "$DOWNLOAD_DIR/systemd/looper-pi-audio.service" \
     /etc/systemd/user/looper-pi-audio.service
+sudo install -o root -g root -m 0644 \
+    "$DOWNLOAD_DIR/systemd/looper-pi-transport.service" \
+    /etc/systemd/user/looper-pi-transport.service
 sudo install -o root -g root -m 0644 \
     "$DOWNLOAD_DIR/systemd/looper-pi-web@.service" \
     /etc/systemd/system/looper-pi-web@.service
@@ -272,6 +285,10 @@ PY
 
 sudo loginctl enable-linger "$SERVICE_USER"
 systemctl --user daemon-reload
+systemctl --user enable looper-pi-transport.service
+if systemctl --user is-active --quiet looper-pi-audio.service; then
+    systemctl --user restart looper-pi-transport.service
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable avahi-daemon.service
 sudo systemctl restart avahi-daemon.service

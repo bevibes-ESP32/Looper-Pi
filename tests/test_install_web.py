@@ -49,11 +49,33 @@ class InstallWebTests(unittest.TestCase):
             downloads,
         )
         self.assertIn(
+            ("looper/transport.py", "def request_transport"),
+            downloads,
+        )
+        self.assertIn(
+            (
+                "audio/transport_coordinator.py",
+                "class TransportCoordinator",
+            ),
+            downloads,
+        )
+        self.assertIn(
+            (
+                "systemd/looper-pi-transport.service",
+                "ExecStart=/usr/bin/python3 /opt/looper-pi/audio/transport_coordinator.py",
+            ),
+            downloads,
+        )
+        self.assertIn(
             'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/humanization.py"',
             installer,
         )
         self.assertIn(
             'sudo install -o root -g root -m 0644 "$DOWNLOAD_DIR/drummer/midi_library.py"',
+            installer,
+        )
+        self.assertIn(
+            "command -v jack_transport",
             installer,
         )
 
