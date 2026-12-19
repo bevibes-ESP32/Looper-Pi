@@ -29,7 +29,6 @@ TIME_SIGNATURE_EIGHTHS = {
     "9/8": 9,
     "12/8": 12,
 }
-BAR_QUANTIZATION_SETTINGS = {"quantize": 1, "round": True, "sync": True}
 GLOBAL_CONTROLS = frozenset(("tempo", "sync_source", "time_signature"))
 TRACK_CONTROLS = frozenset(
     (

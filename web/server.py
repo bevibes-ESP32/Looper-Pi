@@ -35,7 +35,6 @@ from looper.audio import (
 )
 from looper.sooperlooper import SooperLooperOscClient
 from looper.sooperlooper_settings import (
-    BAR_QUANTIZATION_SETTINGS,
     JACK_SYNC_SOURCE,
     SooperLooperSettingsError,
     eighths_per_cycle,
@@ -54,7 +53,7 @@ from drummer.options import (
     public_drummer_options,
     save_drummer_selection,
 )
-from web.jack_monitor import JackLevelMonitor, JackXrunMonitor
+from web.jack_monitor import JackXrunMonitor
 
 WEB_ROOT = Path(__file__).resolve().parent / "static"
 SETTINGS_PATH = Path.home() / ".config" / "looper-pi" / "settings.json"
@@ -76,7 +75,6 @@ _previous_cpu_counters: tuple[int, ...] | None = None
 _previous_cpu_sample_time: float | None = None
 _last_cpu_percent: float | None = None
 _jack_xrun_monitor: JackXrunMonitor | None = None
-_jack_level_monitor: JackLevelMonitor | None = None
 LOOP_STATES = {
     -1: "Unknown",
     0: "Off",
@@ -231,30 +229,6 @@ def _jack_xruns(jack_state: dict[str, Any]) -> dict[str, Any]:
     return _jack_xrun_monitor.status(jack_running=True)
 
 
-def _jack_levels(
-    jack_state: dict[str, Any],
-    settings: dict[str, Any],
-) -> dict[str, Any]:
-    global _jack_level_monitor
-
-    if "started" not in jack_state.get("state", "").lower():
-        return {"input": None, "output": None, "error": "JACK is not running."}
-    try:
-        if _jack_level_monitor is None:
-            _jack_level_monitor = JackLevelMonitor()
-    except (OSError, RuntimeError) as exc:
-        return {"input": None, "output": None, "error": str(exc)}
-    output_sources = [
-        f"sooperlooper:loop{loop_index}_out_1"
-        for loop_index in range(settings["loop_count"])
-    ]
-    if settings.get("direct_monitor"):
-        output_sources.append("system:capture_1")
-    output_sources.append("Hydrogen:out_L")
-    return _jack_level_monitor.status(
-        jack_running=True,
-        output_sources=output_sources,
-    )
 
 
 def _reset_jack_xruns() -> dict[str, Any]:
@@ -919,7 +893,6 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
             "drummer_service": _drummer_service_state(),
             "jack": jack,
             "xruns": _jack_xruns(jack),
-            "audio_levels": _jack_levels(jack, settings),
             "loops": loops,
             "system_resources": _system_resources(),
             "settings": settings,
@@ -944,12 +917,12 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         client = SooperLooperOscClient()
         try:
             try:
-                wet = client.get_parameter(loop_index, "wet", timeout=0.2)
+                wet = client.get_parameter(loop_index, "wet", timeout=1.0)
                 pan_positions = [
-                    client.get_parameter(loop_index, f"pan_{channel}", timeout=0.2)
+                    client.get_parameter(loop_index, f"pan_{channel}", timeout=1.0)
                     for channel in range(1, settings["channels"] + 1)
                 ]
-            except ValueError as exc:
+            except (TimeoutError, ValueError) as exc:
                 raise RuntimeError(f"Could not read SooperLooper loop settings: {exc}") from exc
         finally:
             client.close()
@@ -1333,47 +1306,9 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         settings = load_settings(SETTINGS_PATH)
         if loop_index >= settings["loop_count"]:
             raise RequestError("The requested loop is not configured.")
-        if action in ("record", "play"):
-            shared_global = load_sooperlooper_settings(
-                SOOPERLOOPER_SETTINGS_PATH
-            )["global"]
         client = SooperLooperOscClient()
         try:
-            if action in ("record", "play"):
-                if action == "play":
-                    track_settings = {
-                        "quantize": 1,
-                        "sync": True,
-                        "playback_sync": True,
-                    }
-                    previous_settings = {}
-                else:
-                    track_settings = BAR_QUANTIZATION_SETTINGS
-                    previous_settings = {
-                        control: client.get_parameter(
-                            loop_index,
-                            control,
-                            timeout=0.2,
-                        )
-                        for control in track_settings
-                    }
-                client.set_global_parameter("sync_source", JACK_SYNC_SOURCE)
-                client.set_global_parameter(
-                    "eighth_per_cycle",
-                    eighths_per_cycle(shared_global["time_signature"]),
-                )
-                for control, value in track_settings.items():
-                    client.set_parameter(
-                        loop_index,
-                        control,
-                        float(value) if isinstance(value, bool) else value,
-                    )
-                client.hit(loop_index, command)
-                if action == "record":
-                    for control, value in previous_settings.items():
-                        client.set_parameter(loop_index, control, value)
-            else:
-                client.hit(loop_index, command)
+            client.hit(loop_index, command)
         finally:
             client.close()
         return {"loop": loop_index, "action": action}

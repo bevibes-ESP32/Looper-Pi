@@ -875,6 +875,7 @@ function syncLoopSyncControls(card) {
     card.querySelectorAll("[data-sync-control]"),
   );
   const status = card.querySelector(".loop-sync-status");
+  status.hidden = false;
 
   if (
     settings
@@ -902,7 +903,8 @@ function syncLoopSyncControls(card) {
   } else if (saving) {
     status.textContent = "Applying synchronization…";
   } else if (settings) {
-    status.textContent = "Synchronization ready";
+    status.textContent = "";
+    status.hidden = true;
   } else {
     status.textContent = "Loading synchronization…";
   }
@@ -1148,20 +1150,6 @@ function updateXrunMeter(xruns) {
   meter.title = xruns?.error || "";
 }
 
-function updateAudioLevels(levels) {
-  const status = document.querySelector("#audio-level-status");
-  for (const name of ["input", "output"]) {
-    const gauge = document.querySelector(`#audio-${name}-level`);
-    const label = document.querySelector(`#audio-${name}-level-value`);
-    const value = levels?.[name];
-    const hasValue = typeof value === "number" && Number.isFinite(value);
-    gauge.value = hasValue ? Math.max(0, Math.min(value, 1)) : 0;
-    label.textContent = hasValue
-      ? `${Math.round(Math.max(0, Math.min(value, 1)) * 100)}%`
-      : "--%";
-  }
-  status.textContent = levels?.error || "JACK levels live";
-}
 
 async function resetXrunCounter() {
   const button = document.querySelector("#reset-xruns");
@@ -1414,7 +1402,6 @@ async function refreshStatus() {
     setHeaderStatus("jack", jackStatus);
     updateSystemMeters(status.system_resources);
     updateXrunMeter(status.xruns);
-    updateAudioLevels(status.audio_levels);
     const systemError = status.audio_service.error || status.jack.error;
     if (systemError) showMessage(systemError, true);
     else showMessage("");
@@ -1429,7 +1416,6 @@ async function refreshStatus() {
     setHeaderStatus("jack", { label: "Unknown", state: "unknown" });
     updateSystemMeters(null);
     updateXrunMeter(null);
-    updateAudioLevels(null);
     showMessage(error.message, true);
   }
 }
@@ -2252,7 +2238,6 @@ async function initialize() {
     updateServiceButtons();
     updateSystemMeters(null);
     updateXrunMeter(null);
-    updateAudioLevels(null);
   }
 }
 

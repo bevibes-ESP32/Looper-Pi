@@ -267,38 +267,6 @@ h2 { font-size: 1.42rem; font-weight: 680; letter-spacing: -0.035em; }
 }
 .resource-meter-reset:hover:not(:disabled) { color: var(--text); border-color: #686a6b; }
 .resource-meter-reset:disabled { cursor: not-allowed; opacity: 0.45; }
-.audio-level-panel {
-  display: grid;
-  gap: 12px;
-  margin: 24px 0;
-  padding: 18px 0;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-}
-.audio-level-panel > .section-heading { margin: 0; }
-.audio-level-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-.audio-level-meter {
-  display: grid;
-  grid-template-columns: 90px 1fr 42px;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 0.65rem;
-}
-.audio-level-meter progress {
-  width: 100%;
-  height: 10px;
-  accent-color: var(--green);
-}
-.audio-level-meter output {
-  color: var(--text);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
 
 .updated-label { color: var(--muted); font-size: 0.69rem; }
 
@@ -1009,7 +977,6 @@ select:disabled, input:disabled { opacity: 0.5; }
   .drummer-humanization h3 { grid-column: auto; }
   .drummer-midi-filters, .drummer-midi-sections { grid-template-columns: 1fr; }
   .midi-traffic-grid { grid-template-columns: 1fr; }
-  .audio-level-grid { grid-template-columns: 1fr; }
   .loop-sync-toggles { grid-template-columns: 1fr; }
   .drummer-midi-actions { align-items: stretch; flex-direction: column; }
   .latency-panel { grid-template-columns: 1fr; gap: 12px; }

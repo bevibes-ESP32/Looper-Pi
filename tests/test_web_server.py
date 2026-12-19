@@ -523,15 +523,7 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(LOOP_ACTIONS["clear"], "undo_all")
         self.assertEqual(LOOP_ACTIONS["undo"], "undo")
 
-    def test_record_and_play_commands_apply_shared_bar_quantization(self):
-        shared_settings = {
-            "global": {
-                "tempo": 128.0,
-                "sync_source": -1,
-                "time_signature": "3/4",
-            },
-            "loops": {},
-        }
+    def test_record_and_play_commands_use_live_loop_settings(self):
         for action in ("record", "play"):
             with self.subTest(action=action):
                 handler = object.__new__(LooperRequestHandler)
@@ -542,41 +534,13 @@ class WebServerTests(unittest.TestCase):
                 client = FakeLooperClient()
                 with (
                     patch("web.server.load_settings", return_value={"loop_count": 4}),
-                    patch(
-                        "web.server.load_sooperlooper_settings",
-                        return_value=shared_settings,
-                    ),
                     patch("web.server.SooperLooperOscClient", return_value=client),
                 ):
                     result = handler._looper_command()
 
                 self.assertEqual(result, {"loop": 1, "action": action})
-                self.assertEqual(
-                    client.global_set_calls,
-                    [
-                        ("sync_source", -1),
-                        ("eighth_per_cycle", 6),
-                    ],
-                )
-                self.assertEqual(
-                    client.set_calls,
-                    (
-                        [
-                            (1, "quantize", 1),
-                            (1, "round", 1.0),
-                            (1, "sync", 1.0),
-                            (1, "quantize", 2.0),
-                            (1, "round", 0.0),
-                            (1, "sync", 1.0),
-                        ]
-                        if action == "record"
-                        else [
-                            (1, "quantize", 1),
-                            (1, "sync", 1.0),
-                            (1, "playback_sync", 1.0),
-                        ]
-                    ),
-                )
+                self.assertFalse(hasattr(client, "global_set_calls"))
+                self.assertFalse(hasattr(client, "set_calls"))
                 self.assertEqual(
                     client.hit_calls,
                     [(1, LOOP_ACTIONS[action])],
