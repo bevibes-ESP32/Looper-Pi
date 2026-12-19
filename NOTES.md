@@ -1,10 +1,87 @@
-# Notes
+# Looper Pi - exigences de reprise
 
-- [x] Compteur de xrun dans l'interface web (depuis la connexion du moniteur JACK)
-- [ ] Accès console dans l'interface web
-- [x] Popup de configuration SooperLooper : tempo, sync, quantize et modes de piste
-- [ ] Gestion des entrées/sorties ALSA/JACK
-- [x] Latence théorique dans l'interface web
-- [ ] Vu-mètre pour l'entrée, chaque piste SooperLooper, le drummer et le global
-- [x] Fader de volume pour chaque piste SooperLooper
-- [x] Bouton rotatif de pan pour chaque piste SooperLooper
+## Objectif
+
+Repartir sur une base propre pour créer un looper autonome destiné à un
+Raspberry Pi 4 avec 2 Go de RAM et Raspberry Pi OS Lite. Le système combine
+JACK2, le transport JACK, SooperLooper, Hydrogen, MIDI sous Python et une
+interface web locale.
+
+Ce fichier décrit le comportement cible, pas l'état d'une implémentation
+fonctionnelle. Le code et les installateurs actuels sont des squelettes vides.
+
+## Comportement souhaité
+
+- JACK2 fournit l'audio et constitue l'unique référence de tempo et de
+  position musicale.
+- `jack_transport` permet de démarrer et d'arrêter le transport et de suivre
+  tempo, temps et mesure. Il doit fonctionner indépendamment du Drummer et des
+  loops.
+- SooperLooper suit le transport JACK pour enregistrer et lire les loops.
+  Prévoir quatre loops indépendantes pour la première version, avec les actions
+  réellement prises en charge par la version installée.
+- Hydrogen fournit le Drummer et suit le même tempo et la même position JACK.
+  Démarrer le transport ne doit pas démarrer Hydrogen. Le bouton Play du
+  Drummer doit le faire rejoindre à une limite de mesure définie, lorsque le
+  transport tourne déjà.
+- Arrêter, mettre en sourdine ou redémarrer le Drummer ne doit pas arrêter le
+  transport JACK ni SooperLooper. La fin d'un morceau Hydrogen ne doit pas
+  arrêter le transport; le mode de lecture en boucle doit être configuré et
+  vérifié sur l'appareil cible.
+- L'interface web locale permet de voir l'état et de contrôler séparément
+  transport, loops et Drummer, notamment Play/Stop du transport et les
+  commandes Drummer. Les erreurs et les états arrêtés doivent être explicites.
+- Utiliser `mido` et `python-rtmidi` pour les entrées/sorties MIDI et le chemin
+  de commande du Drummer. Vérifier les ports et les commandes MIDI réellement
+  disponibles dans Hydrogen avant d'arrêter les mappings. Ne pas inventer de
+  protocole ni masquer un échec MIDI.
+- Priorité à la stabilité audio et à une latence faible sur le Pi 4 2 Go.
+  Configurer les permissions temps réel et JACK2 de façon ciblée, mesurer et
+  documenter les réglages effectifs; ne pas appliquer d'optimisations risquées
+  ou non mesurées.
+- Séparer les services systemd. Une défaillance du Drummer ou du web ne doit
+  pas arrêter le transport ou les loops. Le transport ne doit pas dépendre de
+  l'état de lecture d'Hydrogen.
+- La cible réseau par défaut est l'accès local. Ne pas exposer l'interface à
+  Internet ni désactiver largement les protections du système.
+
+## Installation modulaire
+
+`install-all.sh` sera l'orchestrateur d'amorçage. Il téléchargera/validera les
+installateurs thématiques depuis la source du projet puis les exécutera dans
+l'ordre de dépendance, avec journalisation, erreurs visibles et reprise sûre.
+Les composants prévus sont :
+
+1. `install-server.sh` : prérequis OS, paquets communs, compte et permissions
+   nécessaires, configuration système limitée au strict nécessaire.
+2. `install-transport.sh` : JACK2, configuration audio temps réel, lancement et
+   service `jack_transport`.
+3. `install-looper.sh` : SooperLooper, connexions audio JACK et service.
+4. `install-drummer.sh` : Hydrogen, données de batterie nécessaires,
+   `mido`, `python-rtmidi` et service Drummer.
+5. `install-web.sh` : backend, interface web et service web.
+
+Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
+installation. `install-all.sh` ne doit pas redémarrer le Pi automatiquement :
+il doit expliquer les étapes manuelles requises et attendre le choix de
+l'utilisateur. Détecter Raspberry Pi OS et le matériel visés; arrêter avec un
+diagnostic clair si l'environnement n'est pas pris en charge.
+
+## Contraintes de développement
+
+- Valider chaque comportement sur Raspberry Pi OS Lite et le matériel audio
+  réel avant de le déclarer fonctionnel.
+- Tester séparément la relation transport/SooperLooper et transport/Hydrogen,
+  y compris la fin du morceau Hydrogen, le mute et l'arrêt du Drummer.
+- Ne pas réintroduire automatiquement les anciennes fonctions, mappings MIDI,
+  BLE, UX1 ou réglages d'interface qui ne font pas partie des exigences
+  validées.
+- Mettre à jour `README.md` quand les commandes, les étapes d'installation ou
+  le comportement changent.
+
+## État de reprise
+
+Le dépôt a été vidé intentionnellement. Les répertoires et noms de fichiers
+conservés sont des points de départ, pas des implémentations. Les scripts
+d'installation sont vides et ne doivent pas être présentés ou exécutés comme
+un installeur fonctionnel avant leur réécriture et leurs tests.
