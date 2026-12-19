@@ -45,7 +45,7 @@ de dépendance :
 | `install-transport.sh` | Installe le paquet fournissant réellement `jack_transport` et vérifie la commande |
 | `install-looper.sh` | Installe SooperLooper depuis APT ou compile le paquet Debian épinglé |
 | `install-drummer.sh` | Hydrogen, ses données, `mido` et `python-rtmidi` |
-| `install-web.sh` | Configurateur audio léger, unité web utilisateur et Avahi |
+| `install-web.sh` | Configurateur audio léger sur le port 80, service système non-root et Avahi |
 | `install-all.sh` | Téléchargement, validation, cache, reprise et orchestration |
 
 Sur le Raspberry Pi :
@@ -93,17 +93,24 @@ validation échoue, le point de reprise antérieur est conservé.
 ## Configurateur audio
 
 Après l'installation complète, ouvrez l'adresse affichée par l'installeur,
-généralement `http://<nom-du-Pi>.local:8080/`. Avahi est utilisé pour le nom
-`.local`. La page permet de choisir entrée et sortie ALSA, mono/stéréo,
+généralement `http://<nom-du-Pi>.local/` (port 80). Avahi est utilisé pour le
+nom `.local`. La page permet de choisir entrée et sortie ALSA, mono/stéréo,
 fréquence, buffer/periods, niveaux ALSA disponibles et monitoring logiciel
-JACK ou contrôle matériel ALSA lorsqu'il est détecté. L'application enregistre
-les options dans `~/.config/looper-pi/audio.json` et redémarre le moteur JACK.
-Ce redémarrage peut interrompre l'audio et les loops; les réglages de niveau
-ne sont affichés que pour les contrôles réellement exposés par la carte.
+JACK ou contrôle matériel ALSA lorsqu'il est détecté. Les tailles de buffer
+proposées (64, 128, 256, 512, 1024 et 2048 frames) sont une liste fixe de
+valeurs acceptées par l'application; elles ne sont pas détectées ni testées
+automatiquement selon la carte son. 64 frames est donc sélectionnable, mais
+peut ne pas fonctionner ou être stable sur chaque interface. À 48 kHz, 64
+frames représentent environ 1,33 ms par période, pas la latence aller-retour.
+L'application enregistre les options dans `~/.config/looper-pi/audio.json` et
+redémarre le moteur JACK. Ce redémarrage peut interrompre l'audio et les loops;
+les réglages de niveau ne sont affichés que pour les contrôles réellement
+exposés par la carte.
 
-La page web n'a pas d'authentification et écoute sur le réseau du Pi. Gardez-la
-sur un réseau local de confiance et **ne redirigez pas le port 8080 vers
-Internet**. Le monitoring, les buffers stables et la latence doivent être
-testés avec l'interface audio réelle. Le choix de deux cartes ALSA distinctes
-pour l'entrée et la sortie peut aussi dépendre de leur synchronisation
-matérielle.
+Le service web système s'exécute sous le compte de l'opérateur, sans privilèges
+root, et reçoit uniquement `CAP_NET_BIND_SERVICE` pour écouter sur le port 80.
+Il n'a pas d'authentification et est accessible sur le réseau local; gardez-le
+sur un réseau de confiance et **ne redirigez pas le port 80 vers Internet**.
+Le monitoring, les buffers stables et la latence doivent être testés avec
+l'interface audio réelle. Le choix de deux cartes ALSA distinctes pour
+l'entrée et la sortie peut aussi dépendre de leur synchronisation matérielle.

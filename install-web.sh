@@ -41,9 +41,46 @@ download() {
     fi
 }
 
+remove_old_user_service() {
+    local user_unit_file="$1"
+
+    if systemctl --user is-active --quiet looper-pi-web.service; then
+        systemctl --user stop looper-pi-web.service
+    fi
+    if systemctl --user is-enabled --quiet looper-pi-web.service; then
+        systemctl --user disable looper-pi-web.service
+    fi
+    rm -f -- "$user_unit_file"
+    systemctl --user daemon-reload
+}
+
+install_system_web_service() {
+    local user="$1"
+    local group="$2"
+    local user_id="$3"
+    local user_home="$4"
+    local app_dir="$5"
+    local source="$6"
+    local generated="$7"
+
+    sed \
+        -e "s|@USER_ID@|$user_id|g" \
+        -e "s|@USER@|$user|g" \
+        -e "s|@GROUP@|$group|g" \
+        -e "s|@HOME@|$user_home|g" \
+        -e "s|@APP_DIR@|$app_dir|g" \
+        "$source" > "$generated"
+    if grep -Eq '@(USER_ID|USER|GROUP|HOME|APP_DIR)@' "$generated"; then
+        fail "Could not render the system web-service unit for $user."
+    fi
+    as_root install -D -o root -g root -m 0644 \
+        "$generated" /etc/systemd/system/looper-pi-web.service
+}
+
 main() {
     local user
     local user_group
+    local user_id
     local user_home
     local app_dir
     local unit_dir
@@ -59,7 +96,10 @@ main() {
 
     user="$(id -un)"
     user_group="$(id -gn "$user")"
-    user_home="$HOME"
+    user_id="$(id -u "$user")"
+    user_home="$(getent passwd "$user" | cut -d: -f6)"
+    [[ -n "$user_home" && -n "$user_group" && "$user_id" =~ ^[0-9]+$ ]] ||
+        fail "Could not resolve the installing user's home directory, group, or UID."
     app_dir="$user_home/$APP_RELATIVE_DIR"
     unit_dir="$user_home/$UNIT_DIR"
     TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-web.XXXXXX")"
@@ -80,28 +120,33 @@ main() {
 
     download "web/web.py" "$TEMP_DIR/web.py"
     download "audio/audio_settings.py" "$TEMP_DIR/audio_settings.py"
-    download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service"
+    download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service.template"
     as_root install -d -o "$user" -g "$user_group" -m 0755 \
-        "$app_dir" "$app_dir/web" "$app_dir/audio" "$unit_dir"
+        "$app_dir" "$app_dir/web" "$app_dir/audio"
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"
     install -m 0644 "$TEMP_DIR/audio_settings.py" "$app_dir/audio/audio_settings.py"
-    install -m 0644 "$TEMP_DIR/looper-pi-web.service" "$unit_dir/looper-pi-web.service"
-    as_root systemctl enable --now avahi-daemon.service
     as_root loginctl enable-linger "$user"
-    systemctl --user daemon-reload
-    systemctl --user enable --now looper-pi-web.service
-    if ! systemctl --user is-active --quiet looper-pi-web.service; then
-        systemctl --user --no-pager --full status looper-pi-web.service >&2 || true
-        journalctl --user -u looper-pi-web.service --no-pager -n 30 >&2 || true
-        fail "The web service did not become active."
+    remove_old_user_service "$unit_dir/looper-pi-web.service"
+    install_system_web_service \
+        "$user" "$user_group" "$user_id" "$user_home" "$app_dir" \
+        "$TEMP_DIR/looper-pi-web.service.template" "$TEMP_DIR/looper-pi-web.service"
+    as_root systemctl enable --now avahi-daemon.service
+    as_root systemctl daemon-reload
+    as_root systemctl enable looper-pi-web.service
+    as_root systemctl restart looper-pi-web.service
+    if ! as_root systemctl is-active --quiet looper-pi-web.service; then
+        as_root systemctl --no-pager --full status looper-pi-web.service >&2 || true
+        as_root journalctl -u looper-pi-web.service --no-pager -n 30 >&2 || true
+        fail "The system web service did not become active."
     fi
     curl --fail --silent --show-error --max-time 5 \
-        http://127.0.0.1:8080/health >/dev/null ||
-        fail "The web service is active but its local health endpoint did not respond."
+        http://127.0.0.1/health >/dev/null ||
+        fail "The web service is active but its local health endpoint did not respond on port 80."
 
     host="$(hostname -s)"
-    printf '\nAudio configuration page is running at http://%s.local:8080/\n' "$host"
-    printf 'The service is available on the local network; do not expose port 8080 to the Internet.\n'
+    printf '\nAudio configuration page is running at http://%s.local/\n' "$host"
+    printf 'The web process runs as %s and receives only CAP_NET_BIND_SERVICE to listen on port 80.\n' "$user"
+    printf 'The service is available on the local network; do not expose port 80 to the Internet.\n'
     printf 'Settings apply immediately by restarting JACK. The first audio setup requires an ALSA interface.\n'
 }
 

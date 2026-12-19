@@ -16,7 +16,7 @@ DEVICE_LINE = re.compile(
 CONTROL_LINE = re.compile(r"^Simple mixer control '(.+)',\d+$")
 ALSA_DEVICE = re.compile(r"^(?:hw|plughw):CARD=([A-Za-z0-9_-]+),DEV=(\d+)$")
 SUPPORTED_SAMPLE_RATES = frozenset((44100, 48000))
-SUPPORTED_BUFFER_SIZES = frozenset((128, 256, 512, 1024, 2048))
+SUPPORTED_BUFFER_SIZES = frozenset((64, 128, 256, 512, 1024, 2048))
 SUPPORTED_PERIOD_COUNTS = frozenset((2, 3))
 
 

@@ -10,6 +10,7 @@ import re
 import secrets
 import subprocess
 import sys
+from collections.abc import Collection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "audio"))
 
 from audio_settings import (
     AudioSettingsError,
+    SUPPORTED_BUFFER_SIZES,
     alsa_card_id,
     parse_alsa_devices,
     parse_simple_controls,
@@ -27,6 +29,8 @@ from audio_settings import (
 )
 
 MAX_POST_SIZE = 16384
+WEB_HOST = "0.0.0.0"
+WEB_PORT = 80
 DEFAULT_SETTINGS = {
     "capture_device": "",
     "playback_device": "",
@@ -133,7 +137,7 @@ def field(form: dict[str, list[str]], name: str) -> str:
     return values[0]
 
 
-def parse_integer(value: str, name: str, allowed: set[int] | range) -> int:
+def parse_integer(value: str, name: str, allowed: Collection[int]) -> int:
     try:
         result = int(value)
     except ValueError as exc:
@@ -193,7 +197,7 @@ def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[s
         "output_channels": parse_integer(field(form, "output_channels"), "Output channels", {1, 2}),
         "sample_rate": parse_integer(field(form, "sample_rate"), "Sample rate", {44100, 48000}),
         "buffer_size": parse_integer(
-            field(form, "buffer_size"), "Buffer size", {128, 256, 512, 1024, 2048}
+            field(form, "buffer_size"), "Buffer size", SUPPORTED_BUFFER_SIZES
         ),
         "periods": parse_integer(field(form, "periods"), "Period count", {2, 3}),
         "input_mixer_control": input_control,
@@ -428,9 +432,9 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 </fieldset>
 <fieldset><legend>JACK et latence</legend>
 <div class="row"><div><label>Fréquence</label>{number_select("sample_rate", (44100, 48000), settings["sample_rate"], {44100: "44 100 Hz", 48000: "48 000 Hz"})}</div>
-<div><label>Taille du buffer (frames)</label>{number_select("buffer_size", (128, 256, 512, 1024, 2048), settings["buffer_size"])}</div></div>
+<div><label>Taille du buffer (frames)</label>{number_select("buffer_size", tuple(sorted(SUPPORTED_BUFFER_SIZES)), settings["buffer_size"])}</div></div>
 <label>Periods / buffer</label>{number_select("periods", (2, 3), settings["periods"])}
-<small>Petits buffers réduisent la latence théorique mais peuvent provoquer des xruns. La stabilité dépend de la carte et doit être testée.</small>
+<small>64 frames est proposé mais n’est pas pris en charge par toutes les cartes. Les petits buffers peuvent provoquer des xruns; la stabilité doit être testée avec votre interface.</small>
 </fieldset>
 <fieldset><legend>Niveaux ALSA</legend>
 <div class="row"><div><label>Contrôle matériel d’entrée</label>{select_html("input_mixer_control", input_control_options, str(settings["input_mixer_control"]), "Aucun contrôle sélectionné")}
@@ -451,7 +455,7 @@ Activer le contrôle matériel sélectionné (si la carte l’expose)</label>
 </fieldset>
 <button type="submit">Enregistrer et appliquer maintenant</button>
 </form>
-<p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 8080 vers Internet.</small></p>
+<p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
 </body></html>"""
 
 
@@ -568,14 +572,14 @@ def page_token(page: str) -> str | None:
 
 
 def main() -> int:
-    host = "0.0.0.0"
-    port = 8080
+    host = WEB_HOST
+    port = WEB_PORT
     try:
         server = ThreadingHTTPServer((host, port), AudioWebHandler)
     except OSError as exc:
         print(f"Could not start Looper Pi web configurator on {host}:{port}: {exc}")
         return 1
-    print(f"Looper Pi audio configurator listening on http://{host}:{port}/", flush=True)
+    print(f"Looper Pi audio configurator listening on http://{host}/", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

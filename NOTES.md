@@ -21,7 +21,12 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   configuration utilisateur et une unité systemd utilisateur.
 - Le configurateur propose les périphériques ALSA, mono/stéréo, fréquence,
   buffer/periods, niveaux ALSA disponibles et monitoring logiciel/matériel
-  détecté; enregistrer la configuration redémarre le service audio.
+  détecté; enregistrer la configuration redémarre le service audio. Il écoute
+  sur le port 80 via un service système exécuté sous le compte de l'opérateur
+  avec uniquement `CAP_NET_BIND_SERVICE`.
+- Les tailles de buffer proposées sont une liste fixe (64, 128, 256, 512,
+  1024 et 2048 frames), pas une détection ou validation de l'interface audio.
+  La stabilité de 64 frames reste à tester sur l'appareil cible.
 - Le transport, SooperLooper et Hydrogen sont installés, mais leurs services,
   contrôles et comportements synchronisés ne sont pas encore implémentés ni
   validés sur le Pi.
@@ -83,7 +88,8 @@ Les composants prévus sont :
    le service et les commandes de loops restent à implémenter.
 5. `install-drummer.sh` : Hydrogen, `hydrogen-data`, `mido` et
    `python-rtmidi`; aucun mapping ni service Drummer n'est inventé.
-6. `install-web.sh` : configurateur audio, unité web utilisateur et Avahi.
+6. `install-web.sh` : configurateur audio sur le port 80, unité système
+   non-root à capacité de bind minimale et Avahi.
 
 Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
 installation. `install-all.sh` ne doit pas redémarrer le Pi automatiquement :

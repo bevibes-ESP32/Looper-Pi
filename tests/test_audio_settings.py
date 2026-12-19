@@ -74,6 +74,34 @@ class AudioSettingsTests(unittest.TestCase):
 
 
 class WebConfigurationTests(unittest.TestCase):
+    def test_64_frame_buffer_is_selectable_in_the_configuration_page(self):
+        devices = {
+            "capture_devices": [
+                {
+                    "alsa_name": "hw:CARD=USB,DEV=0",
+                    "label": "USB input",
+                }
+            ],
+            "playback_devices": [
+                {
+                    "alsa_name": "hw:CARD=USB,DEV=0",
+                    "label": "USB output",
+                }
+            ],
+            "capture_controls": {"USB": []},
+            "playback_controls": {"USB": []},
+            "hardware_monitor_controls": [],
+        }
+
+        settings = valid_settings()
+        settings["buffer_size"] = 64
+        page = web.render_page(devices, settings, "token")
+        command = audio_settings.build_jack_command(settings)
+
+        self.assertIn('<option value="64" selected>64</option>', page)
+        self.assertIn("64 frames est proposé", page)
+        self.assertEqual(command[command.index("-p") + 1], "64")
+
     def test_health_endpoint_returns_json_without_audio_hardware(self):
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
