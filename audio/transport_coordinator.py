@@ -120,6 +120,7 @@ class TransportCoordinator:
         self._drummer_active = False
         self._active_loops: set[int] = set()
         self._pending: list[dict[str, Any]] = []
+        self._drummer_pending = False
         self._monitor_thread = threading.Thread(
             target=self._monitor_pending,
             daemon=True,
@@ -256,37 +257,40 @@ class TransportCoordinator:
         with self._lock:
             if self._drummer_active:
                 return {"ok": True, "pending": False}
-            if self._active_loops:
-                if any(
-                    item["engine"] == "drummer"
-                    for item in self._pending
-                ):
-                    return {"ok": True, "pending": True}
-                target = self._next_bar_target()
-                self._pending.append(
-                    {
-                        "engine": "drummer",
-                        "action": "play",
-                        "target": target,
-                    }
-                )
+            if any(
+                item["engine"] == "drummer"
+                for item in self._pending
+            ):
                 return {"ok": True, "pending": True}
-            start_transport = not self._transport_running
-        if start_transport:
+        try:
+            query = self._query.query()
+        except (JackTransportError, OSError, RuntimeError, ValueError) as exc:
+            raise RuntimeError(str(exc)) from exc
+        with self._lock:
+            transport_running = query["state"] in (
+                JACK_TRANSPORT_ROLLING,
+                JACK_TRANSPORT_STARTING,
+            )
+            self._transport_running = transport_running
+        if not transport_running:
             self._transport.play()
             with self._lock:
                 self._transport_running = True
-        client = HydrogenOscClient()
-        try:
-            client.play()
-        finally:
-            client.close()
+        target = self._next_bar_target()
         with self._lock:
-            self._drummer_active = True
-        return {"ok": True, "pending": False}
+            self._drummer_pending = True
+            self._pending.append(
+                {
+                    "engine": "drummer",
+                    "action": "play",
+                    "target": target,
+                }
+            )
+        return {"ok": True, "pending": True}
 
     def _stop_drummer(self) -> dict[str, Any]:
         with self._lock:
+            self._drummer_pending = False
             self._pending = [
                 item
                 for item in self._pending
@@ -511,6 +515,7 @@ class TransportCoordinator:
                 return
             self._pending.remove(item)
         if item["engine"] == "drummer":
+            self._drummer_pending = False
             client = HydrogenOscClient()
             try:
                 client.play()

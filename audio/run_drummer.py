@@ -212,7 +212,10 @@ def main() -> int:
         try:
             if kit is not None:
                 client.load_drumkit(kit["path"])
-            client.set_loop_mode(selection["loop"])
+            # In shared-transport slave mode, Hydrogen must not use a finite
+            # song length as the authority for JACK transport. Loop playback
+            # keeps the drum engine available when the selected song is finite.
+            client.set_loop_mode(True)
             tempo = load_sooperlooper_settings(
                 SOOPERLOOPER_SETTINGS_PATH
             )["global"]["tempo"]

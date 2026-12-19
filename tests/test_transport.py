@@ -58,6 +58,26 @@ class TransportTests(unittest.TestCase):
         coordinator._drummer_active = False
         coordinator._active_loops = {0}
         coordinator._pending = []
+        coordinator._drummer_pending = False
+        coordinator._transport_running = True
+        coordinator._query = type(
+            "Query",
+            (),
+            {
+                "query": lambda self: {
+                    "state": 1,
+                    "frame": 48000,
+                    "frame_rate": 48000,
+                }
+            },
+        )()
+        coordinator._transport = type(
+            "Transport",
+            (),
+            {
+                "play": lambda self: None,
+            },
+        )()
         coordinator._next_bar_target = lambda: 96000
 
         result = coordinator._start_drummer()
