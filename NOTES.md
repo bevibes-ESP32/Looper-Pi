@@ -54,18 +54,33 @@ Les composants prévus sont :
 
 1. `install-server.sh` : prérequis OS, paquets communs, compte et permissions
    nécessaires, configuration système limitée au strict nécessaire.
-2. `install-transport.sh` : JACK2, configuration audio temps réel, lancement et
-   service `jack_transport`.
-3. `install-looper.sh` : SooperLooper, connexions audio JACK et service.
-4. `install-drummer.sh` : Hydrogen, données de batterie nécessaires,
+2. `install-audio.sh` : JACK2 et permissions audio temps réel ciblées. Cette
+   étape ne choisit pas de périphérique ni de paramètres de latence sans
+   connaître et mesurer le matériel.
+3. `install-transport.sh` : lancement et service `jack_transport`.
+4. `install-looper.sh` : SooperLooper, connexions audio JACK et service.
+5. `install-drummer.sh` : Hydrogen, données de batterie nécessaires,
    `mido`, `python-rtmidi` et service Drummer.
-5. `install-web.sh` : backend, interface web et service web.
+6. `install-web.sh` : backend, interface web et service web.
 
 Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
 installation. `install-all.sh` ne doit pas redémarrer le Pi automatiquement :
 il doit expliquer les étapes manuelles requises et attendre le choix de
 l'utilisateur. Détecter Raspberry Pi OS et le matériel visés; arrêter avec un
 diagnostic clair si l'environnement n'est pas pris en charge.
+
+`install-all.sh` télécharge les modules depuis GitHub en HTTPS, les valide
+(fichier Bash non vide, shebang et syntaxe), les met en cache et reprend après
+la dernière étape réussie. Pendant le développement, `--only install-audio`
+permet d'exécuter uniquement cette étape sans marquer les étapes précédentes
+comme terminées. Tant que les autres modules ne sont pas implémentés, le mode
+complet s'arrête explicitement au précontrôle et ne prétend pas avoir installé
+le projet.
+
+Un module qui a terminé ses changements mais exige une déconnexion/reconnexion
+ou un redémarrage manuel peut renvoyer le code de sortie `75`. L'orchestrateur
+enregistre alors l'étape comme terminée, s'arrête sans redémarrer le Pi et
+reprend après cette étape à la prochaine exécution.
 
 ## Contraintes de développement
 

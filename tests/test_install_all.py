@@ -1,0 +1,161 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL_ALL = ROOT / "install-all.sh"
+HAS_UNPRIVILEGED_BASH = (
+    os.name == "posix"
+    and shutil.which("bash") is not None
+    and os.geteuid() != 0
+)
+
+
+@unittest.skipUnless(
+    HAS_UNPRIVILEGED_BASH,
+    "installer integration tests require Bash and a non-root POSIX user",
+)
+class InstallAllTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.root = Path(self.temporary_directory.name)
+        self.bin_directory = self.root / "bin"
+        self.bin_directory.mkdir()
+        self.run_log = self.root / "ran-installers.log"
+        self.fake_curl = self.bin_directory / "curl"
+        self.fake_curl.write_text(
+            """#!/usr/bin/env bash
+set -Eeuo pipefail
+output=""
+while (($#)); do
+    if [[ "$1" == "--output" ]]; then
+        output="$2"
+        shift 2
+    else
+        shift
+    fi
+done
+[[ -n "$output" ]]
+name="${output##*/}"
+{
+    printf '%s\\n' '#!/usr/bin/env bash' 'set -Eeuo pipefail'
+    printf 'if [[ "${FAIL_INSTALLER:-}" == "%s" ]]; then exit 9; fi\\n' "$name"
+    printf 'printf "%%s\\\\n" "%s" >> "$TEST_RUN_LOG"\\n' "$name"
+    printf 'if [[ "${REBOOT_INSTALLER:-}" == "%s" ]]; then exit 75; fi\\n' "$name"
+} > "$output"
+""",
+            encoding="utf-8",
+        )
+        self.fake_curl.chmod(0o755)
+        self.environment = os.environ.copy()
+        self.environment.update(
+            {
+                "HOME": str(self.root / "home"),
+                "XDG_CACHE_HOME": str(self.root / "cache"),
+                "XDG_STATE_HOME": str(self.root / "state"),
+                "TEST_RUN_LOG": str(self.run_log),
+                "PATH": os.pathsep.join(
+                    (str(self.bin_directory), self.environment["PATH"])
+                ),
+            }
+        )
+        Path(self.environment["HOME"]).mkdir()
+
+    def run_installer(self, *arguments, **environment):
+        child_environment = self.environment.copy()
+        child_environment.update(environment)
+        return subprocess.run(
+            ["bash", str(INSTALL_ALL), *arguments],
+            cwd=ROOT,
+            env=child_environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_only_runs_selected_module_without_marking_full_progress(self):
+        result = self.run_installer("--only", "install-audio.sh")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.run_log.read_text(encoding="utf-8").splitlines(),
+            ["install-audio.sh"],
+        )
+        self.assertFalse(
+            (
+                Path(self.environment["XDG_STATE_HOME"])
+                / "looper-pi-install-all"
+                / "completed-stage"
+            ).exists()
+        )
+
+    def test_failed_stage_resumes_after_last_successful_stage(self):
+        failed_run = self.run_installer(FAIL_INSTALLER="install-transport.sh")
+
+        self.assertNotEqual(failed_run.returncode, 0)
+        progress_file = (
+            Path(self.environment["XDG_STATE_HOME"])
+            / "looper-pi-install-all"
+            / "completed-stage"
+        )
+        self.assertEqual(
+            progress_file.read_text(encoding="utf-8").strip(),
+            "install-audio.sh",
+        )
+
+        resumed_run = self.run_installer()
+
+        self.assertEqual(resumed_run.returncode, 0, resumed_run.stderr)
+        self.assertEqual(
+            self.run_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "install-server.sh",
+                "install-audio.sh",
+                "install-transport.sh",
+                "install-looper.sh",
+                "install-drummer.sh",
+                "install-web.sh",
+            ],
+        )
+
+    def test_manual_reboot_request_saves_checkpoint_and_pauses(self):
+        paused_run = self.run_installer(REBOOT_INSTALLER="install-audio.sh")
+
+        self.assertEqual(paused_run.returncode, 75, paused_run.stderr)
+        progress_file = (
+            Path(self.environment["XDG_STATE_HOME"])
+            / "looper-pi-install-all"
+            / "completed-stage"
+        )
+        self.assertEqual(
+            progress_file.read_text(encoding="utf-8").strip(),
+            "install-audio.sh",
+        )
+        self.assertEqual(
+            self.run_log.read_text(encoding="utf-8").splitlines(),
+            ["install-server.sh", "install-audio.sh"],
+        )
+
+        resumed_run = self.run_installer()
+
+        self.assertEqual(resumed_run.returncode, 0, resumed_run.stderr)
+        self.assertEqual(
+            self.run_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "install-server.sh",
+                "install-audio.sh",
+                "install-transport.sh",
+                "install-looper.sh",
+                "install-drummer.sh",
+                "install-web.sh",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

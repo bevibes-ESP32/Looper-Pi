@@ -49,13 +49,18 @@ and a local-network web interface.
   installer modules from the project source, validates them, and runs them in
   dependency order with clear errors and safe resume behavior.
 - Keep installation tasks separated into focused scripts such as
-  `install-server.sh`, `install-transport.sh`, `install-looper.sh`,
-  `install-drummer.sh`, and `install-web.sh`. Reuse or split existing
+  `install-server.sh`, `install-audio.sh`, `install-transport.sh`,
+  `install-looper.sh`, `install-drummer.sh`, and `install-web.sh`. The audio
+  installer owns JACK2 and targeted real-time permissions; the transport
+  installer owns the `jack_transport` service. Reuse or split existing
   installer files only when their responsibilities are clear.
 - The target is Raspberry Pi OS Lite on Raspberry Pi 4 (2 GB). Detect and
   report unsupported OS/hardware rather than continuing with unsafe defaults.
 - Never reboot automatically. Explain when a reboot is required and let the
   operator decide.
+- An installer that completed its changes but requires a manual logout/login
+  or reboot may exit with status `75`. `install-all.sh` must checkpoint that
+  stage, stop without rebooting, and resume after that stage on the next run.
 - Do not embed credentials, disable security controls broadly, or expose the
   web interface outside the local network by default.
 - Make each installer safe to rerun, report what it changes, and fail

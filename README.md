@@ -68,7 +68,8 @@ et lancera les installateurs spécialisés dans l'ordre requis :
 | Script | Responsabilité prévue |
 | --- | --- |
 | `install-server.sh` | Prérequis Raspberry Pi OS, dépendances communes et permissions ciblées |
-| `install-transport.sh` | JACK2, préparation audio temps réel et `jack_transport` |
+| `install-audio.sh` | JACK2 et permissions audio temps réel ciblées |
+| `install-transport.sh` | Service `jack_transport` et contrôle du transport |
 | `install-looper.sh` | SooperLooper, connexions JACK et service |
 | `install-drummer.sh` | Hydrogen, données nécessaires, `mido`, `python-rtmidi` et service |
 | `install-web.sh` | Application web et service |
@@ -82,7 +83,42 @@ cd Looper-Pi
 bash install-all.sh
 ```
 
-Le processus devra être relançable, signaler chaque échec et ne pas redémarrer
+Pour le moment, seule l'étape audio est implémentée. Elle peut être lancée
+indépendamment pendant la reprise :
+
+```bash
+bash install-all.sh --only install-audio.sh
+```
+
+Le bootstrap télécharge les modules depuis la branche GitHub `main` du projet.
+Dans un checkout de développement, lancez `bash install-audio.sh` directement
+tant que les modifications ne sont pas publiées : le bootstrap distant ne peut
+pas récupérer les changements locaux non publiés.
+
+Le compte utilisateur doit pouvoir utiliser `sudo`. L'installateur vérifie
+Raspberry Pi OS Lite, le modèle Pi 4 et la mémoire, installe JACK2 et ajoute
+les permissions temps réel ciblées pour le groupe `audio`. Il ne démarre pas
+JACK, ne configure pas encore le transport et ne choisit pas automatiquement
+un périphérique ou une taille de buffer. Une reconnexion de session est
+nécessaire pour appliquer l'appartenance au groupe et les limites PAM.
+Pendant une installation complète, cette étape demande une reconnexion puis
+arrête l'orchestration avec son point de reprise enregistré; relancez
+`install-all.sh` après reconnexion pour continuer. Aucun redémarrage n'est
+automatique. En mode `--only`, répétez la même commande `--only` après la
+reconnexion; ce mode n'altère pas le point de reprise global.
+
+Le mode complet télécharge et vérifie tous les modules avant de lancer les
+étapes. Il est donc volontairement bloqué tant que les modules thématiques
+restants sont encore vides. Après leur implémentation, il utilisera le cache
+et l'état local pour reprendre après une étape réussie. Options disponibles :
+
+```bash
+bash install-all.sh --help
+bash install-all.sh --refresh
+bash install-all.sh --reset-progress
+```
+
+L'installation sera relançable, signalera chaque échec et ne redémarrera pas
 automatiquement le Raspberry Pi. Si un redémarrage est nécessaire, l'installeur
 l'expliquera et laissera l'utilisateur le faire.
 
@@ -99,6 +135,6 @@ l'expliquera et laissera l'utilisateur le faire.
 - `tests/` : tests unitaires et d'intégration.
 - `.github/agents/looper-pi.agent.md` : consignes de travail de l'agent Copilot du projet.
 
-Les fichiers présents dans ces répertoires sont actuellement vides. Ce dépôt
-ne fournit donc pas encore d'installeur, de services démarrables ou de
-fonctionnalités vérifiées.
+Les autres fichiers de code et modules d'installation présents dans ces
+répertoires sont actuellement vides. JACK2 n'a pas encore été installé ou
+validé sur un Raspberry Pi par cette étape de développement.
