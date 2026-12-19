@@ -8,7 +8,7 @@ Type=simple
 User=@USER@
 Group=@GROUP@
 SupplementaryGroups=audio
-WorkingDirectory="@APP_DIR@/web"
+WorkingDirectory=@APP_DIR@/web
 Environment="HOME=@HOME@"
 Environment=XDG_RUNTIME_DIR=/run/user/@USER_ID@
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@USER_ID@/bus
