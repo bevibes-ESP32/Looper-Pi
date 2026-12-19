@@ -78,6 +78,18 @@ class InstallWebTests(unittest.TestCase):
             "command -v jack_transport",
             installer,
         )
+        self.assertNotIn(
+            "BindsTo=looper-pi-audio.service",
+            (ROOT / "systemd" / "looper-pi-transport.service").read_text(
+                encoding="utf-8"
+            ),
+        )
+        self.assertNotIn(
+            "After=default.target",
+            (ROOT / "systemd" / "looper-pi-audio.service").read_text(
+                encoding="utf-8"
+            ),
+        )
         self.assertIn(
             "LOOPER_PI_TRANSPORT_SOCKET=/run/user/%s/looper-pi/transport.sock",
             installer,

@@ -285,7 +285,7 @@ PY
 
 sudo loginctl enable-linger "$SERVICE_USER"
 systemctl --user daemon-reload
-systemctl --user enable looper-pi-transport.service
+systemctl --user enable looper-pi-audio.service looper-pi-transport.service
 if systemctl --user is-active --quiet looper-pi-audio.service; then
     systemctl --user restart looper-pi-transport.service
 fi
