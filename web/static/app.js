@@ -1482,6 +1482,13 @@ async function refreshTransportStatus() {
   transportRefreshInFlight = true;
   try {
     const status = await request("/api/transport");
+    if (status.ok === false) {
+      document.querySelector("#transport-status").textContent =
+        status.error || "Transport unavailable";
+      document.querySelector("#transport-play").disabled = true;
+      document.querySelector("#transport-stop").disabled = true;
+      return;
+    }
     const bar = document.querySelector("#transport-bar");
     const timeline = document.querySelector("#transport-timeline");
     const progress = document.querySelector("#transport-timeline-progress");
@@ -1523,7 +1530,7 @@ function scheduleTransportRefresh() {
   window.setTimeout(async () => {
     await refreshTransportStatus();
     scheduleTransportRefresh();
-  }, 250);
+  }, 500);
 }
 
 async function refreshMidiEvents() {

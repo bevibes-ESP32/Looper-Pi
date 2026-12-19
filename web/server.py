@@ -828,7 +828,21 @@ class LooperRequestHandler(BaseHTTPRequestHandler):
         return _reset_jack_xruns()
 
     def _transport_status(self) -> dict[str, Any]:
-        return request_transport("status")
+        try:
+            return request_transport("status")
+        except RuntimeError as exc:
+            return {
+                "ok": False,
+                "transport_running": False,
+                "drummer_active": False,
+                "active_loops": [],
+                "pending": [],
+                "tempo": None,
+                "meter": None,
+                "bar": None,
+                "progress": 0.0,
+                "error": str(exc),
+            }
 
     def _transport_control(self) -> dict[str, Any]:
         payload = self._read_json()

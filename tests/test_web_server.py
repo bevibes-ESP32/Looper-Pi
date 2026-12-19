@@ -771,6 +771,18 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(result, {"count": 0})
         reset.assert_called_once_with()
 
+    def test_transport_status_returns_unavailable_payload_when_coordinator_is_missing(self):
+        handler = object.__new__(LooperRequestHandler)
+        with patch(
+            "web.server.request_transport",
+            side_effect=RuntimeError("Transport coordinator unavailable"),
+        ):
+            result = handler._transport_status()
+
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["transport_running"])
+        self.assertEqual(result["progress"], 0.0)
+
     def test_midi_events_reads_json_lines_and_counts_invalid_lines(self):
         handler = object.__new__(LooperRequestHandler)
         with tempfile.TemporaryDirectory() as directory:

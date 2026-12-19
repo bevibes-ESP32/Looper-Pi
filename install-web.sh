@@ -293,6 +293,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable avahi-daemon.service
 sudo systemctl restart avahi-daemon.service
 sudo systemctl enable "looper-pi-web@${SERVICE_USER}.service"
+sudo systemctl enable "looper-pi-transport.service"
 sudo systemctl restart "looper-pi-web@${SERVICE_USER}.service"
 
 if ! sudo systemctl is-active --quiet avahi-daemon.service; then
