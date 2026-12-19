@@ -94,7 +94,7 @@ class DrummerRunnerTests(unittest.TestCase):
                 "<jack_transport_mode>USE_JACK_TRANSPORT</jack_transport_mode>",
                 updated,
             )
-            self.assertIn("<jack_timebase_enabled>true</jack_timebase_enabled>", updated)
+            self.assertIn("<jack_timebase_enabled>false</jack_timebase_enabled>", updated)
             self.assertIn(
                 "<jack_transport_mode_master>NO_JACK_TIME_MASTER</jack_transport_mode_master>",
                 updated,

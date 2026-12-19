@@ -79,7 +79,7 @@ def configure_hydrogen_osc(
         "jack_driver",
         {
             "jack_transport_mode": "USE_JACK_TRANSPORT",
-            "jack_timebase_enabled": "true",
+            "jack_timebase_enabled": "false",
             "jack_transport_mode_master": "NO_JACK_TIME_MASTER",
         },
     )

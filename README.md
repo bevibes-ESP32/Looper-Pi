@@ -182,6 +182,8 @@ The first local control panel provides:
   The first requested engine starts immediately; a second engine is queued for
   the next bar boundary. Hydrogen follows JACK transport rather than acting as
   the timebase master, and SooperLooper follows the same shared transport.
+  The coordinator reports `jack_transport` process diagnostics in `/api/transport`
+  so an unexpected exit can be distinguished from stopped transport.
   Pending SooperLooper starts use cycle quantization and rounded actions, then
   restore the selected per-loop settings.
 - Saved SooperLooper tempo, time signature, track, volume, and pan settings are

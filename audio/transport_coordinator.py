@@ -50,12 +50,13 @@ class JackTransportProcess:
             ["jack_transport"],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
         )
         self._send("master")
         self._send(f"tempo {tempo}")
+
 
     def process(self) -> subprocess.Popen[str] | None:
         return self._process
@@ -64,16 +65,7 @@ class JackTransportProcess:
         if self._process is None:
             return "jack_transport process is not started."
         if self._process.poll() is not None:
-            stderr = ""
-            if self._process.stderr is not None:
-                try:
-                    stderr = self._process.stderr.read()
-                except (OSError, ValueError):
-                    pass
-            return (
-                f"jack_transport exited with code {self._process.returncode}"
-                + (f": {stderr.strip()}" if stderr.strip() else "")
-            )
+            return f"jack_transport exited with code {self._process.returncode}"
         return "jack_transport is running."
 
     def play(self) -> None:
@@ -232,10 +224,16 @@ class TransportCoordinator:
             raise RuntimeError("JACK transport is not ready.")
         try:
             self._transport.ensure_running()
+            query = self._query.query()
         except RuntimeError as exc:
             raise RuntimeError(str(exc)) from exc
+        rolling = query["state"] in (
+            JACK_TRANSPORT_ROLLING,
+            JACK_TRANSPORT_STARTING,
+        )
         with self._lock:
-            running = self._transport_running
+            running = rolling or self._transport_running
+            self._transport_running = rolling
         if not running:
             self._transport.play()
             with self._lock:
@@ -403,6 +401,11 @@ class TransportCoordinator:
                 tempo,
                 meter,
             )
+            with self._lock:
+                self._transport_running = query["state"] in (
+                    JACK_TRANSPORT_ROLLING,
+                    JACK_TRANSPORT_STARTING,
+                )
         except (JackTransportError, OSError, RuntimeError, ValueError) as exc:
             return {
                 "ok": False,

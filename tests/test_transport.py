@@ -83,6 +83,39 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(status["ok"])
         self.assertIn("JACK transport is not ready", status["error"])
 
+    def test_transport_status_is_reconciled_from_jack_state(self):
+        coordinator = object.__new__(TransportCoordinator)
+        coordinator._lock = threading.Lock()
+        coordinator._drummer_active = False
+        coordinator._active_loops = set()
+        coordinator._pending = []
+        coordinator._tempo = 120
+        coordinator._meter = "4/4"
+        coordinator._transport_running = True
+
+        class Query:
+            def query(self):
+                return {
+                    "state": 0,
+                    "frame": 0,
+                    "frame_rate": 48000,
+                }
+
+        coordinator._query = Query()
+        coordinator._transport = type(
+            "Transport",
+            (),
+            {
+                "diagnostics": lambda self: "jack_transport is running.",
+                "process": lambda self: None,
+            },
+        )()
+
+        status = coordinator._status()
+
+        self.assertFalse(status["transport_running"])
+        self.assertFalse(coordinator._transport_running)
+
 
 if __name__ == "__main__":
     unittest.main()
