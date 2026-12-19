@@ -43,6 +43,7 @@ download() {
 
 main() {
     local user
+    local user_group
     local user_home
     local app_dir
     local unit_dir
@@ -57,6 +58,7 @@ main() {
     command -v loginctl >/dev/null 2>&1 || fail "loginctl is required for a persistent user service."
 
     user="$(id -un)"
+    user_group="$(id -gn "$user")"
     user_home="$HOME"
     app_dir="$user_home/$APP_RELATIVE_DIR"
     unit_dir="$user_home/$UNIT_DIR"
@@ -79,7 +81,8 @@ main() {
     download "web/web.py" "$TEMP_DIR/web.py"
     download "audio/audio_settings.py" "$TEMP_DIR/audio_settings.py"
     download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service"
-    mkdir -p -- "$app_dir/web" "$app_dir/audio" "$unit_dir"
+    as_root install -d -o "$user" -g "$user_group" -m 0755 \
+        "$app_dir" "$app_dir/web" "$app_dir/audio" "$unit_dir"
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"
     install -m 0644 "$TEMP_DIR/audio_settings.py" "$app_dir/audio/audio_settings.py"
     install -m 0644 "$TEMP_DIR/looper-pi-web.service" "$unit_dir/looper-pi-web.service"

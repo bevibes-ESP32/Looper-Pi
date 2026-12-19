@@ -150,13 +150,15 @@ install_audio_runtime() {
     local user="$1"
     local user_home
     local user_group
+    local app_base
     local app_dir
     local unit_dir
 
     user_home="$(getent passwd "$user" | cut -d: -f6)"
     user_group="$(id -gn "$user")"
     [[ -n "$user_home" && -n "$user_group" ]] || fail "Could not resolve the installing user's home directory or primary group."
-    app_dir="$user_home/.local/share/looper-pi/audio"
+    app_base="$user_home/.local/share/looper-pi"
+    app_dir="$app_base/audio"
     unit_dir="$user_home/.config/systemd/user"
     DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-audio.XXXXXX")"
 
@@ -167,7 +169,8 @@ install_audio_runtime() {
         -s "$DOWNLOAD_DIR/looper-pi-audio.service" ]] ||
         fail "One or more downloaded JACK runtime files are empty."
 
-    as_root install -d -o "$user" -g "$user_group" -m 0755 "$app_dir" "$unit_dir"
+    as_root install -d -o "$user" -g "$user_group" -m 0755 \
+        "$app_base" "$app_dir" "$unit_dir"
     as_root install -o "$user" -g "$user_group" -m 0644 \
         "$DOWNLOAD_DIR/audio_settings.py" "$app_dir/audio_settings.py"
     as_root install -o "$user" -g "$user_group" -m 0644 \
