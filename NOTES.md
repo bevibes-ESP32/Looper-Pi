@@ -24,6 +24,9 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   détecté; enregistrer la configuration redémarre le service audio. Il écoute
   sur le port 80 via un service système exécuté sous le compte de l'opérateur
   avec uniquement `CAP_NET_BIND_SERVICE`.
+- Les menus de cartes utilisent les noms de fabricant/modèle udev quand ils
+  existent, avec un repli sur la description ALSA; les identifiants `hw:` ne
+  sont pas affichés comme libellés.
 - Les tailles de buffer proposées sont une liste fixe (16, 32, 64, 128, 256,
   512, 1024 et 2048 frames), pas une détection préalable de l'interface audio.
   Après application, le configurateur vérifie que JACK expose ses ports et

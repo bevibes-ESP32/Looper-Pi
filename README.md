@@ -96,7 +96,10 @@ Après l'installation complète, ouvrez l'adresse affichée par l'installeur,
 généralement `http://<nom-du-Pi>.local/` (port 80). Avahi est utilisé pour le
 nom `.local`. La page permet de choisir entrée et sortie ALSA, mono/stéréo,
 fréquence, buffer/periods, niveaux ALSA disponibles et monitoring logiciel
-JACK ou contrôle matériel ALSA lorsqu'il est détecté. Les tailles de buffer
+JACK ou contrôle matériel ALSA lorsqu'il est détecté. Les cartes sont affichées
+avec le fabricant/modèle donné par udev lorsqu'il existe, complété par le nom
+descriptif ALSA; l'identifiant technique utilisé par JACK reste interne. Les
+tailles de buffer
 proposées (16, 32, 64, 128, 256, 512, 1024 et 2048 frames) sont une liste fixe de
 valeurs acceptées par l'application; elles ne sont pas détectées ni testées
 automatiquement selon la carte son. 16 et 32 frames sont expérimentales et

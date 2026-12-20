@@ -24,6 +24,45 @@ class AudioSettingsError(RuntimeError):
     """Raised when audio configuration is invalid or cannot be persisted."""
 
 
+def parse_udev_properties(output: str) -> dict[str, str]:
+    properties = {}
+    for line in output.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            properties[key] = value
+    return properties
+
+
+def friendly_alsa_label(
+    device: dict[str, Any], properties: dict[str, str] | None = None
+) -> str:
+    metadata = properties or {}
+    model = (
+        metadata.get("ID_MODEL_FROM_DATABASE")
+        or metadata.get("ID_MODEL")
+        or ""
+    ).replace("_", " ").strip()
+    vendor = (
+        metadata.get("ID_VENDOR_FROM_DATABASE")
+        or metadata.get("ID_VENDOR")
+        or ""
+    ).replace("_", " ").strip()
+    alsa_name = str(
+        device.get("device_description")
+        or device.get("device_name")
+        or device.get("card_name")
+        or device.get("card_id")
+        or "Audio device"
+    ).replace("_", " ").strip()
+
+    labels = [model] if model else []
+    if alsa_name and alsa_name.casefold() not in {label.casefold() for label in labels}:
+        labels.append(alsa_name)
+    if vendor and all(vendor.casefold() not in label.casefold() for label in labels):
+        labels.insert(0, vendor)
+    return " — ".join(labels)
+
+
 def parse_alsa_devices(output: str) -> list[dict[str, Any]]:
     devices = []
     for line in output.splitlines():
@@ -34,18 +73,18 @@ def parse_alsa_devices(output: str) -> list[dict[str, Any]]:
             match.groups()
         )
         alsa_name = f"hw:CARD={card_id},DEV={device_number}"
-        devices.append(
-            {
-                "alsa_name": alsa_name,
-                "card_id": card_id,
-                "card_name": card_name,
-                "card_number": int(card_number),
-                "device_name": device_name,
-                "device_description": device_description,
-                "device_number": int(device_number),
-                "label": f"{card_name} — {device_name} ({alsa_name})",
-            }
-        )
+        device = {
+            "alsa_name": alsa_name,
+            "card_id": card_id,
+            "card_name": card_name,
+            "card_number": int(card_number),
+            "device_name": device_name,
+            "device_description": device_description,
+            "device_number": int(device_number),
+            "label": "",
+        }
+        device["label"] = friendly_alsa_label(device)
+        devices.append(device)
     return devices
 
 

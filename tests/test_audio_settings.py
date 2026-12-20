@@ -26,6 +26,50 @@ class AudioSettingsTests(unittest.TestCase):
         self.assertEqual(len(devices), 1)
         self.assertEqual(devices[0]["alsa_name"], "hw:CARD=USB,DEV=0")
         self.assertEqual(devices[0]["card_number"], 2)
+        self.assertEqual(devices[0]["label"], "USB Audio #0")
+
+    def test_friendly_alsa_label_uses_udev_vendor_and_alsa_model(self):
+        device = audio_settings.parse_alsa_devices(
+            "card 3: PODStudioUX1 [POD Studio UX1], device 0: "
+            "POD Studio UX1 [POD Studio UX1]\n"
+        )[0]
+        properties = audio_settings.parse_udev_properties(
+            "ID_VENDOR_FROM_DATABASE=Line6, Inc.\n"
+        )
+
+        label = audio_settings.friendly_alsa_label(device, properties)
+
+        self.assertEqual(label, "Line6, Inc. — POD Studio UX1")
+        self.assertNotIn("hw:CARD=", label)
+
+    def test_audio_discovery_applies_udev_vendor_to_capture_and_playback_labels(self):
+        devices = audio_settings.parse_alsa_devices(
+            "card 3: PODStudioUX1 [POD Studio UX1], device 0: "
+            "POD Studio UX1 [POD Studio UX1]\n"
+        )
+        udev_result = subprocess.CompletedProcess(
+            ["udevadm"],
+            0,
+            stdout="ID_VENDOR_FROM_DATABASE=Line6, Inc.\n",
+            stderr="",
+        )
+
+        with (
+            mock.patch.object(web, "list_devices", side_effect=[devices, devices]),
+            mock.patch.object(web, "run_command", return_value=udev_result) as run_command,
+            mock.patch.object(web, "mixer_features", return_value=([], [])),
+        ):
+            discovered = web.discover_audio()
+
+        self.assertEqual(
+            discovered["capture_devices"][0]["label"],
+            "Line6, Inc. — POD Studio UX1",
+        )
+        self.assertEqual(
+            discovered["playback_devices"][0]["label"],
+            "Line6, Inc. — POD Studio UX1",
+        )
+        run_command.assert_called_once()
 
     def test_build_jack_command_uses_validated_device_and_latency_options(self):
         settings = valid_settings()

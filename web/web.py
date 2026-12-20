@@ -22,8 +22,10 @@ from audio_settings import (
     AudioSettingsError,
     SUPPORTED_BUFFER_SIZES,
     alsa_card_id,
+    friendly_alsa_label,
     parse_alsa_devices,
     parse_simple_controls,
+    parse_udev_properties,
     save_settings,
     settings_path,
     validate_saved_settings,
@@ -102,9 +104,41 @@ def mixer_features(card_id: str, side: str) -> tuple[list[str], list[str]]:
     return volume_controls, monitor_switches
 
 
+def add_friendly_audio_labels(devices: list[dict[str, object]]) -> None:
+    properties_by_card: dict[int, dict[str, str]] = {}
+    for device in devices:
+        card_number = int(device["card_number"])
+        if card_number not in properties_by_card:
+            sysfs_path = Path(f"/sys/class/sound/card{card_number}/device").resolve()
+            try:
+                output = run_command(
+                    [
+                        "udevadm",
+                        "info",
+                        "--query=property",
+                        "--path",
+                        str(sysfs_path),
+                    ],
+                    timeout=2,
+                ).stdout
+            except WebConfigurationError as exc:
+                print(
+                    f"web: could not read udev model for ALSA card {card_number}; "
+                    f"using ALSA name: {exc}",
+                    flush=True,
+                )
+                properties_by_card[card_number] = {}
+            else:
+                properties_by_card[card_number] = parse_udev_properties(output)
+        device["label"] = friendly_alsa_label(
+            device, properties_by_card[card_number]
+        )
+
+
 def discover_audio() -> dict[str, object]:
     capture_devices = list_devices("arecord")
     playback_devices = list_devices("aplay")
+    add_friendly_audio_labels(capture_devices + playback_devices)
     capture_controls: dict[str, list[str]] = {}
     playback_controls: dict[str, list[str]] = {}
     hardware_monitor_controls: list[dict[str, str]] = []
