@@ -149,6 +149,23 @@ class AudioSettingsTests(unittest.TestCase):
             ("monitor", (process, False, 2, 2)),
         )
 
+    def test_audio_service_retries_timed_out_jack_port_query(self):
+        process = mock.Mock()
+        process.poll.return_value = None
+        ports = "\n".join(sorted(audio_settings.REQUIRED_JACK_STEREO_PORTS))
+        results = [
+            subprocess.TimeoutExpired(cmd=["jack_lsp"], timeout=2),
+            subprocess.CompletedProcess(["jack_lsp"], 0, stdout=ports, stderr=""),
+        ]
+        with (
+            mock.patch.object(run_audio.subprocess, "run", side_effect=results) as run,
+            mock.patch.object(run_audio.time, "sleep"),
+        ):
+            available = run_audio.wait_for_jack_ports(process)
+
+        self.assertEqual(available, audio_settings.REQUIRED_JACK_STEREO_PORTS)
+        self.assertEqual(run.call_count, 2)
+
     def test_disabled_hardware_monitor_saves_level_then_mutes_card(self):
         settings = valid_settings()
         settings["hardware_monitor_volumes"] = {}
@@ -665,6 +682,24 @@ class WebConfigurationTests(unittest.TestCase):
 
         self.assertIn("selected buffer size may not be supported", str(raised.exception))
         self.assertIn("requested period size is not supported", str(raised.exception))
+
+    def test_audio_restart_retries_timed_out_jack_port_query(self):
+        ports = "\n".join(sorted(audio_settings.REQUIRED_JACK_STEREO_PORTS))
+        subprocess_results = [
+            subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
+            subprocess.TimeoutExpired(cmd=["jack_lsp"], timeout=2),
+            subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
+            subprocess.CompletedProcess(["jack_lsp"], 0, stdout=ports, stderr=""),
+        ]
+        with (
+            mock.patch.object(web, "run_command"),
+            mock.patch.object(web, "JACK_READY_TIMEOUT", 5),
+            mock.patch.object(web.subprocess, "run", side_effect=subprocess_results) as run,
+            mock.patch.object(web.time, "sleep"),
+        ):
+            web.restart_audio_service()
+
+        self.assertEqual(run.call_count, 4)
 
     def test_audio_restart_rejects_jack_without_all_stereo_ports(self):
         subprocess_results = [

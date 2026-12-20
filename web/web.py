@@ -430,11 +430,13 @@ def restart_audio_service() -> None:
                 check=False,
                 capture_output=True,
                 text=True,
-                timeout=2,
+                timeout=max(0.1, min(2.0, deadline - time.monotonic())),
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired:
+            ports = None
+        except OSError as exc:
             raise WebConfigurationError(f"Could not check JACK audio ports: {exc}") from exc
-        if ports.returncode == 0:
+        if ports is not None and ports.returncode == 0:
             available_ports = set(ports.stdout.splitlines())
             if REQUIRED_JACK_STEREO_PORTS.issubset(available_ports):
                 return

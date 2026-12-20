@@ -33,9 +33,12 @@ def wait_for_jack_ports(process: subprocess.Popen[bytes], timeout: float = 15.0)
                 check=False,
                 capture_output=True,
                 text=True,
-                timeout=2,
+                timeout=max(0.1, min(2.0, deadline - time.monotonic())),
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired:
+            time.sleep(0.25)
+            continue
+        except OSError as exc:
             raise RuntimeError(f"Could not query JACK ports: {exc}") from exc
         if result.returncode == 0:
             ports = set(result.stdout.splitlines())
@@ -43,7 +46,7 @@ def wait_for_jack_ports(process: subprocess.Popen[bytes], timeout: float = 15.0)
                 return ports
         time.sleep(0.25)
     raise RuntimeError(
-        "JACK did not expose stereo audio capture and playback ports within 15 seconds."
+        f"JACK did not expose stereo audio capture and playback ports within {timeout:g} seconds."
     )
 
 
