@@ -10,6 +10,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 from collections.abc import Collection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +32,8 @@ from audio_settings import (
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 80
+JACK_READY_TIMEOUT = 15.0
+JACK_READY_POLL_INTERVAL = 0.25
 DEFAULT_SETTINGS = {
     "capture_device": "",
     "playback_device": "",
@@ -240,42 +243,73 @@ def apply_mixer_settings(settings: dict[str, object]) -> None:
         print(f"Set hardware monitor {card_id}:{monitor_control} {monitor_state}.", flush=True)
 
 
-def restart_audio_service() -> None:
-    run_command(["systemctl", "--user", "enable", "looper-pi-audio.service"])
-    run_command(["systemctl", "--user", "restart", "looper-pi-audio.service"], timeout=20)
+def jack_startup_error(message: str) -> WebConfigurationError:
     try:
-        active = subprocess.run(
-            ["systemctl", "--user", "is-active", "--quiet", "looper-pi-audio.service"],
+        journal = subprocess.run(
+            [
+                "journalctl",
+                "--user",
+                "-u",
+                "looper-pi-audio.service",
+                "--no-pager",
+                "-n",
+                "20",
+            ],
             check=False,
             capture_output=True,
             text=True,
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise WebConfigurationError(f"Could not verify JACK status after restart: {exc}") from exc
-    if active.returncode != 0:
+        return WebConfigurationError(
+            f"{message}\nCould not read the JACK service journal: {exc}"
+        )
+    detail = journal.stdout.strip() or journal.stderr.strip() or "No service log was returned."
+    return WebConfigurationError(f"{message}\nJACK service log:\n{detail}")
+
+
+def restart_audio_service() -> None:
+    run_command(["systemctl", "--user", "enable", "looper-pi-audio.service"])
+    try:
+        run_command(["systemctl", "--user", "restart", "looper-pi-audio.service"], timeout=20)
+    except WebConfigurationError as exc:
+        raise jack_startup_error(f"Could not restart JACK audio service: {exc}") from exc
+    deadline = time.monotonic() + JACK_READY_TIMEOUT
+    while True:
         try:
-            journal = subprocess.run(
-                [
-                    "journalctl",
-                    "--user",
-                    "-u",
-                    "looper-pi-audio.service",
-                    "--no-pager",
-                    "-n",
-                    "20",
-                ],
+            active = subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", "looper-pi-audio.service"],
                 check=False,
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=2,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise WebConfigurationError(
-                f"JACK did not start and its journal could not be read: {exc}"
-            ) from exc
-        detail = journal.stdout.strip() or journal.stderr.strip() or "No service log was returned."
-        raise WebConfigurationError(f"Audio settings were saved, but JACK did not start:\n{detail}")
+            raise WebConfigurationError(f"Could not verify JACK status after restart: {exc}") from exc
+        if active.returncode != 0:
+            raise jack_startup_error("The audio service stopped while JACK was starting.")
+        try:
+            ports = subprocess.run(
+                ["jack_lsp"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise WebConfigurationError(f"Could not check JACK audio ports: {exc}") from exc
+        if ports.returncode == 0:
+            available_ports = set(ports.stdout.splitlines())
+            if {"system:capture_1", "system:playback_1"}.issubset(available_ports):
+                return
+        if time.monotonic() >= deadline:
+            failure = (
+                "JACK did not expose audio capture and playback ports within "
+                f"{JACK_READY_TIMEOUT:g} seconds. The selected buffer size may not be "
+                "supported by this audio interface, ALSA driver, or JACK."
+            )
+            raise jack_startup_error(failure)
+        time.sleep(JACK_READY_POLL_INTERVAL)
 
 
 def current_settings() -> tuple[dict[str, object], str | None]:
@@ -434,7 +468,7 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <div class="row"><div><label>Fréquence</label>{number_select("sample_rate", (44100, 48000), settings["sample_rate"], {44100: "44 100 Hz", 48000: "48 000 Hz"})}</div>
 <div><label>Taille du buffer (frames)</label>{number_select("buffer_size", tuple(sorted(SUPPORTED_BUFFER_SIZES)), settings["buffer_size"])}</div></div>
 <label>Periods / buffer</label>{number_select("periods", (2, 3), settings["periods"])}
-<small>64 frames est proposé mais n’est pas pris en charge par toutes les cartes. Les petits buffers peuvent provoquer des xruns; la stabilité doit être testée avec votre interface.</small>
+<small>16 et 32 frames sont des réglages expérimentaux et peuvent ne pas être pris en charge. À l’application, JACK est vérifié; une erreur de démarrage affiche le journal du service. Même si JACK démarre, vérifiez l’absence de xruns avec votre interface.</small>
 </fieldset>
 <fieldset><legend>Niveaux ALSA</legend>
 <div class="row"><div><label>Contrôle matériel d’entrée</label>{select_html("input_mixer_control", input_control_options, str(settings["input_mixer_control"]), "Aucun contrôle sélectionné")}

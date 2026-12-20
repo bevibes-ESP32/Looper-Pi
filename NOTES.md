@@ -24,9 +24,11 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   détecté; enregistrer la configuration redémarre le service audio. Il écoute
   sur le port 80 via un service système exécuté sous le compte de l'opérateur
   avec uniquement `CAP_NET_BIND_SERVICE`.
-- Les tailles de buffer proposées sont une liste fixe (64, 128, 256, 512,
-  1024 et 2048 frames), pas une détection ou validation de l'interface audio.
-  La stabilité de 64 frames reste à tester sur l'appareil cible.
+- Les tailles de buffer proposées sont une liste fixe (16, 32, 64, 128, 256,
+  512, 1024 et 2048 frames), pas une détection préalable de l'interface audio.
+  Après application, le configurateur vérifie que JACK expose ses ports et
+  affiche le journal du service si le démarrage échoue. La stabilité des
+  réglages bas reste à tester sur l'appareil cible.
 - Le transport, SooperLooper et Hydrogen sont installés, mais leurs services,
   contrôles et comportements synchronisés ne sont pas encore implémentés ni
   validés sur le Pi.

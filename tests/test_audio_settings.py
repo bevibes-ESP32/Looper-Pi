@@ -74,7 +74,7 @@ class AudioSettingsTests(unittest.TestCase):
 
 
 class WebConfigurationTests(unittest.TestCase):
-    def test_64_frame_buffer_is_selectable_in_the_configuration_page(self):
+    def test_low_buffer_sizes_are_selectable_and_passed_to_jack(self):
         devices = {
             "capture_devices": [
                 {
@@ -93,14 +93,61 @@ class WebConfigurationTests(unittest.TestCase):
             "hardware_monitor_controls": [],
         }
 
-        settings = valid_settings()
-        settings["buffer_size"] = 64
-        page = web.render_page(devices, settings, "token")
-        command = audio_settings.build_jack_command(settings)
+        for buffer_size in (16, 32, 64):
+            with self.subTest(buffer_size=buffer_size):
+                settings = valid_settings()
+                settings["buffer_size"] = buffer_size
+                page = web.render_page(devices, settings, "token")
+                command = audio_settings.build_jack_command(settings)
 
-        self.assertIn('<option value="64" selected>64</option>', page)
-        self.assertIn("64 frames est proposé", page)
-        self.assertEqual(command[command.index("-p") + 1], "64")
+                self.assertIn(
+                    f'<option value="{buffer_size}" selected>{buffer_size}</option>',
+                    page,
+                )
+                self.assertIn("16 et 32 frames sont des réglages expérimentaux", page)
+                self.assertEqual(command[command.index("-p") + 1], str(buffer_size))
+
+    def test_audio_restart_reports_jack_startup_failure_and_service_log(self):
+        subprocess_results = [
+            subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
+            subprocess.CompletedProcess(["jack_lsp"], 1, stdout="", stderr="JACK is unavailable"),
+            subprocess.CompletedProcess(
+                ["journalctl"],
+                0,
+                stdout="ALSA: requested period size is not supported",
+                stderr="",
+            ),
+        ]
+
+        with (
+            mock.patch.object(web, "run_command"),
+            mock.patch.object(web, "JACK_READY_TIMEOUT", 0),
+            mock.patch.object(web.subprocess, "run", side_effect=subprocess_results),
+        ):
+            with self.assertRaises(web.WebConfigurationError) as raised:
+                web.restart_audio_service()
+
+        self.assertIn("selected buffer size may not be supported", str(raised.exception))
+        self.assertIn("requested period size is not supported", str(raised.exception))
+
+    def test_audio_restart_command_error_includes_service_log(self):
+        journal = subprocess.CompletedProcess(
+            ["journalctl"],
+            0,
+            stdout="ALSA could not configure the requested buffer size",
+            stderr="",
+        )
+        command_results = [None, web.WebConfigurationError("systemctl restart failed")]
+
+        with (
+            mock.patch.object(web, "run_command", side_effect=command_results),
+            mock.patch.object(web.subprocess, "run", return_value=journal),
+        ):
+            with self.assertRaises(web.WebConfigurationError) as raised:
+                web.restart_audio_service()
+
+        self.assertIn("systemctl restart failed", str(raised.exception))
+        self.assertIn("could not configure the requested buffer size", str(raised.exception))
 
     def test_health_endpoint_returns_json_without_audio_hardware(self):
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)

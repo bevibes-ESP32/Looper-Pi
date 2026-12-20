@@ -97,11 +97,14 @@ généralement `http://<nom-du-Pi>.local/` (port 80). Avahi est utilisé pour le
 nom `.local`. La page permet de choisir entrée et sortie ALSA, mono/stéréo,
 fréquence, buffer/periods, niveaux ALSA disponibles et monitoring logiciel
 JACK ou contrôle matériel ALSA lorsqu'il est détecté. Les tailles de buffer
-proposées (64, 128, 256, 512, 1024 et 2048 frames) sont une liste fixe de
+proposées (16, 32, 64, 128, 256, 512, 1024 et 2048 frames) sont une liste fixe de
 valeurs acceptées par l'application; elles ne sont pas détectées ni testées
-automatiquement selon la carte son. 64 frames est donc sélectionnable, mais
-peut ne pas fonctionner ou être stable sur chaque interface. À 48 kHz, 64
-frames représentent environ 1,33 ms par période, pas la latence aller-retour.
+automatiquement selon la carte son. 16 et 32 frames sont expérimentales et
+peuvent ne pas fonctionner sur certaines interfaces. À l'application, le site
+vérifie que JACK expose ses ports audio; en cas d'échec, il affiche le journal
+du service afin d'aider à identifier un problème de buffer, ALSA ou JACK. Ce
+contrôle de démarrage ne garantit pas une lecture sans xruns sous charge. À
+48 kHz, 64 frames représentent environ 1,33 ms par période, pas la latence aller-retour.
 L'application enregistre les options dans `~/.config/looper-pi/audio.json` et
 redémarre le moteur JACK. Ce redémarrage peut interrompre l'audio et les loops;
 les réglages de niveau ne sont affichés que pour les contrôles réellement
