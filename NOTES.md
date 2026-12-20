@@ -62,11 +62,13 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   redémarre Hydrogen ou SooperLooper. Pour les signatures autres que /4, le
   BPM désigne l'unité de note du dénominateur JACK (par exemple une croche en
   6/8).
-- Le callback du maître timebase utilise `python3-jack-client` dans le cycle
-  JACK. La documentation du binding avertit que le GIL/ramasse-miettes Python
-  ne garantit pas le temps réel; l'absence de XRUN doit être mesurée sur le Pi
-  aux buffers utilisés. L'interface et les commandes transport restent à
-  valider sur matériel.
+- Le callback du maître timebase reste Python dans le cycle JACK, mais les
+  accès à `jack_position_t` passent directement par libjack avec l'alignement
+  natif de l'architecture; le layout CFFI compacté de `python3-jack-client`
+  est incompatible avec JACK sur ARM. Le GIL/ramasse-miettes Python ne garantit
+  pas le temps réel; l'absence de XRUN doit être mesurée sur le Pi aux buffers
+  utilisés. L'interface et les commandes transport restent à valider sur
+  matériel.
 - Hydrogen et SooperLooper sont installés, mais leurs services, commandes de
   loops/Drummer et leur synchronisation réelle au transport ne sont pas encore
   implémentés ni validés. Les ports et commandes MIDI Hydrogen doivent être

@@ -50,16 +50,19 @@ install_transport_runtime() {
         fail "Run install-audio.sh before installing the JACK transport service."
     TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-transport.XXXXXX")"
     download "audio/transport_coordinator.py" "$TEMP_DIR/transport_coordinator.py"
+    download "audio/jack_transport_api.py" "$TEMP_DIR/jack_transport_api.py"
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
     download "systemd/looper-pi-transport.service" "$TEMP_DIR/looper-pi-transport.service"
     [[ -s "$TEMP_DIR/transport_coordinator.py" &&
+        -s "$TEMP_DIR/jack_transport_api.py" &&
         -s "$TEMP_DIR/transport_client.py" &&
         -s "$TEMP_DIR/transport_protocol.py" &&
         -s "$TEMP_DIR/looper-pi-transport.service" ]] ||
         fail "One or more downloaded transport runtime files are empty."
     python3 -m py_compile \
         "$TEMP_DIR/transport_coordinator.py" \
+        "$TEMP_DIR/jack_transport_api.py" \
         "$TEMP_DIR/transport_client.py" \
         "$TEMP_DIR/transport_protocol.py" ||
         fail "The downloaded transport Python files did not pass syntax validation."
@@ -67,6 +70,8 @@ install_transport_runtime() {
     as_root install -d -o "$user" -g "$user_group" -m 0755 "$app_dir" "$unit_dir"
     as_root install -o "$user" -g "$user_group" -m 0644 \
         "$TEMP_DIR/transport_coordinator.py" "$app_dir/transport_coordinator.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/jack_transport_api.py" "$app_dir/jack_transport_api.py"
     as_root install -o "$user" -g "$user_group" -m 0644 \
         "$TEMP_DIR/transport_client.py" "$app_dir/transport_client.py"
     as_root install -o "$user" -g "$user_group" -m 0644 \

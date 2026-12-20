@@ -1,3 +1,4 @@
+import ctypes
 import json
 import socket
 import sys
@@ -16,9 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "audio"))
 sys.path.insert(0, str(ROOT / "web"))
 
-import transport_coordinator
+import jack_transport_api
 import transport_client
 import transport_protocol
+import transport_coordinator
 import web
 
 
@@ -71,7 +73,9 @@ class TransportProtocolTests(unittest.TestCase):
             transport_frame=24000,
             transport_start=mock.Mock(),
             transport_stop=mock.Mock(),
-            transport_query_struct=mock.Mock(
+        )
+        transport_api = SimpleNamespace(
+            query=mock.Mock(
                 side_effect=[
                     (0, make_position(frame=24000)),
                     (0, make_position(frame=0)),
@@ -84,6 +88,7 @@ class TransportProtocolTests(unittest.TestCase):
             SimpleNamespace(POSITION_BBT=16),
             transport_coordinator.TransportSettings.create(120, "4/4"),
         )
+        coordinator.transport_api = transport_api
         coordinator.jack_module = SimpleNamespace(STOPPED=0, POSITION_BBT=16)
 
         coordinator.play()
@@ -109,14 +114,14 @@ class TransportProtocolTests(unittest.TestCase):
     def test_rolling_settings_are_scheduled_for_the_next_bar(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "transport.json"
-            client = SimpleNamespace(
-                transport_frame=0,
-                transport_query_struct=mock.Mock(
+            transport_api = SimpleNamespace(
+                query=mock.Mock(
                     return_value=(1, make_position(bar=8))
                 ),
             )
             coordinator = transport_coordinator.TransportCoordinator(path)
-            coordinator.client = client
+            coordinator.client = SimpleNamespace(transport_frame=0)
+            coordinator.transport_api = transport_api
             coordinator.clock = transport_coordinator.TransportClock(
                 SimpleNamespace(POSITION_BBT=16),
                 transport_coordinator.TransportSettings.create(120, "4/4"),
@@ -137,8 +142,9 @@ class TransportProtocolTests(unittest.TestCase):
         position.beat = 2
         position.tick = 960
         coordinator = transport_coordinator.TransportCoordinator()
-        coordinator.client = SimpleNamespace(
-            transport_query_struct=mock.Mock(return_value=(1, position))
+        coordinator.client = SimpleNamespace()
+        coordinator.transport_api = SimpleNamespace(
+            query=mock.Mock(return_value=(1, position))
         )
         coordinator.clock = transport_coordinator.TransportClock(
             SimpleNamespace(POSITION_BBT=16),
@@ -159,26 +165,28 @@ class TransportProtocolTests(unittest.TestCase):
         inconsistent = make_position()
         inconsistent.unique_2 = 2
         consistent = make_position(frame=48000)
-        client = SimpleNamespace(
-            transport_query_struct=mock.Mock(
+        transport_api = SimpleNamespace(
+            query=mock.Mock(
                 side_effect=[(1, inconsistent), (1, consistent)]
             )
         )
         jack = SimpleNamespace(POSITION_BBT=16)
 
         with mock.patch.object(transport_coordinator.time, "sleep"):
-            state, position = transport_coordinator.query_transport(client, jack)
+            state, position = transport_coordinator.query_transport(
+                transport_api, jack
+            )
 
         self.assertEqual(state, 1)
         self.assertEqual(position["frame"], 48000)
         self.assertEqual(position["bar"], 1)
-        self.assertEqual(client.transport_query_struct.call_count, 2)
+        self.assertEqual(transport_api.query.call_count, 2)
 
     def test_transport_query_reports_unstable_jack_snapshots(self):
         inconsistent = make_position()
         inconsistent.unique_2 = 2
-        client = SimpleNamespace(
-            transport_query_struct=mock.Mock(return_value=(1, inconsistent))
+        transport_api = SimpleNamespace(
+            query=mock.Mock(return_value=(1, inconsistent))
         )
         jack = SimpleNamespace(POSITION_BBT=16)
 
@@ -186,11 +194,92 @@ class TransportProtocolTests(unittest.TestCase):
             mock.patch.object(transport_coordinator.time, "sleep"),
             self.assertRaises(transport_coordinator.TransportUnavailable),
         ):
-            transport_coordinator.query_transport(client, jack)
+            transport_coordinator.query_transport(transport_api, jack)
 
         self.assertEqual(
-            client.transport_query_struct.call_count,
+            transport_api.query.call_count,
             transport_coordinator.POSITION_QUERY_RETRIES,
+        )
+
+    def test_native_jack_transport_api_uses_platform_position_layout(self):
+        class FakeFFI:
+            @staticmethod
+            def cast(_type, pointer):
+                return pointer
+
+        class FakeFunction:
+            def __init__(self, function):
+                self.function = function
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *arguments):
+                return self.function(*arguments)
+
+        calls = {}
+
+        def query(_client, position_pointer):
+            position = position_pointer._obj
+            position.unique_1 = 7
+            position.unique_2 = 7
+            position.valid = 16
+            position.frame = 96000
+            position.bar = 2
+            position.beat = 1
+            calls["query"] = True
+            return 1
+
+        def set_timebase(_client, conditional, callback, _argument):
+            calls["conditional"] = conditional
+            calls["callback"] = callback
+            return 0
+
+        library = SimpleNamespace(
+            jack_transport_query=FakeFunction(query),
+            jack_set_timebase_callback=FakeFunction(set_timebase),
+            jack_release_timebase=FakeFunction(lambda _client: 0),
+        )
+        fake_jack = SimpleNamespace(_ffi=FakeFFI())
+        fake_client = SimpleNamespace(_ptr=1234)
+
+        with (
+            mock.patch.object(
+                jack_transport_api.ctypes.util,
+                "find_library",
+                return_value="libjack.so.0",
+            ),
+            mock.patch.object(
+                jack_transport_api.ctypes,
+                "CDLL",
+                return_value=library,
+            ),
+        ):
+            api = jack_transport_api.JackTransportAPI(fake_jack, fake_client)
+            state, position = api.query()
+            callback_calls = []
+            self.assertTrue(
+                api.set_timebase_callback(
+                    lambda *args: callback_calls.append(args), conditional=True
+                )
+            )
+            native_position = jack_transport_api.JackPosition()
+            calls["callback"](
+                1, 256, ctypes.pointer(native_position), 1, None
+            )
+            api.release_timebase()
+
+        self.assertTrue(calls["query"])
+        self.assertEqual(calls["conditional"], 1)
+        self.assertEqual(state, 1)
+        self.assertEqual(position.frame, 96000)
+        self.assertEqual(position.unique_1, position.unique_2)
+        self.assertEqual(len(callback_calls), 1)
+        self.assertTrue(callback_calls[0][3])
+        expected_size = (
+            144 if jack_transport_api._IS_UNPACKED_JACK_ARCH else 136
+        )
+        self.assertEqual(
+            ctypes.sizeof(jack_transport_api.JackPosition), expected_size
         )
 
     def test_transport_client_uses_the_local_json_line_protocol(self):

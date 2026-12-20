@@ -31,11 +31,13 @@ timeline affiche deux subdivisions par temps JACK. Pour un dénominateur autre
 que 4, le BPM correspond à l'unité de note indiquée par le dénominateur (par
 exemple croche/minute en 6/8).
 
-Le maître timebase appelle un callback Python dans le cycle JACK. Le binding
-`python3-jack-client` avertit que le GIL et le ramasse-miettes peuvent
-interférer avec le temps réel; l'impact CPU et l'absence d'XRUN doivent donc
-être mesurés sur le Pi, en particulier aux petits buffers. Un autre client
-timebase déjà actif empêche explicitement le service de prendre la maîtrise.
+Le maître timebase appelle un callback Python dans le cycle JACK. L'accès aux
+positions passe par libjack avec une structure dont l'alignement respecte
+l'architecture; cela évite le layout CFFI compacté incompatible avec JACK sur
+ARM. Le callback Python peut toujours être affecté par le GIL et le
+ramasse-miettes; l'impact CPU et l'absence d'XRUN doivent donc être mesurés
+sur le Pi, en particulier aux petits buffers. Un autre client timebase déjà
+actif empêche explicitement le service de prendre la maîtrise.
 Hydrogen et SooperLooper ne sont pas encore reliés ou testés comme clients de
 transport; leurs contrôles et leur synchronisation doivent être validés sur
 l'appareil cible.

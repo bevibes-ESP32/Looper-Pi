@@ -25,6 +25,7 @@ from transport_protocol import (
     validate_meter,
     validate_tempo,
 )
+from jack_transport_api import JackTransportAPI
 
 TICKS_PER_BEAT = 1920.0
 TICKS_PER_BEAT_INT = 1920
@@ -65,16 +66,11 @@ class TransportUnavailable(RuntimeError):
     """Raised when JACK transport is not ready to accept a command."""
 
 
-def query_transport(client: Any, jack_module: Any) -> tuple[Any, dict[str, object]]:
-    # Avoid transport_query()'s assertion on JACK's concurrently updated sequence fields.
-    query_struct = getattr(client, "transport_query_struct", None)
-    if query_struct is None:
-        raise TransportUnavailable(
-            "Le binding JACK ne fournit pas transport_query_struct()."
-        )
-
+def query_transport(
+    transport_api: JackTransportAPI, jack_module: Any
+) -> tuple[Any, dict[str, object]]:
     for attempt in range(POSITION_QUERY_RETRIES):
-        state, position = query_struct()
+        state, position = transport_api.query()
         if position.unique_1 == position.unique_2:
             result: dict[str, object] = {"frame": int(position.frame)}
             if position.valid & jack_module.POSITION_BBT:
@@ -224,6 +220,7 @@ class TransportCoordinator:
         self.settings_path = settings_path or default_settings_path()
         self.clock: TransportClock | None = None
         self.client: Any | None = None
+        self.transport_api: JackTransportAPI | None = None
         self.jack_module: Any | None = None
         self.shutdown_event = threading.Event()
         self.last_error = "Connexion à JACK en attente."
@@ -236,7 +233,8 @@ class TransportCoordinator:
             client.set_shutdown_callback(self._jack_shutdown)
             client.activate()
             clock = TransportClock(jack_module, settings)
-            is_master = client.set_timebase_callback(
+            transport_api = JackTransportAPI(jack_module, client)
+            is_master = transport_api.set_timebase_callback(
                 clock.timebase_callback, conditional=True
             )
             if not is_master:
@@ -249,6 +247,7 @@ class TransportCoordinator:
             raise
 
         self.client = client
+        self.transport_api = transport_api
         self.clock = clock
         self.jack_module = jack_module
         self.shutdown_event.clear()
@@ -262,12 +261,13 @@ class TransportCoordinator:
             return
         if self._active_timebase:
             try:
-                client.release_timebase()
-            except self.jack_module.JackError as exc:
+                self.transport_api.release_timebase()
+            except (OSError, self.jack_module.JackError) as exc:
                 print(f"Transport JACK: libération timebase impossible: {exc}", flush=True)
         client.deactivate(ignore_errors=True)
         client.close(ignore_errors=True)
         self.client = None
+        self.transport_api = None
         self.clock = None
         self.jack_module = None
         self._active_timebase = False
@@ -275,10 +275,15 @@ class TransportCoordinator:
     def _jack_shutdown(self, status: object, reason: str) -> None:
         self.shutdown_event.set()
 
-    def _require_client(self) -> tuple[Any, TransportClock, Any]:
-        if self.client is None or self.clock is None or self.jack_module is None:
+    def _require_client(self) -> tuple[Any, TransportClock, Any, JackTransportAPI]:
+        if (
+            self.client is None
+            or self.clock is None
+            or self.jack_module is None
+            or self.transport_api is None
+        ):
             raise TransportUnavailable(self.last_error)
-        return self.client, self.clock, self.jack_module
+        return self.client, self.clock, self.jack_module, self.transport_api
 
     def _promote_pending(self, clock: TransportClock) -> None:
         pending = clock.pending_settings
@@ -288,13 +293,13 @@ class TransportCoordinator:
         clock.pending_settings = None
 
     def play(self) -> dict[str, object]:
-        client, clock, jack_module = self._require_client()
+        client, clock, jack_module, transport_api = self._require_client()
         self._promote_pending(clock)
         client.transport_stop()
         client.transport_frame = 0
         deadline = time.monotonic() + POSITION_CONFIRM_TIMEOUT
         while True:
-            state, position = query_transport(client, jack_module)
+            state, position = query_transport(transport_api, jack_module)
             if state == jack_module.STOPPED and int(position.get("frame", -1)) == 0:
                 break
             if time.monotonic() >= deadline:
@@ -306,16 +311,16 @@ class TransportCoordinator:
         return {"message": "Transport démarré depuis le début."}
 
     def stop(self) -> dict[str, object]:
-        client, clock, _ = self._require_client()
+        client, clock, _, _ = self._require_client()
         client.transport_stop()
         self._promote_pending(clock)
         client.transport_frame = client.transport_frame
         return {"message": "Transport arrêté."}
 
     def set_settings(self, tempo: object, meter: object) -> dict[str, object]:
-        client, clock, jack_module = self._require_client()
+        client, clock, jack_module, transport_api = self._require_client()
         settings = TransportSettings.create(tempo, meter)
-        state, position = query_transport(client, jack_module)
+        state, position = query_transport(transport_api, jack_module)
         if state in (jack_module.ROLLING, jack_module.STARTING):
             if "bar" not in position:
                 raise TransportUnavailable("JACK n'a pas encore publié la position BBT.")
@@ -338,8 +343,8 @@ class TransportCoordinator:
         }
 
     def status(self) -> dict[str, object]:
-        client, clock, jack_module = self._require_client()
-        state, position = query_transport(client, jack_module)
+        client, clock, jack_module, transport_api = self._require_client()
+        state, position = query_transport(transport_api, jack_module)
         required_position_fields = {
             "bar",
             "beat",
