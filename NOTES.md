@@ -23,7 +23,8 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   énumérées par le pilote, mono/stéréo, fréquence, buffer/periods, niveaux ALSA
   disponibles et monitoring logiciel/matériel détecté; enregistrer la
   configuration redémarre le service audio. La source sélectionnée est
-  réappliquée à chaque démarrage du service. Il écoute
+  réappliquée à chaque démarrage du service. Les contrôles de niveau sont
+  rafraîchis au changement de carte. Il écoute
   sur le port 80 via un service système exécuté sous le compte de l'opérateur
   avec uniquement `CAP_NET_BIND_SERVICE`.
 - Les menus de cartes utilisent les noms de fabricant/modèle udev quand ils

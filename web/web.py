@@ -572,13 +572,16 @@ def select_html(
 def sample_rate_detection_script(
     csrf_token: str,
     capture_sources_by_device: dict[str, list[dict[str, object]]],
+    mixer_controls_by_device: dict[str, dict[str, list[dict[str, str]]]],
 ) -> str:
     script = """<script>
 (() => {
     const form = document.querySelector('form[action="/apply"]');
     const capture = form.querySelector('[name="capture_device"]');
     const inputSource = form.querySelector('[name="input_source"]');
+    const inputMixer = form.querySelector('[name="input_mixer_control"]');
     const playback = form.querySelector('[name="playback_device"]');
+    const outputMixer = form.querySelector('[name="output_mixer_control"]');
     const inputChannels = form.querySelector('[name="input_channels"]');
     const outputChannels = form.querySelector('[name="output_channels"]');
     const sampleRate = form.querySelector('[name="sample_rate"]');
@@ -587,6 +590,7 @@ def sample_rate_detection_script(
     const controls = [capture, playback, inputChannels, outputChannels];
     const csrfToken = __CSRF_TOKEN__;
     const captureSourcesByDevice = __CAPTURE_SOURCES__;
+    const mixerControlsByDevice = __MIXER_CONTROLS__;
     let verifiedKey = "";
     let requestId = 0;
 
@@ -610,6 +614,42 @@ def sample_rate_detection_script(
         inputSource.value = options.some(source => source.value === previousValue)
             ? previousValue
             : (options.find(source => source.selected) || options[0]).value;
+    }
+
+    function updateMixerControl(select, options, blankLabel) {
+        const previousValue = select.value;
+        select.replaceChildren();
+        const blank = document.createElement("option");
+        blank.value = "";
+        blank.textContent = blankLabel;
+        select.append(blank);
+        for (const control of options) {
+            const option = document.createElement("option");
+            option.value = control.value;
+            option.textContent = control.label;
+            select.append(option);
+        }
+        select.value = options.some(control => control.value === previousValue)
+            ? previousValue
+            : "";
+    }
+
+    function updateInputMixer() {
+        const options = mixerControlsByDevice[capture.value];
+        updateMixerControl(
+            inputMixer,
+            options ? options.input : [],
+            "Aucun contrôle sélectionné"
+        );
+    }
+
+    function updateOutputMixer() {
+        const options = mixerControlsByDevice[playback.value];
+        updateMixerControl(
+            outputMixer,
+            options ? options.output : [],
+            "Aucun contrôle sélectionné"
+        );
     }
 
     function currentKey() {
@@ -708,9 +748,14 @@ def sample_rate_detection_script(
 
     capture.addEventListener("change", () => {
         updateInputSources();
+        updateInputMixer();
         detectSampleRates();
     });
-    [playback, inputChannels, outputChannels].forEach(
+    playback.addEventListener("change", () => {
+        updateOutputMixer();
+        detectSampleRates();
+    });
+    [inputChannels, outputChannels].forEach(
         control => control.addEventListener("change", detectSampleRates)
     );
     form.addEventListener("submit", event => {
@@ -722,9 +767,13 @@ def sample_rate_detection_script(
 
     if (capture.value && playback.value) {
         updateInputSources();
+        updateInputMixer();
+        updateOutputMixer();
         detectSampleRates();
     } else {
         updateInputSources();
+        updateInputMixer();
+        updateOutputMixer();
         sampleRate.disabled = true;
         applyButton.disabled = true;
         status.className = "warning";
@@ -733,8 +782,11 @@ def sample_rate_detection_script(
 })();
 </script>"""
     source_json = json.dumps(capture_sources_by_device).replace("<", "\\u003c")
+    mixer_json = json.dumps(mixer_controls_by_device).replace("<", "\\u003c")
     return script.replace("__CSRF_TOKEN__", json.dumps(csrf_token)).replace(
         "__CAPTURE_SOURCES__", source_json
+    ).replace(
+        "__MIXER_CONTROLS__", mixer_json
     ).replace(
         "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
     )
@@ -796,6 +848,27 @@ def render_page(
         (control, friendly_mixer_control_label(control, "playback"))
         for control in devices["playback_controls"].get(playback_card, [])
     ]
+    mixer_controls_by_device: dict[
+        str, dict[str, list[dict[str, str]]]
+    ] = {}
+    for side, device_list, card_controls in (
+        ("input", devices["capture_devices"], devices["capture_controls"]),
+        ("output", devices["playback_devices"], devices["playback_controls"]),
+    ):
+        for device in device_list:
+            device_name = str(device["alsa_name"])
+            card_id = str(device.get("card_id") or alsa_card_id(device_name))
+            mixer_controls_by_device.setdefault(
+                device_name, {"input": [], "output": []}
+            )[side] = [
+                {
+                    "value": control,
+                    "label": friendly_mixer_control_label(
+                        control, "capture" if side == "input" else "playback"
+                    ),
+                }
+                for control in card_controls.get(card_id, [])
+            ]
     capture_sources_by_device: dict[str, list[dict[str, object]]] = {}
     for device in devices["capture_devices"]:
         device_name = str(device["alsa_name"])
@@ -973,7 +1046,9 @@ Activer le contrôle matériel sélectionné (si la carte l’expose)</label>
 <button type="submit">Enregistrer et appliquer maintenant</button>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
-{sample_rate_detection_script(csrf_token, capture_sources_by_device)}
+{sample_rate_detection_script(
+    csrf_token, capture_sources_by_device, mixer_controls_by_device
+)}
 </body></html>"""
 
 

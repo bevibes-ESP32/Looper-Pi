@@ -111,7 +111,8 @@ Les contrôles de niveau ALSA tels que `PCM` ou `Monitor` règlent des volumes;
 ils ne sélectionnent pas des prises physiques. Les sorties Line Out et
 Headphones ne sont proposées séparément que si le pilote les expose comme
 périphériques ou sélecteurs distincts. Un changement de source ALSA est
-réappliqué au démarrage du service audio.
+réappliqué au démarrage du service audio. Les menus de niveaux ALSA se
+rafraîchissent également lorsqu'une autre carte est sélectionnée.
 
 Les tailles de buffer proposées (16, 32, 64, 128, 256, 512, 1024 et 2048
 frames) sont une liste fixe de valeurs acceptées par l'application; elles ne

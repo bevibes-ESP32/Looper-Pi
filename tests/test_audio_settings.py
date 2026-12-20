@@ -295,13 +295,19 @@ class WebConfigurationTests(unittest.TestCase):
                     "alsa_name": "hw:CARD=USB,DEV=0",
                     "card_id": "USB",
                     "label": "USB input",
-                }
+                },
+                {
+                    "alsa_name": "hw:CARD=ALT,DEV=0",
+                    "card_id": "ALT",
+                    "label": "Alternate input",
+                },
             ],
             "playback_devices": [
-                {"alsa_name": "hw:CARD=USB,DEV=0", "label": "USB output"}
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "label": "USB output"},
+                {"alsa_name": "hw:CARD=ALT,DEV=0", "card_id": "ALT", "label": "Alternate output"},
             ],
-            "capture_controls": {"USB": []},
-            "playback_controls": {"USB": []},
+            "capture_controls": {"USB": [], "ALT": ["Alt Capture Gain"]},
+            "playback_controls": {"USB": [], "ALT": ["Alt Playback Gain"]},
             "capture_sources": {
                 "USB": [
                     {
@@ -325,6 +331,9 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertIn('capture.addEventListener("change"', page)
         self.assertIn("Instrument (Guitar In)", page)
         self.assertIn("Line In", page)
+        self.assertIn("updateInputMixer", page)
+        self.assertIn("Alt Capture Gain", page)
+        self.assertIn("Alt Playback Gain", page)
         self.assertIn('<script nonce="csrf-token">', page)
         self.assertEqual(
             web.friendly_mixer_control_label("PCM", "playback"),
