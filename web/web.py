@@ -970,9 +970,23 @@ def transport_control_script(csrf_token: str) -> str:
             }
             nextDelay = result.running ? 100 : 1000;
         } catch (error) {
-            stateLabel.textContent = "Indisponible";
-            message.className = "error";
-            message.textContent = error.message;
+            const errorText = String(error.message || error);
+
+            const isTransient =
+                errorText.startsWith("Connexion JACK impossible") ||
+                errorText.startsWith("Service transport JACK indisponible") ||
+                errorText.startsWith("JACK n'a pas encore publié les champs BBT requis");
+
+            if (isTransient) {
+                stateLabel.textContent = "Connexion…";
+                message.className = "warning";
+                message.textContent = "Connexion au moteur audio en cours. Nouvelle tentative automatique…";
+            } else {
+                stateLabel.textContent = "Indisponible";
+                message.className = "error";
+                message.textContent = errorText;
+            }
+
             renderTimeline(8, 0);
         } finally {
             polling = false;
