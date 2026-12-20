@@ -35,6 +35,13 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   Après application, le configurateur vérifie que JACK expose ses ports et
   affiche le journal du service si le démarrage échoue. La stabilité des
   réglages bas reste à tester sur l'appareil cible.
+- La page affiche un compteur réinitialisable des messages XRUN suivis en
+  direct dans le journal utilisateur de `looper-pi-audio.service`. Le suivi
+  attend les nouvelles entrées du journal sans client JACK ni interrogation
+  périodique; le navigateur actualise le compteur toutes les 5 secondes quand
+  la page est visible. Le total est en mémoire, commence au démarrage du service
+  web et n'est pas conservé si ce service redémarre. Les messages exacts et
+  l'accès au journal restent à confirmer sur le Raspberry Pi.
 - Les fréquences normalisées sont testées via ALSA après sélection des cartes
   entrée/sortie et des canaux; seules les fréquences communes sont proposées.
   La sonde suspend brièvement JACK lorsqu'il tourne et le relance avec les

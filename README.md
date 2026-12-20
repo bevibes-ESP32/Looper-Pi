@@ -128,6 +128,15 @@ redémarre le moteur JACK. Ce redémarrage peut interrompre l'audio et les loops
 les réglages de niveau ne sont affichés que pour les contrôles réellement
 exposés par la carte.
 
+La page affiche aussi un compteur réinitialisable des messages XRUN écrits par
+JACK dans le journal de `looper-pi-audio.service`. Il suit le journal de façon
+événementielle, sans client JACK ni interrogation régulière du serveur audio;
+la page web actualise l'affichage toutes les 5 secondes seulement lorsqu'elle
+est visible. Le compteur commence au démarrage du service web et se réinitialise
+si ce service redémarre. Il mesure les messages XRUN journalisés, pas un compteur
+matériel indépendant; l'accès au journal utilisateur doit être disponible pour
+que le suivi fonctionne.
+
 Le service web système s'exécute sous le compte de l'opérateur, sans privilèges
 root, et reçoit uniquement `CAP_NET_BIND_SERVICE` pour écouter sur le port 80.
 Il n'a pas d'authentification et est accessible sur le réseau local; gardez-le

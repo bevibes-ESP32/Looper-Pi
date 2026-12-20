@@ -48,6 +48,7 @@ SAMPLE_RATE_CACHE: dict[
     tuple[str, str, int, int],
     tuple[float, dict[str, tuple[int, ...]]],
 ] = {}
+XRUN_LOG_PATTERN = re.compile(r"\bxruns?\b", re.IGNORECASE)
 DEFAULT_SETTINGS = {
     "capture_device": "",
     "playback_device": "",
@@ -78,6 +79,105 @@ class SampleRateResult(TypedDict):
     playback_rates: list[int]
     rates: list[int]
     cached: bool
+
+
+class XrunCounter:
+    def __init__(self) -> None:
+        self._count = 0
+        self._status = "starting"
+        self._error = ""
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._process: subprocess.Popen[str] | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._follow_jack_log, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        process = self._process
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError as exc:
+                print(f"web: could not stop the JACK journal reader: {exc}", flush=True)
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+
+    def consume_line(self, line: str) -> None:
+        if XRUN_LOG_PATTERN.search(line):
+            with self._lock:
+                self._count += 1
+
+    def reset(self) -> dict[str, object]:
+        with self._lock:
+            self._count = 0
+            return self._snapshot_locked()
+
+    def snapshot(self) -> dict[str, object]:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> dict[str, object]:
+        return {
+            "count": self._count,
+            "status": self._status,
+            "error": self._error,
+        }
+
+    def _follow_jack_log(self) -> None:
+        try:
+            process = subprocess.Popen(
+                [
+                    "journalctl",
+                    "--user",
+                    "--unit=looper-pi-audio.service",
+                    "--follow",
+                    "--lines=0",
+                    "--output=cat",
+                    "--no-pager",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as exc:
+            with self._lock:
+                self._status = "unavailable"
+                self._error = f"Impossible de suivre le journal JACK : {exc}"
+            return
+
+        self._process = process
+        if self._stop_event.is_set() and process.poll() is None:
+            process.terminate()
+        with self._lock:
+            self._status = "stopped" if self._stop_event.is_set() else "active"
+            self._error = ""
+
+        last_output = ""
+        if process.stdout is not None:
+            for line in process.stdout:
+                if self._stop_event.is_set():
+                    break
+                last_output = line.strip()
+                self.consume_line(line)
+
+        return_code = process.wait()
+        with self._lock:
+            if self._stop_event.is_set():
+                self._status = "stopped"
+            else:
+                self._status = "unavailable"
+                detail = last_output or f"code {return_code}"
+                self._error = f"Le lecteur du journal JACK s’est arrêté ({detail})."
+
+
+XRUN_COUNTER = XrunCounter()
 
 
 def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
@@ -576,6 +676,62 @@ def sample_rate_detection_script(
 ) -> str:
     script = """<script>
 (() => {
+    const xrunCount = document.getElementById("xrun-count");
+    const xrunStatus = document.getElementById("xrun-status");
+    const xrunReset = document.getElementById("xrun-reset");
+    const csrfToken = __CSRF_TOKEN__;
+
+    async function updateXrunCount() {
+        try {
+            const response = await fetch("/xruns", {cache: "no-store"});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Lecture du compteur impossible.");
+            if (result.status === "active") {
+                xrunCount.textContent = new Intl.NumberFormat("fr-FR").format(result.count);
+                xrunStatus.className = "success";
+                xrunStatus.textContent = "Suivi du journal JACK actif";
+                xrunReset.disabled = false;
+            } else {
+                xrunCount.textContent = "—";
+                xrunStatus.className = result.status === "unavailable" ? "error" : "warning";
+                xrunStatus.textContent = result.error || "Compteur en démarrage";
+                xrunReset.disabled = true;
+            }
+        } catch (error) {
+            xrunCount.textContent = "—";
+            xrunStatus.className = "error";
+            xrunStatus.textContent = error.message;
+            xrunReset.disabled = true;
+        }
+    }
+
+    xrunReset.addEventListener("click", async () => {
+        xrunReset.disabled = true;
+        try {
+            const body = new URLSearchParams({csrf_token: csrfToken});
+            const response = await fetch("/xruns/reset", {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Réinitialisation impossible.");
+            xrunCount.textContent = "0";
+            xrunStatus.className = "success";
+            xrunStatus.textContent = "Compteur réinitialisé";
+        } catch (error) {
+            xrunStatus.className = "error";
+            xrunStatus.textContent = error.message;
+        } finally {
+            await updateXrunCount();
+        }
+    });
+
+    updateXrunCount();
+    window.setInterval(() => {
+        if (!document.hidden) updateXrunCount();
+    }, 5000);
+
     const form = document.querySelector('form[action="/apply"]');
     const capture = form.querySelector('[name="capture_device"]');
     const inputSource = form.querySelector('[name="input_source"]');
@@ -588,7 +744,6 @@ def sample_rate_detection_script(
     const status = document.getElementById("sample-rate-status");
     const applyButton = form.querySelector('button[type="submit"]');
     const controls = [capture, playback, inputChannels, outputChannels];
-    const csrfToken = __CSRF_TOKEN__;
     const captureSourcesByDevice = __CAPTURE_SOURCES__;
     const mixerControlsByDevice = __MIXER_CONTROLS__;
     let verifiedKey = "";
@@ -995,6 +1150,8 @@ body{{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 
 fieldset{{border:1px solid #4b5563;border-radius:10px;margin:1rem 0;padding:1rem}}
 label{{display:block;margin:.8rem 0 .25rem}}select,input{{box-sizing:border-box;width:100%;padding:.55rem;border-radius:6px;border:1px solid #6b7280}}
 input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem;background:#16a34a;color:white;border:0;border-radius:7px;font-weight:700}}
+.xrun-counter{{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}}
+.xrun-counter button{{padding:.45rem .75rem;background:#374151}}
 .warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
 small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
 @media(max-width:600px){{.row{{grid-template-columns:1fr}}}}
@@ -1002,6 +1159,12 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 </head>
 <body>
 <h1>Looper Pi — configuration audio</h1>
+<section class="xrun-counter" aria-live="polite">
+<strong>XRuns JACK : <span id="xrun-count">—</span></strong>
+<span id="xrun-status" class="warning">Compteur en démarrage</span>
+<button id="xrun-reset" type="button" disabled>Réinitialiser</button>
+<small>Messages du journal JACK depuis le démarrage du web ou la dernière réinitialisation.</small>
+</section>
 <p>État du moteur JACK : <strong>{html.escape(service_status)}</strong></p>
 {message_html}{error_html}{no_device}
 <p class="warning">La détection des fréquences arrête brièvement JACK et peut interrompre l’audio ou les loops; appliquer les réglages redémarre aussi JACK.</p>
@@ -1120,6 +1283,9 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/xruns":
+            self.send_json(200, XRUN_COUNTER.snapshot())
+            return
         if path == "/health":
             body = b'{"ok":true}\n'
             self.send_response(200)
@@ -1159,6 +1325,14 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/xruns/reset":
+            try:
+                self.read_secure_form()
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            self.send_json(200, XRUN_COUNTER.reset())
+            return
         if path == "/sample-rates":
             self.do_sample_rate_probe()
             return
@@ -1272,12 +1446,14 @@ def main() -> int:
         print(f"Could not start Looper Pi web configurator on {host}:{port}: {exc}")
         return 1
     print(f"Looper Pi audio configurator listening on http://{host}/", flush=True)
+    XRUN_COUNTER.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        XRUN_COUNTER.stop()
     return 0
 
 

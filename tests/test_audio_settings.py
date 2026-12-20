@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 from unittest import mock
 
 
@@ -339,6 +341,83 @@ class WebConfigurationTests(unittest.TestCase):
             web.friendly_mixer_control_label("PCM", "playback"),
             "PCM — volume de lecture",
         )
+        self.assertIn('id="xrun-count"', page)
+        self.assertIn('fetch("/xruns"', page)
+        self.assertIn('fetch("/xruns/reset"', page)
+        self.assertIn("}, 5000);", page)
+
+    def test_xrun_counter_counts_jack_log_entries_and_resets(self):
+        counter = web.XrunCounter()
+        counter.consume_line("ALSA XRun wait_status = 1")
+        counter.consume_line("JackTimedDriver::Process XRun = 125 usec")
+        counter.consume_line("JACK server started")
+
+        self.assertEqual(counter.snapshot()["count"], 2)
+        self.assertEqual(counter.reset()["count"], 0)
+
+    def test_xrun_counter_follows_audio_service_journal(self):
+        process = SimpleNamespace(
+            stdout=iter(["ALSA XRun wait_status = 1\n", "JACK server started\n"]),
+            wait=mock.Mock(return_value=0),
+            poll=mock.Mock(return_value=0),
+            terminate=mock.Mock(),
+        )
+        counter = web.XrunCounter()
+        with mock.patch.object(web.subprocess, "Popen", return_value=process) as popen:
+            counter.start()
+            counter._thread.join(timeout=2)
+
+        self.assertEqual(counter.snapshot()["count"], 1)
+        self.assertEqual(
+            popen.call_args.args[0],
+            [
+                "journalctl",
+                "--user",
+                "--unit=looper-pi-audio.service",
+                "--follow",
+                "--lines=0",
+                "--output=cat",
+                "--no-pager",
+            ],
+        )
+
+    def test_xrun_endpoints_report_count_and_require_csrf_for_reset(self):
+        counter = web.XrunCounter()
+        counter.consume_line("ALSA XRun wait_status = 1")
+        with mock.patch.object(web, "XRUN_COUNTER", counter):
+            server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(worker.join, 2)
+            self.addCleanup(server.shutdown)
+
+            base_url = f"http://127.0.0.1:{server.server_port}"
+            with urlopen(f"{base_url}/xruns", timeout=2) as response:
+                self.assertEqual(json.load(response)["count"], 1)
+
+            request = Request(
+                f"{base_url}/xruns/reset",
+                data=urlencode({"csrf_token": "test-token"}).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=test-token",
+                },
+            )
+            with urlopen(request, timeout=2) as response:
+                self.assertEqual(json.load(response)["count"], 0)
+
+            invalid_request = Request(
+                f"{base_url}/xruns/reset",
+                data=urlencode({"csrf_token": "wrong-token"}).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=test-token",
+                },
+            )
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(invalid_request, timeout=2)
+            self.assertEqual(raised.exception.code, 400)
 
     def test_low_buffer_sizes_are_selectable_and_passed_to_jack(self):
         devices = {
