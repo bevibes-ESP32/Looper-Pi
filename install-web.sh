@@ -77,6 +77,24 @@ install_system_web_service() {
         "$generated" /etc/systemd/system/looper-pi-web.service
 }
 
+wait_for_web_health() {
+    local attempt
+
+    for ((attempt = 1; attempt <= 15; attempt++)); do
+        if curl --fail --silent --max-time 2 \
+            http://127.0.0.1/health >/dev/null; then
+            return 0
+        fi
+        if ((attempt < 15)); then
+            sleep 1
+        fi
+    done
+
+    as_root systemctl --no-pager --full status looper-pi-web.service >&2 || true
+    as_root journalctl -u looper-pi-web.service --no-pager -n 30 >&2 || true
+    fail "The web service is active but its local health endpoint did not respond on port 80 after 15 seconds."
+}
+
 main() {
     local user
     local user_group
@@ -139,9 +157,7 @@ main() {
         as_root journalctl -u looper-pi-web.service --no-pager -n 30 >&2 || true
         fail "The system web service did not become active."
     fi
-    curl --fail --silent --show-error --max-time 5 \
-        http://127.0.0.1/health >/dev/null ||
-        fail "The web service is active but its local health endpoint did not respond on port 80."
+    wait_for_web_health
 
     host="$(hostname -s)"
     printf '\nAudio configuration page is running at http://%s.local/\n' "$host"
