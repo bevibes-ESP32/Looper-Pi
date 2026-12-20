@@ -6,20 +6,39 @@ Hydrogen, MIDI Python et un configurateur audio web sur le réseau local.
 
 ## État actuel
 
-Les installateurs et la page de configuration audio sont implémentés. Les
-paquets disponibles sont vérifiés après installation et les scripts peuvent
-être relancés. **L'ensemble n'a pas encore été validé sur le Raspberry Pi ni
-avec l'interface audio réelle.** Les commandes de transport/loops/Drummer, les
-services SooperLooper et Hydrogen, ainsi que leurs mappings restent à
-implémenter après vérification de leurs API et interfaces sur la cible.
+Les installateurs, la page de configuration audio et les commandes de base du
+transport JACK sont implémentés. Les paquets disponibles sont vérifiés après
+installation et les scripts peuvent être relancés. **L'ensemble n'a pas encore
+été validé sur le Raspberry Pi ni avec l'interface audio réelle.** Les
+commandes de loops/Drummer, les services SooperLooper et Hydrogen, ainsi que
+leurs mappings restent à implémenter après vérification de leurs API et
+interfaces sur la cible.
 
 ## Architecture
 
-JACK2 fournit l'audio et `jack_transport` est destiné à servir de référence de
-position et de tempo. Sur Trixie, `jack-example-tools` fournit cette commande;
-sur les suites où ce paquet n'est pas disponible, l'installeur choisit
-`jackd2`. Le configurateur actuel règle l'audio JACK, mais le transport n'est
-pas encore piloté depuis l'interface web.
+JACK2 fournit l'audio et constitue l'unique référence de tempo et de position.
+`install-transport.sh` installe `jack_transport` (fourni par
+`jack-example-tools` sur Trixie, sinon par `jackd2`) ainsi que
+`python3-jack-client`. Un service utilisateur maintient un client JACK comme
+maître timebase et expose son état/commandes à la page web par une socket Unix
+privée. Il ne lance pas un client JACK par rafraîchissement. Play localise le
+transport à la frame zéro avant de démarrer; Stop arrête le transport sans
+arrêter JACK ni les services audio. Tempo et signature peuvent être modifiés
+pendant la lecture et prennent effet à la mesure suivante; à l'arrêt ils sont
+appliqués immédiatement. Le tempo est par défaut 120 BPM et la signature 4/4.
+Les signatures proposées sont 2/4, 3/4, 4/4, 5/4, 6/8, 7/8, 9/8 et 12/8. La
+timeline affiche deux subdivisions par temps JACK. Pour un dénominateur autre
+que 4, le BPM correspond à l'unité de note indiquée par le dénominateur (par
+exemple croche/minute en 6/8).
+
+Le maître timebase appelle un callback Python dans le cycle JACK. Le binding
+`python3-jack-client` avertit que le GIL et le ramasse-miettes peuvent
+interférer avec le temps réel; l'impact CPU et l'absence d'XRUN doivent donc
+être mesurés sur le Pi, en particulier aux petits buffers. Un autre client
+timebase déjà actif empêche explicitement le service de prendre la maîtrise.
+Hydrogen et SooperLooper ne sont pas encore reliés ou testés comme clients de
+transport; leurs contrôles et leur synchronisation doivent être validés sur
+l'appareil cible.
 
 SooperLooper est installé depuis APT lorsqu'un paquet est disponible. Si la
 distribution n'en fournit pas, l'installeur construit le paquet Debian
@@ -42,10 +61,10 @@ de dépendance :
 | --- | --- |
 | `install-server.sh` | Vérifie Raspberry Pi OS Lite, Pi 4 et 2 Go; installe les prérequis communs |
 | `install-audio.sh` | JACK2, permissions temps réel ciblées, runtime et unité audio utilisateur |
-| `install-transport.sh` | Installe le paquet fournissant réellement `jack_transport` et vérifie la commande |
+| `install-transport.sh` | Installe `jack_transport`, le maître timebase et son service utilisateur |
 | `install-looper.sh` | Installe SooperLooper depuis APT ou compile le paquet Debian épinglé |
 | `install-drummer.sh` | Hydrogen, ses données, `mido` et `python-rtmidi` |
-| `install-web.sh` | Configurateur audio léger sur le port 80, service système non-root et Avahi |
+| `install-web.sh` | Configurateur audio/transport sur le port 80, service système non-root et Avahi |
 | `install-all.sh` | Téléchargement, validation, cache, reprise et orchestration |
 
 Sur le Raspberry Pi :
@@ -142,3 +161,17 @@ Il n'a pas d'authentification et est accessible sur le réseau local; gardez-le
 sur un réseau de confiance et **ne redirigez pas le port 80 vers Internet**.
 Le monitoring, les buffers stables et la latence doivent être testés avec
 l'interface audio réelle.
+
+## Transport JACK
+
+En haut de la page, les commandes Play/Stop affichent la mesure et une timeline
+qui suit les subdivisions BBT publiées par JACK. Pour un temps en lecture, la
+page interroge la socket locale à 10 Hz; à l'arrêt, à 1 Hz. Les boutons et
+changements de réglages utilisent le jeton CSRF de la page. Si JACK ou le
+service transport n'est pas disponible, l'erreur est affichée au lieu d'un état
+simulé.
+
+Le service transport démarre avec JACK audio et ne dépend ni d'Hydrogen ni de
+SooperLooper. Il ne les démarre/arrête pas et ne fournit pas encore leurs
+commandes MIDI/loops : ces intégrations nécessitent la validation des interfaces
+réelles sur le Raspberry Pi.

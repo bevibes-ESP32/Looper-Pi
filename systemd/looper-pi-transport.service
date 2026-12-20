@@ -1,0 +1,18 @@
+[Unit]
+Description=Looper Pi JACK transport timebase coordinator
+After=looper-pi-audio.service
+Requires=looper-pi-audio.service
+PartOf=looper-pi-audio.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/looper-pi/audio/transport_coordinator.py
+Restart=on-failure
+RestartSec=3
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=looper-pi-audio.service

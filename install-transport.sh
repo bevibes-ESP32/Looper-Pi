@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
+TEMP_DIR=""
+
+cleanup() {
+    if [[ -n "$TEMP_DIR" && -d "$TEMP_DIR" ]]; then
+        rm -rf -- "$TEMP_DIR"
+    fi
+}
+trap cleanup EXIT
+
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
     exit 1
@@ -14,35 +24,121 @@ as_root() {
     fi
 }
 
+download() {
+    local remote_path="$1"
+    local destination="$2"
+    local url="${SOURCE_BASE%/}/${remote_path#/}"
+    if command -v curl >/dev/null 2>&1; then
+        curl --fail --location --silent --show-error --connect-timeout 15 \
+            --max-time 120 --retry 2 --output "$destination" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget --https-only --quiet --tries=3 --timeout=120 \
+            --output-document="$destination" "$url"
+    else
+        fail "curl or wget is required to download the JACK transport runtime."
+    fi
+}
+
+install_transport_runtime() {
+    local user="$1"
+    local user_group="$2"
+    local user_home="$3"
+    local app_dir="$user_home/.local/share/looper-pi/audio"
+    local unit_dir="$user_home/.config/systemd/user"
+
+    [[ -s "$unit_dir/looper-pi-audio.service" ]] ||
+        fail "Run install-audio.sh before installing the JACK transport service."
+    TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-transport.XXXXXX")"
+    download "audio/transport_coordinator.py" "$TEMP_DIR/transport_coordinator.py"
+    download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
+    download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
+    download "systemd/looper-pi-transport.service" "$TEMP_DIR/looper-pi-transport.service"
+    [[ -s "$TEMP_DIR/transport_coordinator.py" &&
+        -s "$TEMP_DIR/transport_client.py" &&
+        -s "$TEMP_DIR/transport_protocol.py" &&
+        -s "$TEMP_DIR/looper-pi-transport.service" ]] ||
+        fail "One or more downloaded transport runtime files are empty."
+    python3 -m py_compile \
+        "$TEMP_DIR/transport_coordinator.py" \
+        "$TEMP_DIR/transport_client.py" \
+        "$TEMP_DIR/transport_protocol.py" ||
+        fail "The downloaded transport Python files did not pass syntax validation."
+
+    as_root install -d -o "$user" -g "$user_group" -m 0755 "$app_dir" "$unit_dir"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/transport_coordinator.py" "$app_dir/transport_coordinator.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/transport_client.py" "$app_dir/transport_client.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/transport_protocol.py" "$app_dir/transport_protocol.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/looper-pi-transport.service" "$unit_dir/looper-pi-transport.service"
+    printf 'Installed JACK transport runtime and user service for %s.\n' "$user"
+}
+
 main() {
     local package
     local candidate
+    local user
+    local user_group
+    local user_home
+    local missing=()
+    local apt_updated=false
 
     [[ "$EUID" -ne 0 ]] || fail "Run this installer as the regular Raspberry Pi user, without sudo."
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required."
     command -v dpkg-query >/dev/null 2>&1 || fail "dpkg-query is required."
     command -v sudo >/dev/null 2>&1 || fail "sudo is required to install JACK tools."
+    command -v systemctl >/dev/null 2>&1 || fail "systemctl is required."
+    command -v getent >/dev/null 2>&1 || fail "getent is required to resolve the operator account."
+    command -v python3 >/dev/null 2>&1 || fail "python3 is required."
 
-    if command -v jack_transport >/dev/null 2>&1; then
-        printf 'jack_transport is already available at %s.\n' "$(command -v jack_transport)"
-        return
+    user="$(id -un)"
+    user_group="$(id -gn "$user")"
+    user_home="$(getent passwd "$user" | cut -d: -f6)"
+    [[ -n "$user_home" && -n "$user_group" ]] ||
+        fail "Could not resolve the installing user's home directory or primary group."
+
+    if ! command -v jack_transport >/dev/null 2>&1; then
+        as_root apt-get update
+        apt_updated=true
+        candidate="$(apt-cache policy jack-example-tools 2>/dev/null | awk '/Candidate:/ { print $2; exit }')"
+        if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
+            package="jack-example-tools"
+        else
+            package="jackd2"
+        fi
+        missing+=("$package")
     fi
 
-    as_root apt-get update
-    candidate="$(apt-cache policy jack-example-tools 2>/dev/null | awk '/Candidate:/ { print $2; exit }')"
-    if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
-        package="jack-example-tools"
+    if [[ "$(dpkg-query -W -f='${Status}' python3-jack-client 2>/dev/null || true)" != "install ok installed" ]]; then
+        missing+=(python3-jack-client)
+    fi
+
+    if ((${#missing[@]})); then
+        if [[ "$apt_updated" != true ]]; then
+            as_root apt-get update
+        fi
+        printf 'Installing transport prerequisites: %s\n' "${missing[*]}"
+        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
     else
-        package="jackd2"
+        printf 'JACK transport packages are already installed.\n'
     fi
-
-    printf 'Installing %s to provide jack_transport and JACK client tools.\n' "$package"
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$package"
     command -v jack_transport >/dev/null 2>&1 ||
-        fail "$package installed, but jack_transport is still unavailable. No substitute command was used."
+        fail "The installed JACK packages did not provide jack_transport. No substitute command was used."
 
     printf 'Installed jack_transport at %s.\n' "$(command -v jack_transport)"
-    printf 'This module installs the verified CLI only; it does not start or configure a transport service.\n'
+    install_transport_runtime "$user" "$user_group" "$user_home"
+    systemctl --user daemon-reload
+    systemctl --user enable looper-pi-transport.service
+    if systemctl --user is-active --quiet looper-pi-audio.service; then
+        systemctl --user start looper-pi-transport.service
+        printf 'Requested transport-service startup without restarting JACK audio.\n'
+    else
+        printf 'Transport service will start when the JACK audio service starts.\n'
+    fi
+    printf 'The transport coordinator is enabled and retries while JACK is unavailable.\n'
+    printf 'It never starts or stops Hydrogen, SooperLooper, or the JACK audio service.\n'
 }
 
 main "$@"

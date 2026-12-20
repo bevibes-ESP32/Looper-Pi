@@ -53,9 +53,24 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   sont proposées. La sonde suspend brièvement JACK lorsqu'il tourne et le
   relance avec les réglages existants. Les fréquences non standard ne font pas
   partie des valeurs sondées.
-- Le transport, SooperLooper et Hydrogen sont installés, mais leurs services,
-  contrôles et comportements synchronisés ne sont pas encore implémentés ni
-  validés sur le Pi.
+- Le transport dispose maintenant d'un maître timebase JACK persistant et d'une
+  socket Unix locale; la page audio propose Play/Stop, mesure, subdivisions,
+  tempo (120 BPM par défaut) et signatures rythmiques (4/4 par défaut). Play
+  repart de la frame zéro. Les changements de tempo/signature en lecture sont
+  appliqués à la mesure suivante; à l'arrêt, ils sont appliqués immédiatement.
+  Le service transport dépend de JACK audio uniquement et ne pilote ni ne
+  redémarre Hydrogen ou SooperLooper. Pour les signatures autres que /4, le
+  BPM désigne l'unité de note du dénominateur JACK (par exemple une croche en
+  6/8).
+- Le callback du maître timebase utilise `python3-jack-client` dans le cycle
+  JACK. La documentation du binding avertit que le GIL/ramasse-miettes Python
+  ne garantit pas le temps réel; l'absence de XRUN doit être mesurée sur le Pi
+  aux buffers utilisés. L'interface et les commandes transport restent à
+  valider sur matériel.
+- Hydrogen et SooperLooper sont installés, mais leurs services, commandes de
+  loops/Drummer et leur synchronisation réelle au transport ne sont pas encore
+  implémentés ni validés. Les ports et commandes MIDI Hydrogen doivent être
+  vérifiés sur la cible avant tout mapping.
 - Aucun résultat d'installation ou de test sur Raspberry Pi matériel n'est
   revendiqué depuis le poste de développement.
 
@@ -105,17 +120,17 @@ Les composants prévus sont :
 2. `install-audio.sh` : JACK2, permissions audio temps réel ciblées, runtime
    de configuration et unité audio utilisateur. Les réglages de périphérique
    sont choisis dans le configurateur web, pas supposés par l'installeur.
-3. `install-transport.sh` : installe le paquet qui fournit la commande
-   `jack_transport` et vérifie sa présence. Aucun service de transport ni
-   contrôle web n'est encore configuré.
+3. `install-transport.sh` : installe/vérifie `jack_transport` et
+   `python3-jack-client`, déploie le maître timebase persistant et son service
+   utilisateur, indépendant des services Drummer/loops.
 4. `install-looper.sh` : SooperLooper depuis APT ou paquet Debian source
    épinglé et vérifié par SHA-256 lorsqu'aucun paquet n'est disponible. Le
    build adapte les callbacks OSC du moteur et des clients pour liblo 0.32+;
    le service et les commandes de loops restent à implémenter.
 5. `install-drummer.sh` : Hydrogen, `hydrogen-data`, `mido` et
    `python-rtmidi`; aucun mapping ni service Drummer n'est inventé.
-6. `install-web.sh` : configurateur audio sur le port 80, unité système
-   non-root à capacité de bind minimale et Avahi.
+6. `install-web.sh` : configurateur audio et commandes transport sur le port
+   80, unité système non-root à capacité de bind minimale et Avahi.
 
 Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
 installation. `install-all.sh` ne doit pas redémarrer le Pi automatiquement :
@@ -128,8 +143,8 @@ diagnostic clair si l'environnement n'est pas pris en charge.
 la dernière étape réussie. `--only install-audio.sh` permet d'exécuter
 uniquement cette étape sans marquer les étapes précédentes comme terminées.
 Le mode complet installe les paquets et le configurateur indiqués ci-dessus,
-mais ne signifie pas que les intégrations transport/loops/Drummer sont
-terminées.
+mais ne signifie pas que les intégrations Hydrogen/SooperLooper ou
+loops/Drummer sont terminées.
 
 L'option `--repair` retélécharge et valide tous les modules, réinitialise le
 point de reprise seulement après validation, puis relance chaque installateur

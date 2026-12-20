@@ -36,6 +36,13 @@ from audio_settings import (
     settings_path,
     validate_saved_settings,
 )
+from transport_client import TransportClientError, request_transport
+from transport_protocol import (
+    SUPPORTED_METERS,
+    TransportValidationError,
+    validate_meter,
+    validate_tempo,
+)
 
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
@@ -892,6 +899,135 @@ def friendly_capture_source_label(source: str) -> str:
     return labels.get(source, source)
 
 
+def transport_control_script(csrf_token: str) -> str:
+    script = """<script>
+(() => {
+    const csrfToken = __CSRF_TOKEN__;
+    const playButton = document.getElementById("transport-play");
+    const stopButton = document.getElementById("transport-stop");
+    const tempoInput = document.getElementById("transport-tempo");
+    const meterInput = document.getElementById("transport-meter");
+    const stateLabel = document.getElementById("transport-state");
+    const barLabel = document.getElementById("transport-bar");
+    const timeline = document.getElementById("transport-timeline");
+    const message = document.getElementById("transport-message");
+    let polling = false;
+    let timer = 0;
+
+    function renderTimeline(count, progress) {
+        if (timeline.children.length !== count) {
+            timeline.replaceChildren();
+            for (let index = 0; index < count; index += 1) {
+                const cell = document.createElement("span");
+                cell.className = "timeline-cell";
+                cell.setAttribute("aria-label", `Subdivision ${index + 1}`);
+                timeline.append(cell);
+            }
+            timeline.style.setProperty("--subdivision-count", String(count));
+        }
+        const current = Math.min(count - 1, Math.floor(progress * count));
+        Array.from(timeline.children).forEach((cell, index) => {
+            cell.classList.toggle("done", index < current);
+            cell.classList.toggle("current", index === current);
+        });
+    }
+
+    async function updateStatus() {
+        if (polling || document.hidden) return;
+        polling = true;
+        let nextDelay = 1000;
+        try {
+            const response = await fetch("/transport/status", {cache: "no-store"});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Transport JACK indisponible.");
+            const count = Number(result.subdivisions);
+            const progress = Number(result.progress);
+            if (!Number.isInteger(count) || count < 2 || !Number.isFinite(progress)) {
+                throw new Error("Position BBT JACK invalide.");
+            }
+            const stateLabels = {
+                rolling: "En lecture",
+                starting: "Démarrage…",
+                "network-starting": "Synchronisation réseau…",
+                stopped: "Arrêté"
+            };
+            stateLabel.textContent = stateLabels[result.state] || "État inconnu";
+            barLabel.textContent = String(result.bar);
+            renderTimeline(count, Math.max(0, Math.min(0.999999, progress)));
+            if (document.activeElement !== tempoInput) {
+                tempoInput.value = String(result.pending?.tempo ?? result.tempo);
+            }
+            if (document.activeElement !== meterInput) {
+                meterInput.value = result.pending?.meter ?? result.meter;
+            }
+            if (result.pending) {
+                message.className = "warning";
+                message.textContent =
+                    `Changement prévu au début de la mesure ${result.pending.target_bar}.`;
+            } else if (message.className !== "error") {
+                message.className = "";
+                message.textContent = "";
+            }
+            nextDelay = result.running ? 100 : 1000;
+        } catch (error) {
+            stateLabel.textContent = "Indisponible";
+            message.className = "error";
+            message.textContent = error.message;
+            renderTimeline(8, 0);
+        } finally {
+            polling = false;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(updateStatus, nextDelay);
+        }
+    }
+
+    async function sendCommand(path, values = {}) {
+        playButton.disabled = true;
+        stopButton.disabled = true;
+        message.className = "warning";
+        message.textContent = "Commande transport en cours…";
+        try {
+            const body = new URLSearchParams({csrf_token: csrfToken, ...values});
+            const response = await fetch(path, {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Commande transport impossible.");
+            message.className = "success";
+            message.textContent = result.message || "Commande appliquée.";
+            await updateStatus();
+        } catch (error) {
+            message.className = "error";
+            message.textContent = error.message;
+        } finally {
+            playButton.disabled = false;
+            stopButton.disabled = false;
+        }
+    }
+
+    playButton.addEventListener("click", () => sendCommand("/transport/play"));
+    stopButton.addEventListener("click", () => sendCommand("/transport/stop"));
+    async function updateSettings() {
+        await sendCommand("/transport/settings", {
+            tempo: tempoInput.value,
+            meter: meterInput.value
+        });
+    }
+    tempoInput.addEventListener("change", updateSettings);
+    meterInput.addEventListener("change", updateSettings);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) updateStatus();
+    });
+    updateStatus();
+})();
+</script>"""
+    return script.replace("__CSRF_TOKEN__", json.dumps(csrf_token)).replace(
+        "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
+    )
+
+
 def render_page(
     devices: dict[str, object],
     settings: dict[str, object],
@@ -1040,15 +1176,37 @@ body{{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 
 fieldset{{border:1px solid #4b5563;border-radius:10px;margin:1rem 0;padding:1rem}}
 label{{display:block;margin:.8rem 0 .25rem}}select,input{{box-sizing:border-box;width:100%;padding:.55rem;border-radius:6px;border:1px solid #6b7280}}
 input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem;background:#16a34a;color:white;border:0;border-radius:7px;font-weight:700}}
+.transport-panel{{border:1px solid #4b5563;border-radius:10px;padding:1rem;margin:1rem 0}}
+.transport-controls{{display:grid;grid-template-columns:auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}}
+.transport-controls label{{margin:0}}.transport-controls button{{min-width:5rem}}
+#transport-stop{{background:#374151}}
+.transport-timeline{{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}}
+.timeline-cell{{height:1rem;border-radius:3px;background:#374151}}
+.timeline-cell.done{{background:#16a34a}}.timeline-cell.current{{background:#f59e0b}}
 .xrun-counter{{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}}
 .xrun-counter button{{padding:.45rem .75rem;background:#374151}}
 .warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
 small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
-@media(max-width:600px){{.row{{grid-template-columns:1fr}}}}
+@media(max-width:600px){{.row{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}}}
 </style>
 </head>
 <body>
 <h1>Looper Pi — configuration audio</h1>
+<section class="transport-panel" aria-labelledby="transport-heading">
+<h2 id="transport-heading">Transport JACK</h2>
+<div class="transport-controls">
+<button id="transport-play" type="button">Play</button>
+<button id="transport-stop" type="button">Stop</button>
+<div><label for="transport-tempo">Tempo (BPM)</label><input id="transport-tempo" type="number" min="0.1" max="300" step="0.1" value="120"></div>
+<div><label for="transport-meter">Signature rythmique</label>{select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}</div>
+</div>
+<p>Mesure <strong id="transport-bar">1</strong> · <span id="transport-state" aria-live="polite">Connexion…</span></p>
+<div id="transport-timeline" class="transport-timeline" role="img" aria-label="Progression de la mesure">
+{"".join('<span class="timeline-cell"></span>' for _ in range(8))}
+</div>
+<p id="transport-message" aria-live="polite"></p>
+<small>Les changements de tempo et de signature pendant la lecture s’appliquent à la mesure suivante.</small>
+</section>
 <section class="xrun-counter" aria-live="polite">
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
 <span id="xrun-status" class="warning">Compteur en démarrage</span>
@@ -1088,6 +1246,7 @@ Activer le monitoring direct.</label>
 {sample_rate_detection_script(
     csrf_token, audio_cards_by_id, capture_sources_by_card
 )}
+{transport_control_script(csrf_token)}
 </body></html>"""
 
 
@@ -1159,6 +1318,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/transport/status":
+            try:
+                self.send_json(200, request_transport("status"))
+            except TransportClientError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
         if path == "/xruns":
             self.send_json(200, XRUN_COUNTER.snapshot())
             return
@@ -1201,6 +1366,30 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path in {"/transport/play", "/transport/stop", "/transport/settings"}:
+            try:
+                form = self.read_secure_form()
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            try:
+                if path == "/transport/settings":
+                    tempo = validate_tempo(field(form, "tempo"))
+                    meter = validate_meter(field(form, "meter"))
+                    result = request_transport(
+                        "set_settings", tempo=tempo, meter=meter
+                    )
+                else:
+                    command = "play" if path == "/transport/play" else "stop"
+                    result = request_transport(command)
+            except (TransportValidationError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            except TransportClientError as exc:
+                self.send_json(503, {"error": str(exc)})
+                return
+            self.send_json(200, result)
+            return
         if path == "/jack/restart":
             try:
                 self.read_secure_form()

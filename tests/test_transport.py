@@ -1,0 +1,350 @@
+import json
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "audio"))
+sys.path.insert(0, str(ROOT / "web"))
+
+import transport_coordinator
+import transport_client
+import transport_protocol
+import web
+
+
+class TransportProtocolTests(unittest.TestCase):
+    def test_tempo_and_meter_validation_rejects_out_of_range_values(self):
+        self.assertEqual(transport_protocol.validate_tempo("120.5"), 120.5)
+        self.assertEqual(transport_protocol.meter_parts("6/8"), (6, 8))
+        for tempo in ("nan", "inf", "0", "301", "not-a-number"):
+            with self.subTest(tempo=tempo):
+                with self.assertRaises(transport_protocol.TransportValidationError):
+                    transport_protocol.validate_tempo(tempo)
+        with self.assertRaises(transport_protocol.TransportValidationError):
+            transport_protocol.validate_meter("4/16")
+
+    def test_timebase_calculates_bbt_after_a_locate(self):
+        jack = SimpleNamespace(POSITION_BBT=16)
+        clock = transport_coordinator.TransportClock(
+            jack, transport_coordinator.TransportSettings.create(120, "4/4")
+        )
+        position = make_position(frame=96000)
+
+        clock.timebase_callback(0, 0, position, True)
+
+        self.assertEqual((position.bar, position.beat, position.tick), (2, 1, 0))
+        self.assertEqual(position.bar_start_tick, 7680)
+        self.assertEqual(position.valid, 16)
+
+    def test_live_settings_take_effect_at_the_next_bar_boundary(self):
+        jack = SimpleNamespace(POSITION_BBT=16)
+        clock = transport_coordinator.TransportClock(
+            jack, transport_coordinator.TransportSettings.create(120, "4/4")
+        )
+        position = make_position()
+        clock.timebase_callback(0, 0, position, True)
+        clock.pending_settings = transport_coordinator.PendingSettings(
+            transport_coordinator.TransportSettings.create(90, "3/4"), 2
+        )
+
+        for _ in range(4):
+            clock.timebase_callback(0, 24000, position, False)
+
+        self.assertEqual((position.bar, position.beat), (2, 1))
+        self.assertEqual(position.beats_per_bar, 3.0)
+        self.assertEqual(position.beats_per_minute, 90.0)
+        self.assertEqual(clock.active_settings.meter, "3/4")
+        self.assertIsNone(clock.pending_settings)
+
+    def test_play_rewinds_transport_and_stop_only_stops_transport(self):
+        client = SimpleNamespace(
+            transport_frame=24000,
+            transport_start=mock.Mock(),
+            transport_stop=mock.Mock(),
+            transport_query=mock.Mock(
+                side_effect=[(0, {"frame": 24000}), (0, {"frame": 0})]
+            ),
+        )
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = client
+        coordinator.clock = transport_coordinator.TransportClock(
+            SimpleNamespace(POSITION_BBT=16),
+            transport_coordinator.TransportSettings.create(120, "4/4"),
+        )
+        coordinator.jack_module = SimpleNamespace(STOPPED=0)
+
+        coordinator.play()
+        self.assertEqual(client.transport_frame, 0)
+        client.transport_stop.assert_called_once_with()
+        client.transport_start.assert_called_once_with()
+
+        client.transport_frame = 24000
+        coordinator.stop()
+        self.assertEqual(client.transport_frame, 24000)
+        self.assertEqual(client.transport_stop.call_count, 2)
+
+    def test_settings_are_saved_atomically_and_loaded(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "transport.json"
+            settings = transport_coordinator.TransportSettings.create(123.5, "6/8")
+
+            transport_coordinator.save_settings(path, settings)
+
+            self.assertEqual(transport_coordinator.load_settings(path), settings)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["meter"], "6/8")
+
+    def test_rolling_settings_are_scheduled_for_the_next_bar(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "transport.json"
+            client = SimpleNamespace(
+                transport_frame=0,
+                transport_query=mock.Mock(return_value=(1, {"bar": 8})),
+            )
+            coordinator = transport_coordinator.TransportCoordinator(path)
+            coordinator.client = client
+            coordinator.clock = transport_coordinator.TransportClock(
+                SimpleNamespace(POSITION_BBT=16),
+                transport_coordinator.TransportSettings.create(120, "4/4"),
+            )
+            coordinator.jack_module = SimpleNamespace(ROLLING=1, STARTING=3)
+
+            result = coordinator.set_settings(90, "3/4")
+
+            self.assertEqual(result["target_bar"], 9)
+            self.assertEqual(coordinator.clock.pending_settings.target_bar, 9)
+            self.assertEqual(transport_coordinator.load_settings(path).meter, "3/4")
+
+    def test_status_returns_live_bbt_and_subdivision_progress(self):
+        position = {
+            "bar": 2,
+            "beat": 2,
+            "tick": 960,
+            "ticks_per_beat": 1920.0,
+            "beats_per_bar": 4.0,
+            "beat_type": 4.0,
+            "beats_per_minute": 120.0,
+        }
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = SimpleNamespace(
+            transport_query=mock.Mock(return_value=(1, position))
+        )
+        coordinator.clock = transport_coordinator.TransportClock(
+            SimpleNamespace(POSITION_BBT=16),
+            transport_coordinator.TransportSettings.create(120, "4/4"),
+        )
+        coordinator.jack_module = SimpleNamespace(
+            STOPPED=0, ROLLING=1, STARTING=3, NETSTARTING=4
+        )
+
+        result = coordinator.status()
+
+        self.assertEqual(result["bar"], 2)
+        self.assertEqual(result["subdivisions"], 8)
+        self.assertAlmostEqual(result["progress"], 0.375)
+        self.assertTrue(result["running"])
+
+    def test_transport_client_uses_the_local_json_line_protocol(self):
+        class FakeSocket:
+            def __init__(self):
+                self.sent = b""
+                self.response = bytearray(b'{"ok":true,"state":"stopped"}\n')
+                self.path = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exception_type, exception, traceback):
+                return False
+
+            def settimeout(self, timeout):
+                self.timeout = timeout
+
+            def connect(self, path):
+                self.path = path
+
+            def sendall(self, value):
+                self.sent = value
+
+            def recv(self, size):
+                value = bytes(self.response[:size])
+                del self.response[:size]
+                return value
+
+        fake_socket = FakeSocket()
+        socket_path = Path("transport.sock")
+        with (
+            mock.patch.object(
+                transport_client.socket, "AF_UNIX", 1, create=True
+            ),
+            mock.patch.object(
+                transport_client.socket, "socket", return_value=fake_socket
+            ),
+            mock.patch.object(
+                transport_client, "transport_socket_path", return_value=socket_path
+            ),
+        ):
+            result = transport_client.request_transport("status")
+
+        self.assertEqual(result["state"], "stopped")
+        self.assertEqual(fake_socket.path, str(socket_path))
+        self.assertEqual(
+            json.loads(fake_socket.sent.split(b"\n", 1)[0])["command"], "status"
+        )
+
+
+class TransportWebTests(unittest.TestCase):
+    def setUp(self):
+        self.server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.worker.join, 2)
+        self.addCleanup(self.server.shutdown)
+        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def test_transport_controls_render_with_defaults_and_nonce(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+
+        self.assertIn('id="transport-play"', page)
+        self.assertIn('id="transport-stop"', page)
+        self.assertIn('value="120"', page)
+        self.assertIn('<option value="4/4" selected>4/4</option>', page)
+        self.assertIn('id="transport-timeline"', page)
+        self.assertIn('fetch("/transport/status"', page)
+        self.assertIn('<script nonce="token">', page)
+
+    def test_transport_status_endpoint_reports_service_state(self):
+        result = {"ok": True, "state": "rolling", "bar": 3}
+        with mock.patch.object(web, "request_transport", return_value=result) as request:
+            with urlopen(f"{self.base_url}/transport/status", timeout=2) as response:
+                self.assertEqual(json.load(response), result)
+
+        request.assert_called_once_with("status")
+
+    def test_transport_buttons_dispatch_commands_and_report_unavailable(self):
+        def post(path):
+            return Request(
+                f"{self.base_url}{path}",
+                data=urlencode({"csrf_token": "valid-token"}).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=valid-token",
+                },
+            )
+
+        with mock.patch.object(
+            web, "request_transport", return_value={"ok": True}
+        ) as request:
+            for path in ("/transport/play", "/transport/stop"):
+                with urlopen(post(path), timeout=2) as response:
+                    self.assertEqual(response.status, 200)
+
+        self.assertEqual(
+            request.call_args_list,
+            [mock.call("play"), mock.call("stop")],
+        )
+
+        with mock.patch.object(
+            web,
+            "request_transport",
+            side_effect=web.TransportClientError("JACK indisponible"),
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(f"{self.base_url}/transport/status", timeout=2)
+        self.assertEqual(raised.exception.code, 503)
+        self.assertEqual(json.load(raised.exception)["error"], "JACK indisponible")
+
+    def test_transport_commands_require_csrf_and_validate_settings(self):
+        def post(path, values, token="valid-token"):
+            return Request(
+                f"{self.base_url}{path}",
+                data=urlencode(values).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=valid-token",
+                },
+            )
+
+        with mock.patch.object(
+            web, "request_transport", return_value={"ok": True, "message": "OK"}
+        ) as request:
+            with urlopen(
+                post(
+                    "/transport/settings",
+                    {"csrf_token": "valid-token", "tempo": "123.5", "meter": "6/8"},
+                ),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["message"], "OK")
+
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    post(
+                        "/transport/settings",
+                        {"csrf_token": "wrong-token", "tempo": "123", "meter": "4/4"},
+                    ),
+                    timeout=2,
+                )
+            self.assertEqual(raised.exception.code, 400)
+
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    post(
+                        "/transport/settings",
+                        {"csrf_token": "valid-token", "tempo": "301", "meter": "4/4"},
+                    ),
+                    timeout=2,
+                )
+            self.assertEqual(raised.exception.code, 400)
+
+        request.assert_called_once_with("set_settings", tempo=123.5, meter="6/8")
+
+
+def make_position(frame=0):
+    return SimpleNamespace(
+        valid=0,
+        frame_rate=48000,
+        frame=frame,
+        bar=1,
+        beat=1,
+        tick=0,
+        bar_start_tick=0,
+        beats_per_bar=4.0,
+        beat_type=4.0,
+        beats_per_minute=120.0,
+        ticks_per_beat=1920.0,
+    )
+
+
+def minimal_audio_settings():
+    return {
+        "capture_device": "",
+        "playback_device": "",
+        "input_channels": 2,
+        "output_channels": 2,
+        "sample_rate": 44100,
+        "buffer_size": 1024,
+        "periods": 3,
+        "input_source_control": "",
+        "input_source": "",
+        "software_monitor": False,
+        "hardware_monitor_volumes": {},
+    }
+
+
+if __name__ == "__main__":
+    unittest.main()
