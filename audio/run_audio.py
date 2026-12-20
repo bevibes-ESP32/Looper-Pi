@@ -43,12 +43,41 @@ def wait_for_jack_ports(process: subprocess.Popen[bytes], timeout: float = 15.0)
     )
 
 
-def connect_software_monitor(
+def jack_connections() -> set[tuple[str, str]]:
+    try:
+        result = subprocess.run(
+            ["jack_lsp", "-c"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Could not inspect JACK connections: {exc}") from exc
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Could not inspect JACK connections: "
+            f"{result.stderr.strip() or result.stdout.strip() or result.returncode}"
+        )
+
+    connections = set()
+    current_port = ""
+    for line in result.stdout.splitlines():
+        if line and not line[0].isspace():
+            current_port = line.strip()
+        elif current_port and line.strip():
+            connections.add((current_port, line.strip()))
+    return connections
+
+
+def configure_software_monitor(
     process: subprocess.Popen[bytes],
+    enabled: bool,
     input_channels: int,
     output_channels: int,
 ) -> None:
     ports = wait_for_jack_ports(process)
+    existing_connections = set() if enabled else jack_connections()
     for channel in range(1, min(input_channels, output_channels) + 1):
         source = f"system:capture_{channel}"
         destination = f"system:playback_{channel}"
@@ -56,9 +85,15 @@ def connect_software_monitor(
             raise RuntimeError(
                 f"Software monitoring requested but JACK port {source} or {destination} is missing."
             )
+        if not enabled:
+            if (source, destination) not in existing_connections:
+                continue
+            command = "jack_disconnect"
+        else:
+            command = "jack_connect"
         try:
             result = subprocess.run(
-                ["jack_connect", source, destination],
+                [command, source, destination],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -68,10 +103,12 @@ def connect_software_monitor(
             raise RuntimeError(f"Could not connect JACK direct-monitor ports: {exc}") from exc
         if result.returncode != 0 and "already connected" not in result.stderr.lower():
             raise RuntimeError(
-                f"Could not connect {source} to {destination}: "
+                f"Could not {('connect' if enabled else 'disconnect')} "
+                f"{source} to {destination}: "
                 f"{result.stderr.strip() or result.stdout.strip() or result.returncode}"
             )
-        print(f"Software monitoring connected: {source} -> {destination}", flush=True)
+        action = "connected" if enabled else "disconnected"
+        print(f"Software monitoring {action}: {source} -> {destination}", flush=True)
 
 
 def main() -> int:
@@ -94,12 +131,12 @@ def main() -> int:
         return 1
 
     try:
-        if settings["software_monitor"]:
-            connect_software_monitor(
-                process,
-                settings["input_channels"],
-                settings["output_channels"],
-            )
+        configure_software_monitor(
+            process,
+            settings["software_monitor"],
+            settings["input_channels"],
+            settings["output_channels"],
+        )
         return_code = process.wait()
         if return_code != 0:
             print(f"JACK exited with status {return_code}.", file=sys.stderr, flush=True)

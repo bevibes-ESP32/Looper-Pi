@@ -96,11 +96,108 @@ class AudioSettingsTests(unittest.TestCase):
                 "Popen",
                 side_effect=lambda command: calls.append(("jack", command)) or process,
             ),
+            mock.patch.object(
+                run_audio,
+                "configure_software_monitor",
+                side_effect=lambda *args: calls.append(("monitor", args)),
+            ),
         ):
             self.assertEqual(run_audio.main(), 0)
 
         self.assertEqual(calls[0], ("source", ("USB", "PCM Capture Source", "Instrument")))
         self.assertEqual(calls[1][0], "jack")
+        self.assertEqual(
+            calls[2],
+            ("monitor", (process, False, 2, 2)),
+        )
+
+    def test_software_monitor_enabled_connects_stereo_capture_ports(self):
+        process = mock.Mock()
+        commands = []
+        with (
+            mock.patch.object(
+                run_audio,
+                "wait_for_jack_ports",
+                return_value=audio_settings.REQUIRED_JACK_STEREO_PORTS,
+            ),
+            mock.patch.object(
+                run_audio.subprocess,
+                "run",
+                side_effect=lambda command, **_kwargs: (
+                    commands.append(command)
+                    or subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+                ),
+            ),
+        ):
+            run_audio.configure_software_monitor(process, True, 2, 2)
+
+        self.assertEqual(
+            commands,
+            [
+                ["jack_connect", "system:capture_1", "system:playback_1"],
+                ["jack_connect", "system:capture_2", "system:playback_2"],
+            ],
+        )
+
+    def test_software_monitor_disabled_disconnects_only_capture_playback_routes(self):
+        process = mock.Mock()
+        commands = []
+        connections = (
+            "system:capture_1\n"
+            "   system:playback_1\n"
+            "system:capture_2\n"
+            "   system:playback_2\n"
+            "other:source\n"
+            "   system:playback_1\n"
+        )
+
+        def fake_run(command, **_kwargs):
+            commands.append(command)
+            if command == ["jack_lsp", "-c"]:
+                return subprocess.CompletedProcess(command, 0, stdout=connections, stderr="")
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(
+                run_audio,
+                "wait_for_jack_ports",
+                return_value=audio_settings.REQUIRED_JACK_STEREO_PORTS,
+            ),
+            mock.patch.object(run_audio.subprocess, "run", side_effect=fake_run),
+        ):
+            run_audio.configure_software_monitor(process, False, 2, 2)
+
+        self.assertEqual(
+            commands,
+            [
+                ["jack_lsp", "-c"],
+                ["jack_disconnect", "system:capture_1", "system:playback_1"],
+                ["jack_disconnect", "system:capture_2", "system:playback_2"],
+            ],
+        )
+
+    def test_software_monitor_disabled_leaves_unrelated_connections_alone(self):
+        process = mock.Mock()
+        commands = []
+        graph = "system:capture_1\nsystem:capture_2\nother:source\n   other:sink\n"
+        with (
+            mock.patch.object(
+                run_audio,
+                "wait_for_jack_ports",
+                return_value=audio_settings.REQUIRED_JACK_STEREO_PORTS,
+            ),
+            mock.patch.object(
+                run_audio.subprocess,
+                "run",
+                side_effect=lambda command, **_kwargs: (
+                    commands.append(command)
+                    or subprocess.CompletedProcess(command, 0, stdout=graph, stderr="")
+                ),
+            ),
+        ):
+            run_audio.configure_software_monitor(process, False, 2, 2)
+
+        self.assertEqual(commands, [["jack_lsp", "-c"]])
 
     def test_probe_alsa_sample_rates_uses_channels_and_supported_hardware_rates(self):
         class FakeFunction:

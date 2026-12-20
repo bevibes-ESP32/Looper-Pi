@@ -1072,6 +1072,7 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <fieldset><legend>Monitoring direct</legend>
 <label><input type="checkbox" name="software_monitor" {"checked" if settings["software_monitor"] else ""}>
 Monitoring logiciel JACK : relie les entrées stéréo aux sorties stéréo.</label>
+<small>Décochée, cette option retire ces connexions JACK. Si le signal reste audible, il peut provenir du monitoring matériel de la carte, indépendant de JACK.</small>
 </fieldset>
 <button type="submit">Enregistrer et appliquer maintenant</button>
 </form>

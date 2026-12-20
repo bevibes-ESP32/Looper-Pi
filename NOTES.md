@@ -21,10 +21,12 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   configuration utilisateur et une unité systemd utilisateur.
 - Le configurateur propose une carte ALSA commune à la capture/lecture, la
   source physique énumérée par le pilote, fréquence, buffer/periods et
-  monitoring logiciel. Capture et lecture sont toujours stéréo; les niveaux
-  ALSA et le monitoring matériel ne sont pas exposés. Enregistrer les réglages
-  ou utiliser le bouton de redémarrage relance le service audio. La source
-  sélectionnée est réappliquée à chaque démarrage du service. Il écoute
+  monitoring logiciel. Capture et lecture sont toujours stéréo; désactiver le
+  monitoring retire les connexions capture->lecture JACK. Cela ne contrôle pas
+  un éventuel monitoring matériel. Les niveaux ALSA et le monitoring matériel
+  ne sont pas exposés. Enregistrer les réglages ou utiliser le bouton de
+  redémarrage relance le service audio. La source sélectionnée est réappliquée
+  à chaque démarrage du service. Il écoute
   sur le port 80 via un service système exécuté sous le compte de l'opérateur
   avec uniquement `CAP_NET_BIND_SERVICE`.
 - Les menus de cartes utilisent les noms de fabricant/modèle udev quand ils

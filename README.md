@@ -117,9 +117,11 @@ mesure de latence aller-retour. À l'application, JACK est redémarré et vérif
 pour confirmer que ses ports stéréo sont disponibles; en cas d'échec, le journal
 du service est affiché. La stabilité reste à tester avec l'interface réelle.
 
-Le monitoring logiciel relie les entrées stéréo aux sorties stéréo. Les
-réglages de niveau ALSA et le monitoring matériel ne sont pas exposés par cette
-page. Enregistrer et appliquer les réglages redémarre JACK; le bouton
+Le monitoring logiciel relie les entrées stéréo aux sorties stéréo; lorsqu'il
+est décoché, le service retire ces connexions JACK s'il en trouve. Cela ne
+contrôle pas un éventuel monitoring direct matériel de la carte. Les réglages
+de niveau ALSA et ce contrôle matériel ne sont pas exposés par cette page.
+Enregistrer et appliquer les réglages redémarre JACK; le bouton
 « Redémarrer JACK » relance la configuration actuellement enregistrée et
 vérifie la disponibilité de ses ports. Ces actions peuvent couper l'audio et
 interrompre les loops.
