@@ -8,7 +8,13 @@ import subprocess
 import sys
 import time
 
-from audio_settings import AudioSettingsError, build_jack_command, load_settings
+from audio_settings import (
+    AudioSettingsError,
+    alsa_card_id,
+    build_jack_command,
+    load_settings,
+    set_capture_source,
+)
 
 
 def wait_for_jack_ports(process: subprocess.Popen[bytes], timeout: float = 15.0) -> set[str]:
@@ -71,6 +77,12 @@ def main() -> int:
         jackd = shutil.which("jackd")
         if not jackd:
             raise RuntimeError("jackd is not installed; run the JACK audio installer first.")
+        if settings["input_source_control"]:
+            set_capture_source(
+                alsa_card_id(settings["capture_device"]),
+                settings["input_source_control"],
+                settings["input_source"],
+            )
         command = build_jack_command(settings, jackd)
         print("Starting JACK: " + " ".join(command), flush=True)
         process = subprocess.Popen(command)

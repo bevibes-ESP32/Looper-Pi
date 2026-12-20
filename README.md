@@ -94,7 +94,8 @@ validation échoue, le point de reprise antérieur est conservé.
 
 Après l'installation complète, ouvrez l'adresse affichée par l'installeur,
 généralement `http://<nom-du-Pi>.local/` (port 80). Avahi est utilisé pour le
-nom `.local`. La page permet de choisir entrée et sortie ALSA, mono/stéréo,
+nom `.local`. La page permet de choisir entrée et sortie ALSA, la source physique quand le
+pilote l'expose (par exemple Mic In, Line In ou Instrument), mono/stéréo,
 fréquence, buffer/periods, niveaux ALSA disponibles et monitoring logiciel
 JACK ou contrôle matériel ALSA lorsqu'il est détecté. Les cartes sont affichées
 avec le fabricant/modèle donné par udev lorsqu'il existe, complété par le nom
@@ -106,6 +107,11 @@ sonder les cartes puis relancé avec les réglages existants. Cette sonde teste
 une liste de fréquences audio usuelles; elle ne couvre pas nécessairement les
 fréquences non standard d'un matériel particulier. L'interruption de JACK
 peut aussi interrompre l'audio ou les loops en mémoire.
+Les contrôles de niveau ALSA tels que `PCM` ou `Monitor` règlent des volumes;
+ils ne sélectionnent pas des prises physiques. Les sorties Line Out et
+Headphones ne sont proposées séparément que si le pilote les expose comme
+périphériques ou sélecteurs distincts. Un changement de source ALSA est
+réappliqué au démarrage du service audio.
 
 Les tailles de buffer proposées (16, 32, 64, 128, 256, 512, 1024 et 2048
 frames) sont une liste fixe de valeurs acceptées par l'application; elles ne

@@ -16,10 +16,90 @@ sys.path.insert(0, str(ROOT / "audio"))
 sys.path.insert(0, str(ROOT / "web"))
 
 import audio_settings
+import run_audio
 import web
 
 
 class AudioSettingsTests(unittest.TestCase):
+    CAPTURE_SOURCE_CONTENTS = """numid=5,iface=MIXER,name='PCM Capture Source'
+  ; type=ENUMERATED,access=rw------,values=1,items=4
+  ; Item #0 'Microphone'
+  ; Item #1 'Line'
+  ; Item #2 'Instrument'
+  ; Item #3 'Inst & Mic'
+  : values=0
+"""
+
+    def test_parse_capture_source_controls_extracts_enum_items_and_current_value(self):
+        controls = audio_settings.parse_capture_source_controls(
+            self.CAPTURE_SOURCE_CONTENTS
+        )
+
+        self.assertEqual(controls[0]["numid"], 5)
+        self.assertEqual(controls[0]["control"], "PCM Capture Source")
+        self.assertEqual(
+            [item["label"] for item in controls[0]["items"]],
+            ["Microphone", "Line", "Instrument", "Inst & Mic"],
+        )
+        self.assertEqual(controls[0]["current"], 0)
+
+    def test_set_capture_source_uses_the_discovered_enum_item_index(self):
+        results = [
+            subprocess.CompletedProcess(
+                ["amixer"], 0, stdout=self.CAPTURE_SOURCE_CONTENTS, stderr=""
+            ),
+            subprocess.CompletedProcess(["amixer"], 0, stdout="", stderr=""),
+        ]
+
+        with mock.patch.object(
+            audio_settings.subprocess, "run", side_effect=results
+        ) as run:
+            audio_settings.set_capture_source(
+                "PODStudioUX1", "PCM Capture Source", "Instrument"
+            )
+
+        self.assertEqual(
+            run.call_args_list[1].args[0],
+            ["amixer", "-c", "PODStudioUX1", "cset", "numid=5", "2"],
+        )
+
+    def test_saved_settings_without_source_selector_remain_valid(self):
+        settings = valid_settings()
+        settings.pop("input_source_control")
+        settings.pop("input_source")
+
+        validated = audio_settings.validate_saved_settings(settings)
+
+        self.assertEqual(validated["input_source_control"], "")
+        self.assertEqual(validated["input_source"], "")
+
+    def test_audio_service_applies_capture_source_before_starting_jack(self):
+        settings = valid_settings()
+        settings["input_source_control"] = "PCM Capture Source"
+        settings["input_source"] = "Instrument"
+        calls = []
+        process = mock.Mock()
+        process.wait.return_value = 0
+
+        with (
+            mock.patch.object(run_audio, "load_settings", return_value=settings),
+            mock.patch.object(run_audio.shutil, "which", return_value="/usr/bin/jackd"),
+            mock.patch.object(
+                run_audio,
+                "set_capture_source",
+                side_effect=lambda *args: calls.append(("source", args)),
+            ),
+            mock.patch.object(
+                run_audio.subprocess,
+                "Popen",
+                side_effect=lambda command: calls.append(("jack", command)) or process,
+            ),
+        ):
+            self.assertEqual(run_audio.main(), 0)
+
+        self.assertEqual(calls[0], ("source", ("USB", "PCM Capture Source", "Instrument")))
+        self.assertEqual(calls[1][0], "jack")
+
     def test_probe_alsa_sample_rates_uses_channels_and_supported_hardware_rates(self):
         class FakeFunction:
             def __init__(self, callback):
@@ -96,10 +176,19 @@ class AudioSettingsTests(unittest.TestCase):
             stdout="ID_VENDOR_FROM_DATABASE=Line6, Inc.\n",
             stderr="",
         )
+        source_result = subprocess.CompletedProcess(
+            ["amixer"],
+            0,
+            stdout=self.CAPTURE_SOURCE_CONTENTS,
+            stderr="",
+        )
+
+        def fake_run_command(arguments, **_kwargs):
+            return udev_result if arguments[0] == "udevadm" else source_result
 
         with (
             mock.patch.object(web, "list_devices", side_effect=[devices, devices]),
-            mock.patch.object(web, "run_command", return_value=udev_result) as run_command,
+            mock.patch.object(web, "run_command", side_effect=fake_run_command) as run_command,
             mock.patch.object(web, "mixer_features", return_value=([], [])),
         ):
             discovered = web.discover_audio()
@@ -112,7 +201,11 @@ class AudioSettingsTests(unittest.TestCase):
             discovered["playback_devices"][0]["label"],
             "Line6, Inc. — POD Studio UX1",
         )
-        run_command.assert_called_once()
+        self.assertEqual(
+            [item["label"] for item in discovered["capture_sources"]["PODStudioUX1"][0]["items"]],
+            ["Microphone", "Line", "Instrument", "Inst & Mic"],
+        )
+        self.assertEqual(run_command.call_count, 2)
 
     def test_build_jack_command_uses_validated_device_and_latency_options(self):
         settings = valid_settings()
@@ -198,21 +291,45 @@ class WebConfigurationTests(unittest.TestCase):
     def test_rendered_page_starts_hardware_rate_detection(self):
         devices = {
             "capture_devices": [
-                {"alsa_name": "hw:CARD=USB,DEV=0", "label": "USB input"}
+                {
+                    "alsa_name": "hw:CARD=USB,DEV=0",
+                    "card_id": "USB",
+                    "label": "USB input",
+                }
             ],
             "playback_devices": [
                 {"alsa_name": "hw:CARD=USB,DEV=0", "label": "USB output"}
             ],
             "capture_controls": {"USB": []},
             "playback_controls": {"USB": []},
+            "capture_sources": {
+                "USB": [
+                    {
+                        "control": "PCM Capture Source",
+                        "items": [
+                            {"index": 0, "label": "Microphone"},
+                            {"index": 1, "label": "Line"},
+                            {"index": 2, "label": "Instrument"},
+                            {"index": 3, "label": "Inst & Mic"},
+                        ],
+                        "current": 0,
+                    }
+                ]
+            },
             "hardware_monitor_controls": [],
         }
 
         page = web.render_page(devices, valid_settings(), "csrf-token")
 
         self.assertIn('fetch("/sample-rates"', page)
-        self.assertIn('addEventListener("change", detectSampleRates)', page)
+        self.assertIn('capture.addEventListener("change"', page)
+        self.assertIn("Instrument (Guitar In)", page)
+        self.assertIn("Line In", page)
         self.assertIn('<script nonce="csrf-token">', page)
+        self.assertEqual(
+            web.friendly_mixer_control_label("PCM", "playback"),
+            "PCM — volume de lecture",
+        )
 
     def test_low_buffer_sizes_are_selectable_and_passed_to_jack(self):
         devices = {
@@ -333,6 +450,20 @@ class WebConfigurationTests(unittest.TestCase):
             "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0"}],
             "capture_controls": {"USB": ["Capture"]},
             "playback_controls": {"USB": ["Master"]},
+            "capture_sources": {
+                "USB": [
+                    {
+                        "control": "PCM Capture Source",
+                        "items": [
+                            {"index": 0, "label": "Microphone"},
+                            {"index": 1, "label": "Line"},
+                            {"index": 2, "label": "Instrument"},
+                            {"index": 3, "label": "Inst & Mic"},
+                        ],
+                        "current": 0,
+                    }
+                ]
+            },
             "hardware_monitor_controls": [
                 {"control": "Input Monitor", "side": "capture", "card_id": "USB"}
             ],
@@ -347,6 +478,9 @@ class WebConfigurationTests(unittest.TestCase):
             "periods": ["2"],
             "input_mixer_control": ["Capture"],
             "input_level": ["70"],
+            "input_source": [
+                json.dumps(["PCM Capture Source", "Instrument"])
+            ],
             "output_mixer_control": ["Master"],
             "output_level": ["80"],
             "software_monitor": ["on"],
@@ -358,8 +492,16 @@ class WebConfigurationTests(unittest.TestCase):
 
         self.assertEqual(settings["hardware_monitor_control"], "Input Monitor")
         self.assertEqual(settings["sample_rate"], 96000)
+        self.assertEqual(settings["input_source_control"], "PCM Capture Source")
+        self.assertEqual(settings["input_source"], "Instrument")
         self.assertTrue(settings["hardware_monitor_enabled"])
         self.assertTrue(settings["software_monitor"])
+
+        form["input_source"] = [
+            json.dumps(["PCM Capture Source", "Unlisted source"])
+        ]
+        with self.assertRaises(web.WebConfigurationError):
+            web.parse_form(form, devices)
 
     def test_parse_form_rejects_hardware_monitor_not_discovered(self):
         devices = {
@@ -400,6 +542,8 @@ def valid_settings():
         "periods": 3,
         "input_mixer_control": "Capture",
         "input_level": 75,
+        "input_source_control": "",
+        "input_source": "",
         "output_mixer_control": "Master",
         "output_level": 80,
         "software_monitor": False,

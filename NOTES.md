@@ -19,9 +19,11 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   `install-web.sh` sont implémentés et relançables.
 - L'audio comprend un configurateur web local, le démarrage de JACK depuis la
   configuration utilisateur et une unité systemd utilisateur.
-- Le configurateur propose les périphériques ALSA, mono/stéréo, fréquence,
-  buffer/periods, niveaux ALSA disponibles et monitoring logiciel/matériel
-  détecté; enregistrer la configuration redémarre le service audio. Il écoute
+- Le configurateur propose les périphériques ALSA, les sources de capture
+  énumérées par le pilote, mono/stéréo, fréquence, buffer/periods, niveaux ALSA
+  disponibles et monitoring logiciel/matériel détecté; enregistrer la
+  configuration redémarre le service audio. La source sélectionnée est
+  réappliquée à chaque démarrage du service. Il écoute
   sur le port 80 via un service système exécuté sous le compte de l'opérateur
   avec uniquement `CAP_NET_BIND_SERVICE`.
 - Les menus de cartes utilisent les noms de fabricant/modèle udev quand ils
