@@ -32,6 +32,8 @@ MAX_REQUEST_SIZE = 4096
 RECONNECT_INTERVAL = 2.0
 POSITION_CONFIRM_TIMEOUT = 1.0
 POSITION_CONFIRM_INTERVAL = 0.005
+POSITION_QUERY_RETRIES = 16
+POSITION_QUERY_RETRY_INTERVAL = 0.001
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,39 @@ class PendingSettings:
 
 class TransportUnavailable(RuntimeError):
     """Raised when JACK transport is not ready to accept a command."""
+
+
+def query_transport(client: Any, jack_module: Any) -> tuple[Any, dict[str, object]]:
+    # Avoid transport_query()'s assertion on JACK's concurrently updated sequence fields.
+    query_struct = getattr(client, "transport_query_struct", None)
+    if query_struct is None:
+        raise TransportUnavailable(
+            "Le binding JACK ne fournit pas transport_query_struct()."
+        )
+
+    for attempt in range(POSITION_QUERY_RETRIES):
+        state, position = query_struct()
+        if position.unique_1 == position.unique_2:
+            result: dict[str, object] = {"frame": int(position.frame)}
+            if position.valid & jack_module.POSITION_BBT:
+                result.update(
+                    {
+                        "bar": int(position.bar),
+                        "beat": int(position.beat),
+                        "tick": int(position.tick),
+                        "ticks_per_beat": float(position.ticks_per_beat),
+                        "beats_per_bar": float(position.beats_per_bar),
+                        "beat_type": float(position.beat_type),
+                        "beats_per_minute": float(position.beats_per_minute),
+                    }
+                )
+            return state, result
+        if attempt + 1 < POSITION_QUERY_RETRIES:
+            time.sleep(POSITION_QUERY_RETRY_INTERVAL)
+
+    raise TransportUnavailable(
+        "La position JACK changeait pendant toutes les tentatives de lecture."
+    )
 
 
 def default_settings_path() -> Path:
@@ -259,7 +294,7 @@ class TransportCoordinator:
         client.transport_frame = 0
         deadline = time.monotonic() + POSITION_CONFIRM_TIMEOUT
         while True:
-            state, position = client.transport_query()
+            state, position = query_transport(client, jack_module)
             if state == jack_module.STOPPED and int(position.get("frame", -1)) == 0:
                 break
             if time.monotonic() >= deadline:
@@ -280,7 +315,7 @@ class TransportCoordinator:
     def set_settings(self, tempo: object, meter: object) -> dict[str, object]:
         client, clock, jack_module = self._require_client()
         settings = TransportSettings.create(tempo, meter)
-        state, position = client.transport_query()
+        state, position = query_transport(client, jack_module)
         if state in (jack_module.ROLLING, jack_module.STARTING):
             if "bar" not in position:
                 raise TransportUnavailable("JACK n'a pas encore publié la position BBT.")
@@ -304,7 +339,7 @@ class TransportCoordinator:
 
     def status(self) -> dict[str, object]:
         client, clock, jack_module = self._require_client()
-        state, position = client.transport_query()
+        state, position = query_transport(client, jack_module)
         required_position_fields = {
             "bar",
             "beat",

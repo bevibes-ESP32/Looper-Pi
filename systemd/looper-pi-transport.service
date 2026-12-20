@@ -3,6 +3,8 @@ Description=Looper Pi JACK transport timebase coordinator
 After=looper-pi-audio.service
 Requires=looper-pi-audio.service
 PartOf=looper-pi-audio.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple

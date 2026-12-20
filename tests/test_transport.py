@@ -71,8 +71,11 @@ class TransportProtocolTests(unittest.TestCase):
             transport_frame=24000,
             transport_start=mock.Mock(),
             transport_stop=mock.Mock(),
-            transport_query=mock.Mock(
-                side_effect=[(0, {"frame": 24000}), (0, {"frame": 0})]
+            transport_query_struct=mock.Mock(
+                side_effect=[
+                    (0, make_position(frame=24000)),
+                    (0, make_position(frame=0)),
+                ]
             ),
         )
         coordinator = transport_coordinator.TransportCoordinator()
@@ -81,7 +84,7 @@ class TransportProtocolTests(unittest.TestCase):
             SimpleNamespace(POSITION_BBT=16),
             transport_coordinator.TransportSettings.create(120, "4/4"),
         )
-        coordinator.jack_module = SimpleNamespace(STOPPED=0)
+        coordinator.jack_module = SimpleNamespace(STOPPED=0, POSITION_BBT=16)
 
         coordinator.play()
         self.assertEqual(client.transport_frame, 0)
@@ -108,7 +111,9 @@ class TransportProtocolTests(unittest.TestCase):
             path = Path(temporary_directory) / "transport.json"
             client = SimpleNamespace(
                 transport_frame=0,
-                transport_query=mock.Mock(return_value=(1, {"bar": 8})),
+                transport_query_struct=mock.Mock(
+                    return_value=(1, make_position(bar=8))
+                ),
             )
             coordinator = transport_coordinator.TransportCoordinator(path)
             coordinator.client = client
@@ -116,7 +121,9 @@ class TransportProtocolTests(unittest.TestCase):
                 SimpleNamespace(POSITION_BBT=16),
                 transport_coordinator.TransportSettings.create(120, "4/4"),
             )
-            coordinator.jack_module = SimpleNamespace(ROLLING=1, STARTING=3)
+            coordinator.jack_module = SimpleNamespace(
+                POSITION_BBT=16, ROLLING=1, STARTING=3
+            )
 
             result = coordinator.set_settings(90, "3/4")
 
@@ -125,25 +132,20 @@ class TransportProtocolTests(unittest.TestCase):
             self.assertEqual(transport_coordinator.load_settings(path).meter, "3/4")
 
     def test_status_returns_live_bbt_and_subdivision_progress(self):
-        position = {
-            "bar": 2,
-            "beat": 2,
-            "tick": 960,
-            "ticks_per_beat": 1920.0,
-            "beats_per_bar": 4.0,
-            "beat_type": 4.0,
-            "beats_per_minute": 120.0,
-        }
+        position = make_position()
+        position.bar = 2
+        position.beat = 2
+        position.tick = 960
         coordinator = transport_coordinator.TransportCoordinator()
         coordinator.client = SimpleNamespace(
-            transport_query=mock.Mock(return_value=(1, position))
+            transport_query_struct=mock.Mock(return_value=(1, position))
         )
         coordinator.clock = transport_coordinator.TransportClock(
             SimpleNamespace(POSITION_BBT=16),
             transport_coordinator.TransportSettings.create(120, "4/4"),
         )
         coordinator.jack_module = SimpleNamespace(
-            STOPPED=0, ROLLING=1, STARTING=3, NETSTARTING=4
+            POSITION_BBT=16, STOPPED=0, ROLLING=1, STARTING=3, NETSTARTING=4
         )
 
         result = coordinator.status()
@@ -152,6 +154,44 @@ class TransportProtocolTests(unittest.TestCase):
         self.assertEqual(result["subdivisions"], 8)
         self.assertAlmostEqual(result["progress"], 0.375)
         self.assertTrue(result["running"])
+
+    def test_transport_query_retries_inconsistent_jack_snapshots(self):
+        inconsistent = make_position()
+        inconsistent.unique_2 = 2
+        consistent = make_position(frame=48000)
+        client = SimpleNamespace(
+            transport_query_struct=mock.Mock(
+                side_effect=[(1, inconsistent), (1, consistent)]
+            )
+        )
+        jack = SimpleNamespace(POSITION_BBT=16)
+
+        with mock.patch.object(transport_coordinator.time, "sleep"):
+            state, position = transport_coordinator.query_transport(client, jack)
+
+        self.assertEqual(state, 1)
+        self.assertEqual(position["frame"], 48000)
+        self.assertEqual(position["bar"], 1)
+        self.assertEqual(client.transport_query_struct.call_count, 2)
+
+    def test_transport_query_reports_unstable_jack_snapshots(self):
+        inconsistent = make_position()
+        inconsistent.unique_2 = 2
+        client = SimpleNamespace(
+            transport_query_struct=mock.Mock(return_value=(1, inconsistent))
+        )
+        jack = SimpleNamespace(POSITION_BBT=16)
+
+        with (
+            mock.patch.object(transport_coordinator.time, "sleep"),
+            self.assertRaises(transport_coordinator.TransportUnavailable),
+        ):
+            transport_coordinator.query_transport(client, jack)
+
+        self.assertEqual(
+            client.transport_query_struct.call_count,
+            transport_coordinator.POSITION_QUERY_RETRIES,
+        )
 
     def test_transport_client_uses_the_local_json_line_protocol(self):
         class FakeSocket:
@@ -314,12 +354,14 @@ class TransportWebTests(unittest.TestCase):
         request.assert_called_once_with("set_settings", tempo=123.5, meter="6/8")
 
 
-def make_position(frame=0):
+def make_position(frame=0, bar=1):
     return SimpleNamespace(
-        valid=0,
+        unique_1=1,
+        unique_2=1,
+        valid=16,
         frame_rate=48000,
         frame=frame,
-        bar=1,
+        bar=bar,
         beat=1,
         tick=0,
         bar_start_tick=0,
