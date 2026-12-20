@@ -22,13 +22,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "audio"))
 
 from audio_settings import (
     AudioSettingsError,
+    REQUIRED_JACK_STEREO_PORTS,
     SUPPORTED_BUFFER_SIZES,
     SUPPORTED_SAMPLE_RATES,
     alsa_card_id,
     friendly_alsa_label,
     parse_capture_source_controls,
     parse_alsa_devices,
-    parse_simple_controls,
     parse_udev_properties,
     probe_alsa_sample_rates,
     save_settings,
@@ -57,16 +57,9 @@ DEFAULT_SETTINGS = {
     "sample_rate": 44100,
     "buffer_size": 1024,
     "periods": 3,
-    "input_mixer_control": "",
-    "input_level": 100,
     "input_source_control": "",
     "input_source": "",
-    "output_mixer_control": "",
-    "output_level": 100,
     "software_monitor": False,
-    "hardware_monitor_control": "",
-    "hardware_monitor_side": "capture",
-    "hardware_monitor_enabled": False,
 }
 
 
@@ -202,29 +195,6 @@ def list_devices(command: str) -> list[dict[str, object]]:
     return parse_alsa_devices(result.stdout)
 
 
-def mixer_features(card_id: str, side: str) -> tuple[list[str], list[str]]:
-    if side not in ("capture", "playback"):
-        raise WebConfigurationError(f"Unsupported ALSA mixer direction: {side}")
-    controls = parse_simple_controls(
-        run_command(["amixer", "-c", card_id, "scontrols"]).stdout
-    )
-    volume_controls = []
-    monitor_switches = []
-    volume_capability = "cvolume" if side == "capture" else "pvolume"
-    for control in controls:
-        try:
-            details = run_command(["amixer", "-c", card_id, "sget", control]).stdout
-        except WebConfigurationError:
-            continue
-        if volume_capability in details and re.search(
-            r"\[\s*-?\d+(?:\.\d+)?%\s*\]", details
-        ):
-            volume_controls.append(control)
-        if "monitor" in control.lower() and re.search(r"\[(?:on|off)\]", details, re.IGNORECASE):
-            monitor_switches.append(control)
-    return volume_controls, monitor_switches
-
-
 def add_friendly_audio_labels(devices: list[dict[str, object]]) -> None:
     properties_by_card: dict[int, dict[str, str]] = {}
     for device in devices:
@@ -256,14 +226,50 @@ def add_friendly_audio_labels(devices: list[dict[str, object]]) -> None:
         )
 
 
+def shared_audio_cards(
+    capture_devices: list[dict[str, object]],
+    playback_devices: list[dict[str, object]],
+) -> list[dict[str, str]]:
+    captures_by_card: dict[str, list[dict[str, object]]] = {}
+    playbacks_by_card: dict[str, list[dict[str, object]]] = {}
+    for device in capture_devices:
+        card_id = str(device.get("card_id") or alsa_card_id(str(device["alsa_name"])))
+        captures_by_card.setdefault(card_id, []).append(device)
+    for device in playback_devices:
+        card_id = str(device.get("card_id") or alsa_card_id(str(device["alsa_name"])))
+        playbacks_by_card.setdefault(card_id, []).append(device)
+
+    cards = []
+    for card_id, captures in captures_by_card.items():
+        playbacks = playbacks_by_card.get(card_id)
+        if not playbacks:
+            continue
+        matching_pair = next(
+            (
+                (capture, playback)
+                for capture in captures
+                for playback in playbacks
+                if capture.get("device_number") == playback.get("device_number")
+            ),
+            None,
+        )
+        capture, playback = matching_pair or (captures[0], playbacks[0])
+        cards.append(
+            {
+                "card_id": card_id,
+                "label": str(capture.get("label") or playback.get("label") or card_id),
+                "capture_device": str(capture["alsa_name"]),
+                "playback_device": str(playback["alsa_name"]),
+            }
+        )
+    return cards
+
+
 def discover_audio() -> dict[str, object]:
     capture_devices = list_devices("arecord")
     playback_devices = list_devices("aplay")
     add_friendly_audio_labels(capture_devices + playback_devices)
-    capture_controls: dict[str, list[str]] = {}
-    playback_controls: dict[str, list[str]] = {}
     capture_sources: dict[str, list[dict[str, object]]] = {}
-    hardware_monitor_controls: list[dict[str, str]] = []
 
     for device in capture_devices:
         card_id = str(device["card_id"])
@@ -271,28 +277,10 @@ def discover_audio() -> dict[str, object]:
             output = run_command(["amixer", "-c", card_id, "contents"]).stdout
             capture_sources[card_id] = parse_capture_source_controls(output)
 
-    for side, devices, level_controls in (
-        ("capture", capture_devices, capture_controls),
-        ("playback", playback_devices, playback_controls),
-    ):
-        for device in devices:
-            card_id = str(device["card_id"])
-            if card_id in level_controls:
-                continue
-            volume_controls, monitor_switches = mixer_features(card_id, side)
-            level_controls[card_id] = volume_controls
-            for control in monitor_switches:
-                hardware_monitor_controls.append(
-                    {"control": control, "side": side, "card_id": card_id}
-                )
-
     return {
         "capture_devices": capture_devices,
         "playback_devices": playback_devices,
-        "capture_controls": capture_controls,
-        "playback_controls": playback_controls,
         "capture_sources": capture_sources,
-        "hardware_monitor_controls": hardware_monitor_controls,
     }
 
 
@@ -313,30 +301,21 @@ def parse_integer(value: str, name: str, allowed: Collection[int]) -> int:
     return result
 
 
-def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[str, object]:
-    capture_device = field(form, "capture_device")
-    playback_device = field(form, "playback_device")
-    capture_by_name = {
-        str(device["alsa_name"]): device for device in devices["capture_devices"]
-    }
-    playback_by_name = {
-        str(device["alsa_name"]): device for device in devices["playback_devices"]
-    }
-    if capture_device not in capture_by_name:
-        raise WebConfigurationError("Selected capture device is not currently available.")
-    if playback_device not in playback_by_name:
-        raise WebConfigurationError("Selected playback device is not currently available.")
+def theoretical_latency_ms(sample_rate: int, buffer_size: int, periods: int) -> float:
+    return buffer_size * periods * 1000 / sample_rate
 
-    capture_card = alsa_card_id(capture_device)
-    playback_card = alsa_card_id(playback_device)
-    capture_controls = devices["capture_controls"].get(capture_card, [])
-    playback_controls = devices["playback_controls"].get(playback_card, [])
-    input_control = field(form, "input_mixer_control")
-    output_control = field(form, "output_mixer_control")
-    if input_control and input_control not in capture_controls:
-        raise WebConfigurationError("Selected input mixer control is not available on that card.")
-    if output_control and output_control not in playback_controls:
-        raise WebConfigurationError("Selected output mixer control is not available on that card.")
+
+def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[str, object]:
+    card_id = field(form, "audio_card")
+    cards_by_id = {
+        card["card_id"]: card
+        for card in shared_audio_cards(
+            devices["capture_devices"], devices["playback_devices"]
+        )
+    }
+    if card_id not in cards_by_id:
+        raise WebConfigurationError("Selected audio card is not currently available for stereo input and output.")
+    card = cards_by_id[card_id]
 
     source_values = form.get("input_source", [""])
     if len(source_values) != 1:
@@ -355,7 +334,7 @@ def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[s
         ):
             raise WebConfigurationError("Selected ALSA capture source is malformed.")
         input_source_control, input_source = source_selection
-        source_controls = devices.get("capture_sources", {}).get(capture_card, [])
+        source_controls = devices.get("capture_sources", {}).get(card_id, [])
         if not any(
             item["control"] == input_source_control
             and any(option["label"] == input_source for option in item["items"])
@@ -363,29 +342,11 @@ def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[s
         ):
             raise WebConfigurationError("Selected ALSA capture source is not available on that card.")
 
-    monitor_target = field(form, "hardware_monitor_target")
-    if monitor_target:
-        monitor_side, separator, monitor_control = monitor_target.partition("|")
-        if not separator:
-            raise WebConfigurationError("Selected hardware-monitor switch is malformed.")
-    else:
-        monitor_side, monitor_control = "capture", ""
-    monitor_control_enabled = "hardware_monitor_enabled" in form
-    valid_monitors = devices["hardware_monitor_controls"]
-    if monitor_control:
-        if not any(
-            item["control"] == monitor_control and item["side"] == monitor_side
-            for item in valid_monitors
-        ):
-            raise WebConfigurationError("Selected hardware-monitor switch is unavailable.")
-    elif monitor_control_enabled:
-        raise WebConfigurationError("Hardware monitoring is enabled but the card has no usable monitor switch.")
-
     settings = {
-        "capture_device": capture_device,
-        "playback_device": playback_device,
-        "input_channels": parse_integer(field(form, "input_channels"), "Input channels", {1, 2}),
-        "output_channels": parse_integer(field(form, "output_channels"), "Output channels", {1, 2}),
+        "capture_device": card["capture_device"],
+        "playback_device": card["playback_device"],
+        "input_channels": 2,
+        "output_channels": 2,
         "sample_rate": parse_integer(
             field(form, "sample_rate"), "Sample rate", SUPPORTED_SAMPLE_RATES
         ),
@@ -393,33 +354,14 @@ def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[s
             field(form, "buffer_size"), "Buffer size", SUPPORTED_BUFFER_SIZES
         ),
         "periods": parse_integer(field(form, "periods"), "Period count", {2, 3}),
-        "input_mixer_control": input_control,
-        "input_level": parse_integer(field(form, "input_level"), "Input level", range(101)),
         "input_source_control": input_source_control,
         "input_source": input_source,
-        "output_mixer_control": output_control,
-        "output_level": parse_integer(field(form, "output_level"), "Output level", range(101)),
         "software_monitor": "software_monitor" in form,
-        "hardware_monitor_control": monitor_control,
-        "hardware_monitor_side": monitor_side,
-        "hardware_monitor_enabled": monitor_control_enabled,
     }
     return validate_saved_settings(settings)
 
 
-def apply_mixer_settings(settings: dict[str, object]) -> None:
-    for side, device_field, control_field, level_field in (
-        ("input", "capture_device", "input_mixer_control", "input_level"),
-        ("output", "playback_device", "output_mixer_control", "output_level"),
-    ):
-        control = settings[control_field]
-        if control:
-            card_id = alsa_card_id(str(settings[device_field]))
-            run_command(
-                ["amixer", "-c", card_id, "sset", str(control), f"{settings[level_field]}%"]
-            )
-            print(f"Applied {side} mixer level on {card_id}:{control}.", flush=True)
-
+def apply_capture_source(settings: dict[str, object]) -> None:
     if settings["input_source_control"]:
         try:
             set_capture_source(
@@ -429,20 +371,6 @@ def apply_mixer_settings(settings: dict[str, object]) -> None:
             )
         except AudioSettingsError as exc:
             raise WebConfigurationError(str(exc)) from exc
-
-    monitor_control = settings["hardware_monitor_control"]
-    if monitor_control:
-        device_field = (
-            "capture_device"
-            if settings["hardware_monitor_side"] == "capture"
-            else "playback_device"
-        )
-        card_id = alsa_card_id(str(settings[device_field]))
-        monitor_state = "on" if settings["hardware_monitor_enabled"] else "off"
-        run_command(
-            ["amixer", "-c", card_id, "sset", str(monitor_control), monitor_state]
-        )
-        print(f"Set hardware monitor {card_id}:{monitor_control} {monitor_state}.", flush=True)
 
 
 def jack_startup_error(message: str) -> WebConfigurationError:
@@ -502,11 +430,11 @@ def restart_audio_service() -> None:
             raise WebConfigurationError(f"Could not check JACK audio ports: {exc}") from exc
         if ports.returncode == 0:
             available_ports = set(ports.stdout.splitlines())
-            if {"system:capture_1", "system:playback_1"}.issubset(available_ports):
+            if REQUIRED_JACK_STEREO_PORTS.issubset(available_ports):
                 return
         if time.monotonic() >= deadline:
             failure = (
-                "JACK did not expose audio capture and playback ports within "
+                "JACK did not expose stereo audio capture and playback ports within "
                 f"{JACK_READY_TIMEOUT:g} seconds. The selected buffer size may not be "
                 "supported by this audio interface, ALSA driver, or JACK."
             )
@@ -671,14 +599,17 @@ def select_html(
 
 def sample_rate_detection_script(
     csrf_token: str,
-    capture_sources_by_device: dict[str, list[dict[str, object]]],
-    mixer_controls_by_device: dict[str, dict[str, list[dict[str, str]]]],
+    audio_cards_by_id: dict[str, dict[str, str]],
+    capture_sources_by_card: dict[str, list[dict[str, object]]],
 ) -> str:
     script = """<script>
 (() => {
     const xrunCount = document.getElementById("xrun-count");
     const xrunStatus = document.getElementById("xrun-status");
     const xrunReset = document.getElementById("xrun-reset");
+    const jackStatus = document.getElementById("jack-status");
+    const jackActionStatus = document.getElementById("jack-action-status");
+    const jackRestart = document.getElementById("jack-restart");
     const csrfToken = __CSRF_TOKEN__;
 
     async function updateXrunCount() {
@@ -732,26 +663,52 @@ def sample_rate_detection_script(
         if (!document.hidden) updateXrunCount();
     }, 5000);
 
+    jackRestart.addEventListener("click", async () => {
+        if (!window.confirm("Le redémarrage interrompt momentanément l’audio et peut couper les loops. Continuer ?")) {
+            return;
+        }
+        jackRestart.disabled = true;
+        jackActionStatus.className = "warning";
+        jackActionStatus.textContent = "Redémarrage de JACK en cours…";
+        try {
+            const body = new URLSearchParams({csrf_token: csrfToken});
+            const response = await fetch("/jack/restart", {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Le redémarrage de JACK a échoué.");
+            jackStatus.textContent = "active";
+            jackActionStatus.className = "success";
+            jackActionStatus.textContent = "JACK a redémarré et ses ports audio sont disponibles.";
+        } catch (error) {
+            jackStatus.textContent = "erreur";
+            jackActionStatus.className = "error";
+            jackActionStatus.textContent = error.message;
+        } finally {
+            jackRestart.disabled = false;
+        }
+    });
+
     const form = document.querySelector('form[action="/apply"]');
-    const capture = form.querySelector('[name="capture_device"]');
+    const audioCard = form.querySelector('[name="audio_card"]');
     const inputSource = form.querySelector('[name="input_source"]');
-    const inputMixer = form.querySelector('[name="input_mixer_control"]');
-    const playback = form.querySelector('[name="playback_device"]');
-    const outputMixer = form.querySelector('[name="output_mixer_control"]');
-    const inputChannels = form.querySelector('[name="input_channels"]');
-    const outputChannels = form.querySelector('[name="output_channels"]');
     const sampleRate = form.querySelector('[name="sample_rate"]');
+    const bufferSize = form.querySelector('[name="buffer_size"]');
+    const periods = form.querySelector('[name="periods"]');
     const status = document.getElementById("sample-rate-status");
+    const latency = document.getElementById("theoretical-latency");
     const applyButton = form.querySelector('button[type="submit"]');
-    const controls = [capture, playback, inputChannels, outputChannels];
-    const captureSourcesByDevice = __CAPTURE_SOURCES__;
-    const mixerControlsByDevice = __MIXER_CONTROLS__;
+    const controls = [audioCard];
+    const audioCardsById = __AUDIO_CARDS__;
+    const captureSourcesByCard = __CAPTURE_SOURCES__;
     let verifiedKey = "";
     let requestId = 0;
 
     function updateInputSources() {
         const previousValue = inputSource.value;
-        const options = captureSourcesByDevice[capture.value] || [];
+        const options = captureSourcesByCard[audioCard.value] || [];
         inputSource.replaceChildren();
         if (options.length === 0) {
             const option = document.createElement("option");
@@ -771,69 +728,44 @@ def sample_rate_detection_script(
             : (options.find(source => source.selected) || options[0]).value;
     }
 
-    function updateMixerControl(select, options, blankLabel) {
-        const previousValue = select.value;
-        select.replaceChildren();
-        const blank = document.createElement("option");
-        blank.value = "";
-        blank.textContent = blankLabel;
-        select.append(blank);
-        for (const control of options) {
-            const option = document.createElement("option");
-            option.value = control.value;
-            option.textContent = control.label;
-            select.append(option);
-        }
-        select.value = options.some(control => control.value === previousValue)
-            ? previousValue
-            : "";
-    }
-
-    function updateInputMixer() {
-        const options = mixerControlsByDevice[capture.value];
-        updateMixerControl(
-            inputMixer,
-            options ? options.input : [],
-            "Aucun contrôle sélectionné"
-        );
-    }
-
-    function updateOutputMixer() {
-        const options = mixerControlsByDevice[playback.value];
-        updateMixerControl(
-            outputMixer,
-            options ? options.output : [],
-            "Aucun contrôle sélectionné"
-        );
-    }
-
     function currentKey() {
-        return JSON.stringify([
-            capture.value,
-            playback.value,
-            inputChannels.value,
-            outputChannels.value
-        ]);
+        return audioCard.value;
     }
 
-    form.querySelectorAll('input[type="range"]').forEach(range => {
-        range.addEventListener("input", () => {
-            const output = range.previousElementSibling.querySelector("output");
-            if (output) output.value = `${range.value}%`;
-        });
-    });
+    function updateTheoreticalLatency() {
+        if (!audioCard.value || !verifiedKey || verifiedKey !== currentKey()) {
+            latency.textContent = "—";
+            return;
+        }
+        const rate = Number(sampleRate.value);
+        const frames = Number(bufferSize.value);
+        const periodCount = Number(periods.value);
+        if (!rate || !frames || !periodCount) {
+            latency.textContent = "—";
+            return;
+        }
+        const milliseconds = (frames * periodCount * 1000) / rate;
+        const formatted = new Intl.NumberFormat("fr-FR", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        }).format(milliseconds);
+        latency.textContent = formatted;
+    }
 
     async function detectSampleRates() {
         const key = currentKey();
         verifiedKey = "";
         requestId += 1;
         const currentRequest = requestId;
+        updateTheoreticalLatency();
 
-        if (!capture.value || !playback.value) {
+        const selectedCard = audioCardsById[audioCard.value];
+        if (!selectedCard) {
             sampleRate.disabled = true;
             applyButton.disabled = true;
             status.className = "warning";
-            status.textContent = "Sélectionnez une entrée et une sortie pour détecter les fréquences compatibles.";
+            status.textContent = "Sélectionnez une carte audio compatible pour détecter ses fréquences.";
+            updateTheoreticalLatency();
             return;
         }
 
@@ -841,15 +773,15 @@ def sample_rate_detection_script(
         sampleRate.disabled = true;
         applyButton.disabled = true;
         status.className = "warning";
-        status.textContent = "Détection ALSA en cours; JACK peut être brièvement arrêté puis relancé.";
+        status.textContent = "Détection ALSA stéréo en cours; JACK peut être brièvement arrêté puis relancé.";
 
         try {
             const body = new URLSearchParams({
                 csrf_token: csrfToken,
-                capture_device: capture.value,
-                playback_device: playback.value,
-                input_channels: inputChannels.value,
-                output_channels: outputChannels.value
+                capture_device: selectedCard.capture_device,
+                playback_device: selectedCard.playback_device,
+                input_channels: "2",
+                output_channels: "2"
             });
             const response = await fetch("/sample-rates", {
                 method: "POST",
@@ -871,6 +803,7 @@ def sample_rate_detection_script(
                 status.textContent =
                     `Aucune fréquence commune. Entrée: ${result.capture_rates.join(", ")} Hz. ` +
                     `Sortie: ${result.playback_rates.join(", ")} Hz.`;
+                updateTheoreticalLatency();
                 return;
             }
 
@@ -886,9 +819,10 @@ def sample_rate_detection_script(
             sampleRate.disabled = false;
             verifiedKey = key;
             status.className = "success";
-            status.textContent = `Fréquences communes détectées: ${result.rates
+            status.textContent = `Fréquences stéréo détectées: ${result.rates
                 .map(rate => `${new Intl.NumberFormat("fr-FR").format(rate)} Hz`)
                 .join(", ")}.`;
+            updateTheoreticalLatency();
         } catch (error) {
             if (currentRequest !== requestId) return;
             status.className = "error";
@@ -897,22 +831,18 @@ def sample_rate_detection_script(
             if (currentRequest === requestId) {
                 controls.forEach(control => { control.disabled = false; });
                 applyButton.disabled = !verifiedKey || verifiedKey !== currentKey();
+                updateTheoreticalLatency();
             }
         }
     }
 
-    capture.addEventListener("change", () => {
+    audioCard.addEventListener("change", () => {
         updateInputSources();
-        updateInputMixer();
         detectSampleRates();
     });
-    playback.addEventListener("change", () => {
-        updateOutputMixer();
-        detectSampleRates();
-    });
-    [inputChannels, outputChannels].forEach(
-        control => control.addEventListener("change", detectSampleRates)
-    );
+    sampleRate.addEventListener("change", updateTheoreticalLatency);
+    bufferSize.addEventListener("change", updateTheoreticalLatency);
+    periods.addEventListener("change", updateTheoreticalLatency);
     form.addEventListener("submit", event => {
         if (!verifiedKey || verifiedKey !== currentKey()) {
             event.preventDefault();
@@ -920,28 +850,25 @@ def sample_rate_detection_script(
         }
     });
 
-    if (capture.value && playback.value) {
+    if (audioCard.value) {
         updateInputSources();
-        updateInputMixer();
-        updateOutputMixer();
         detectSampleRates();
     } else {
         updateInputSources();
-        updateInputMixer();
-        updateOutputMixer();
         sampleRate.disabled = true;
         applyButton.disabled = true;
         status.className = "warning";
-        status.textContent = "Sélectionnez une entrée et une sortie pour détecter les fréquences compatibles.";
+        status.textContent = "Sélectionnez une carte audio compatible pour détecter ses fréquences.";
+        updateTheoreticalLatency();
     }
 })();
 </script>"""
-    source_json = json.dumps(capture_sources_by_device).replace("<", "\\u003c")
-    mixer_json = json.dumps(mixer_controls_by_device).replace("<", "\\u003c")
+    audio_cards_json = json.dumps(audio_cards_by_id).replace("<", "\\u003c")
+    source_json = json.dumps(capture_sources_by_card).replace("<", "\\u003c")
     return script.replace("__CSRF_TOKEN__", json.dumps(csrf_token)).replace(
-        "__CAPTURE_SOURCES__", source_json
+        "__AUDIO_CARDS__", audio_cards_json
     ).replace(
-        "__MIXER_CONTROLS__", mixer_json
+        "__CAPTURE_SOURCES__", source_json
     ).replace(
         "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
     )
@@ -957,18 +884,6 @@ def friendly_capture_source_label(source: str) -> str:
     return labels.get(source, source)
 
 
-def friendly_mixer_control_label(control: str, side: str) -> str:
-    labels = {
-        ("PCM", "capture"): "PCM — niveau de capture",
-        ("PCM", "playback"): "PCM — volume de lecture",
-        ("Monitor", "playback"): "Monitor — niveau de mixage ALSA",
-        ("PCM Playback Volume", "playback"): "PCM — volume de lecture",
-        ("Monitor Playback Volume", "playback"): "Monitor — niveau de mixage ALSA",
-        ("PCM Capture Volume", "capture"): "PCM — niveau de capture",
-    }
-    return labels.get((control, side), control)
-
-
 def render_page(
     devices: dict[str, object],
     settings: dict[str, object],
@@ -977,14 +892,19 @@ def render_page(
     error: str = "",
     available_sample_rates: list[int] | None = None,
 ) -> str:
-    capture_options = [
-        (str(device["alsa_name"]), str(device["label"]))
-        for device in devices["capture_devices"]
+    audio_cards = shared_audio_cards(
+        devices["capture_devices"], devices["playback_devices"]
+    )
+    audio_card_options = [
+        (card["card_id"], card["label"]) for card in audio_cards
     ]
-    playback_options = [
-        (str(device["alsa_name"]), str(device["label"]))
-        for device in devices["playback_devices"]
-    ]
+    audio_cards_by_id = {
+        card["card_id"]: {
+            "capture_device": card["capture_device"],
+            "playback_device": card["playback_device"],
+        }
+        for card in audio_cards
+    }
     capture_card = (
         alsa_card_id(str(settings["capture_device"]))
         if settings["capture_device"]
@@ -995,39 +915,14 @@ def render_page(
         if settings["playback_device"]
         else ""
     )
-    input_control_options = [
-        (control, friendly_mixer_control_label(control, "capture"))
-        for control in devices["capture_controls"].get(capture_card, [])
-    ]
-    output_control_options = [
-        (control, friendly_mixer_control_label(control, "playback"))
-        for control in devices["playback_controls"].get(playback_card, [])
-    ]
-    mixer_controls_by_device: dict[
-        str, dict[str, list[dict[str, str]]]
-    ] = {}
-    for side, device_list, card_controls in (
-        ("input", devices["capture_devices"], devices["capture_controls"]),
-        ("output", devices["playback_devices"], devices["playback_controls"]),
-    ):
-        for device in device_list:
-            device_name = str(device["alsa_name"])
-            card_id = str(device.get("card_id") or alsa_card_id(device_name))
-            mixer_controls_by_device.setdefault(
-                device_name, {"input": [], "output": []}
-            )[side] = [
-                {
-                    "value": control,
-                    "label": friendly_mixer_control_label(
-                        control, "capture" if side == "input" else "playback"
-                    ),
-                }
-                for control in card_controls.get(card_id, [])
-            ]
-    capture_sources_by_device: dict[str, list[dict[str, object]]] = {}
-    for device in devices["capture_devices"]:
-        device_name = str(device["alsa_name"])
-        card_id = str(device.get("card_id") or alsa_card_id(device_name))
+    selected_audio_card = (
+        capture_card
+        if capture_card == playback_card and capture_card in audio_cards_by_id
+        else ""
+    )
+    capture_sources_by_card: dict[str, list[dict[str, object]]] = {}
+    for card in audio_cards:
+        card_id = card["card_id"]
         choices = []
         controls = devices.get("capture_sources", {}).get(card_id, [])
         for control in controls:
@@ -1050,7 +945,7 @@ def render_page(
                         "selected": False,
                     }
                 )
-        if device_name == str(settings["capture_device"]):
+        if card_id == selected_audio_card:
             preferred = next(
                 (
                     choice
@@ -1066,46 +961,33 @@ def render_page(
             preferred = next((choice for choice in choices if choice["current"]), None)
         if preferred is not None:
             preferred["selected"] = True
-        capture_sources_by_device[device_name] = choices
+        capture_sources_by_card[card_id] = choices
     input_source_options = [
         (str(option["value"]), str(option["label"]))
-        for option in capture_sources_by_device.get(
-            str(settings["capture_device"]), []
-        )
+        for option in capture_sources_by_card.get(selected_audio_card, [])
     ]
     selected_input_source = next(
         (
             str(option["value"])
-            for option in capture_sources_by_device.get(
-                str(settings["capture_device"]), []
-            )
+            for option in capture_sources_by_card.get(selected_audio_card, [])
             if option["selected"]
         ),
         "",
     )
-    monitor_options = [
-        (
-            f"{item['side']}|{item['control']}",
-            f"{item['side']} card {item['card_id']}: {item['control']}",
-        )
-        for item in devices["hardware_monitor_controls"]
-    ]
-    saved_monitor = (
-        f"{settings['hardware_monitor_side']}|{settings['hardware_monitor_control']}"
-        if settings["hardware_monitor_control"]
-        else ""
-    )
-    monitor_side, monitor_control = (
-        saved_monitor.split("|", 1) if saved_monitor else ("capture", "")
-    )
-    monitor_options = [
-        (value, label) for value, label in monitor_options
-    ]
-    hardware_available = bool(monitor_options)
     sample_rates = (
         available_sample_rates
         if available_sample_rates is not None
         else tuple(sorted(SUPPORTED_SAMPLE_RATES))
+    )
+    initial_latency = theoretical_latency_ms(
+        int(settings["sample_rate"]),
+        int(settings["buffer_size"]),
+        int(settings["periods"]),
+    )
+    initial_latency_text = (
+        f"{initial_latency:.2f}".replace(".", ",")
+        if selected_audio_card
+        else "—"
     )
 
     def number_select(name: str, values: tuple[int, ...], current: object, labels: dict[int, str] | None = None) -> str:
@@ -1131,10 +1013,10 @@ def render_page(
 
     message_html = f'<p class="success">{html.escape(message)}</p>' if message else ""
     error_html = f'<pre class="error">{html.escape(error)}</pre>' if error else ""
-    if not devices["capture_devices"] or not devices["playback_devices"]:
+    if not audio_cards:
         no_device = (
-            "<p class=\"error\">Aucun périphérique ALSA de capture ou de lecture n’a été détecté. "
-            "Connectez l’interface audio puis rechargez cette page.</p>"
+            "<p class=\"error\">Aucune carte ALSA commune à l’entrée et à la sortie n’a été détectée. "
+            "Branchez une carte compatible stéréo, puis rechargez la page.</p>"
         )
     else:
         no_device = ""
@@ -1165,52 +1047,37 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <button id="xrun-reset" type="button" disabled>Réinitialiser</button>
 <small>Messages du journal JACK depuis le démarrage du web ou la dernière réinitialisation.</small>
 </section>
-<p>État du moteur JACK : <strong>{html.escape(service_status)}</strong></p>
+<p>État du moteur JACK : <strong id="jack-status">{html.escape(service_status)}</strong></p>
+<button id="jack-restart" type="button">Redémarrer JACK</button>
+<p id="jack-action-status" aria-live="polite"></p>
 {message_html}{error_html}{no_device}
 <p class="warning">La détection des fréquences arrête brièvement JACK et peut interrompre l’audio ou les loops; appliquer les réglages redémarre aussi JACK.</p>
 <form method="post" action="/apply">
 <input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">
-<fieldset><legend>Périphériques et canaux</legend>
-<label for="capture_device">Carte / entrée ALSA</label>
-{select_html("capture_device", capture_options, str(settings["capture_device"]), "Choisir l’entrée")}
+<fieldset><legend>Carte et entrée</legend>
+<label for="audio_card">Carte son</label>
+{select_html("audio_card", audio_card_options, selected_audio_card, "Choisir une carte son")}
 <label for="input_source">Source physique d’entrée</label>
 {select_html("input_source", input_source_options, selected_input_source, "Aucun sélecteur ALSA de source détecté")}
-<small>Ce choix provient du sélecteur exposé par le pilote. Sur la UX1 : Microphone, Line In, Guitar In ou Instrument + microphone.</small>
-<label for="playback_device">Carte / sortie ALSA</label>
-{select_html("playback_device", playback_options, str(settings["playback_device"]), "Choisir la sortie")}
-<small>Les jacks physiques (Line Out / Headphones) ne sont sélectionnables séparément que si le pilote ALSA les expose comme sorties distinctes.</small>
-<div class="row"><div><label>Entrée</label>{number_select("input_channels", (1, 2), settings["input_channels"], {1: "Mono (1 canal)", 2: "Stéréo (2 canaux)"})}</div>
-<div><label>Sortie</label>{number_select("output_channels", (1, 2), settings["output_channels"], {1: "Mono (1 canal)", 2: "Stéréo (2 canaux)"})}</div></div>
+<small>Les choix dépendent du pilote (par exemple Mic In, Line In ou Guitar In). La sortie utilise cette même carte; entrée et sortie JACK sont fixes en stéréo.</small>
 </fieldset>
 <fieldset><legend>JACK et latence</legend>
 <div class="row"><div><label>Fréquence</label>{number_select("sample_rate", tuple(sample_rates), settings["sample_rate"], {rate: f"{rate:,}".replace(",", " ") + " Hz" for rate in sample_rates})}</div>
 <div><label>Taille du buffer (frames)</label>{number_select("buffer_size", tuple(sorted(SUPPORTED_BUFFER_SIZES)), settings["buffer_size"])}</div></div>
 <p id="sample-rate-status" class="warning" aria-live="polite"></p>
-<label>Periods / buffer</label>{number_select("periods", (2, 3), settings["periods"])}
-<small>16 et 32 frames sont des réglages expérimentaux et peuvent ne pas être pris en charge. À l’application, JACK est vérifié; une erreur de démarrage affiche le journal du service. Même si JACK démarre, vérifiez l’absence de xruns avec votre interface.</small>
-</fieldset>
-<fieldset><legend>Niveaux ALSA (pas le choix des prises)</legend>
-<div class="row"><div><label>Contrôle de niveau d’entrée</label>{select_html("input_mixer_control", input_control_options, str(settings["input_mixer_control"]), "Aucun contrôle sélectionné")}
-<label>Niveau d’entrée: <output>{settings["input_level"]}%</output></label><input type="range" min="0" max="100" name="input_level" value="{settings["input_level"]}">
-<small>PCM/Monitor sont des contrôles de niveau ALSA, pas des entrées ou sorties physiques.</small></div>
-<div><label>Contrôle de niveau de sortie</label>{select_html("output_mixer_control", output_control_options, str(settings["output_mixer_control"]), "Aucun contrôle sélectionné")}
-<label>Niveau de sortie: <output>{settings["output_level"]}%</output></label><input type="range" min="0" max="100" name="output_level" value="{settings["output_level"]}">
-<small>PCM règle la lecture; Monitor règle le retour direct exposé par la carte.</small></div></div>
+<label>Périodes par buffer</label>{number_select("periods", (2, 3), settings["periods"])}
+<p>Latence estimée du buffer par sens : <strong id="theoretical-latency" aria-live="polite">{initial_latency_text}</strong> ms</p>
+<small>Estimation par sens : buffer × périodes / fréquence. Elle n’inclut pas les délais propres à l’interface, aux convertisseurs ou aux pilotes. Au redémarrage, JACK est vérifié; en cas d’échec, le journal du service est affiché.</small>
 </fieldset>
 <fieldset><legend>Monitoring direct</legend>
 <label><input type="checkbox" name="software_monitor" {"checked" if settings["software_monitor"] else ""}>
-Monitoring logiciel JACK (route les entrées directement vers les sorties, avec la latence du buffer)</label>
-<label>Contrôle matériel ALSA de monitoring</label>
-{select_html("hardware_monitor_target", monitor_options, saved_monitor, "Aucun interrupteur matériel détecté")}
-<label><input type="checkbox" name="hardware_monitor_enabled" {"checked" if settings["hardware_monitor_enabled"] else ""} {"disabled" if not hardware_available else ""}>
-Activer le contrôle matériel sélectionné (si la carte l’expose)</label>
-<small>Seuls les interrupteurs ALSA dont le nom contient « monitor » sont proposés. Aucun contrôle matériel non vérifié n’est supposé.</small>
+Monitoring logiciel JACK : relie les entrées stéréo aux sorties stéréo.</label>
 </fieldset>
 <button type="submit">Enregistrer et appliquer maintenant</button>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
 {sample_rate_detection_script(
-    csrf_token, capture_sources_by_device, mixer_controls_by_device
+    csrf_token, audio_cards_by_id, capture_sources_by_card
 )}
 </body></html>"""
 
@@ -1325,6 +1192,19 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/jack/restart":
+            try:
+                self.read_secure_form()
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            try:
+                restart_audio_service()
+            except WebConfigurationError as exc:
+                self.send_json(503, {"error": str(exc)})
+                return
+            self.send_json(200, {"status": "active"})
+            return
         if path == "/xruns/reset":
             try:
                 self.read_secure_form()
@@ -1376,7 +1256,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            apply_mixer_settings(settings)
+            apply_capture_source(settings)
             restart_audio_service()
         except WebConfigurationError as exc:
             token = secrets.token_urlsafe(24)
@@ -1406,10 +1286,10 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             capture_device = field(form, "capture_device")
             playback_device = field(form, "playback_device")
             input_channels = parse_integer(
-                field(form, "input_channels"), "Input channels", {1, 2}
+                field(form, "input_channels"), "Input channels", {2}
             )
             output_channels = parse_integer(
-                field(form, "output_channels"), "Output channels", {1, 2}
+                field(form, "output_channels"), "Output channels", {2}
             )
             devices = discover_audio()
             if capture_device not in {

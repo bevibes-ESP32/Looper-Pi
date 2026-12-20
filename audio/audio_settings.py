@@ -16,7 +16,6 @@ DEVICE_LINE = re.compile(
     r"^card\s+(\d+):\s+([A-Za-z0-9_-]+)\s+\[(.*?)\],\s*"
     r"device\s+(\d+):\s+(.*?)\s+\[(.*?)\]\s*$"
 )
-CONTROL_LINE = re.compile(r"^Simple mixer control '(.+)',\d+$")
 ALSA_DEVICE = re.compile(r"^(?:hw|plughw):CARD=([A-Za-z0-9_-]+),DEV=(\d+)$")
 SUPPORTED_SAMPLE_RATE_CANDIDATES = (
     8000,
@@ -37,8 +36,11 @@ SUPPORTED_SAMPLE_RATE_CANDIDATES = (
     384000,
 )
 SUPPORTED_SAMPLE_RATES = frozenset(SUPPORTED_SAMPLE_RATE_CANDIDATES)
-SUPPORTED_BUFFER_SIZES = frozenset((16, 32, 64, 128, 256, 512, 1024, 2048))
+SUPPORTED_BUFFER_SIZES = frozenset((64, 128, 256, 512, 1024, 2048))
 SUPPORTED_PERIOD_COUNTS = frozenset((2, 3))
+REQUIRED_JACK_STEREO_PORTS = frozenset(
+    ("system:capture_1", "system:capture_2", "system:playback_1", "system:playback_2")
+)
 
 
 class AudioSettingsError(RuntimeError):
@@ -269,17 +271,6 @@ def parse_alsa_devices(output: str) -> list[dict[str, Any]]:
     return devices
 
 
-def parse_simple_controls(output: str) -> list[str]:
-    controls = []
-    for line in output.splitlines():
-        match = CONTROL_LINE.match(line.strip())
-        if match:
-            name = match.group(1)
-            if name not in controls:
-                controls.append(name)
-    return controls
-
-
 def alsa_card_id(device_name: str) -> str:
     match = ALSA_DEVICE.fullmatch(device_name)
     if not match:
@@ -300,14 +291,7 @@ def validate_saved_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "sample_rate",
         "buffer_size",
         "periods",
-        "input_mixer_control",
-        "input_level",
-        "output_mixer_control",
-        "output_level",
         "software_monitor",
-        "hardware_monitor_control",
-        "hardware_monitor_side",
-        "hardware_monitor_enabled",
         "input_source_control",
         "input_source",
     }
@@ -319,38 +303,25 @@ def validate_saved_settings(settings: dict[str, Any]) -> dict[str, Any]:
         raise AudioSettingsError("Saved capture or playback device is not a valid ALSA hardware device.")
 
     integer_ranges = {
-        "input_channels": frozenset((1, 2)),
-        "output_channels": frozenset((1, 2)),
+        "input_channels": frozenset((2,)),
+        "output_channels": frozenset((2,)),
         "sample_rate": SUPPORTED_SAMPLE_RATES,
         "buffer_size": SUPPORTED_BUFFER_SIZES,
         "periods": SUPPORTED_PERIOD_COUNTS,
-        "input_level": frozenset(range(101)),
-        "output_level": frozenset(range(101)),
     }
     for field, allowed in integer_ranges.items():
         value = settings[field]
         if isinstance(value, bool) or not isinstance(value, int) or value not in allowed:
             raise AudioSettingsError(f"Saved {field} is outside the supported range.")
 
-    for field in (
-        "input_mixer_control",
-        "output_mixer_control",
-        "hardware_monitor_control",
-        "input_source_control",
-        "input_source",
-    ):
+    for field in ("input_source_control", "input_source"):
         value = settings[field]
         if value is not None and (not isinstance(value, str) or len(value) > 128 or "\x00" in value):
             raise AudioSettingsError(f"Saved {field} is invalid.")
     if bool(settings["input_source_control"]) != bool(settings["input_source"]):
         raise AudioSettingsError("Saved ALSA capture source is incomplete.")
-    if settings["hardware_monitor_side"] not in ("capture", "playback"):
-        raise AudioSettingsError("Saved hardware monitor device side is invalid.")
-    for field in ("software_monitor", "hardware_monitor_enabled"):
-        if not isinstance(settings[field], bool):
-            raise AudioSettingsError(f"Saved {field} must be a boolean.")
-    if settings["hardware_monitor_enabled"] and not settings["hardware_monitor_control"]:
-        raise AudioSettingsError("Hardware monitoring is enabled without an ALSA mixer switch.")
+    if not isinstance(settings["software_monitor"], bool):
+        raise AudioSettingsError("Saved software_monitor must be a boolean.")
     return settings
 
 

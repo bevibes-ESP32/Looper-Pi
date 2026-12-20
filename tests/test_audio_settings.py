@@ -191,7 +191,6 @@ class AudioSettingsTests(unittest.TestCase):
         with (
             mock.patch.object(web, "list_devices", side_effect=[devices, devices]),
             mock.patch.object(web, "run_command", side_effect=fake_run_command) as run_command,
-            mock.patch.object(web, "mixer_features", return_value=([], [])),
         ):
             discovered = web.discover_audio()
 
@@ -263,7 +262,8 @@ class WebConfigurationTests(unittest.TestCase):
             subprocess.CompletedProcess(
                 ["jack_lsp"],
                 0,
-                stdout="system:capture_1\nsystem:playback_1\n",
+                stdout="system:capture_1\nsystem:capture_2\n"
+                "system:playback_1\nsystem:playback_2\n",
                 stderr="",
             ),
         ]
@@ -290,7 +290,7 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertEqual(probe.call_count, 2)
         self.assertEqual(run_command.call_count, 3)
 
-    def test_rendered_page_starts_hardware_rate_detection(self):
+    def test_rendered_page_uses_one_stereo_card_and_exposes_restart(self):
         devices = {
             "capture_devices": [
                 {
@@ -308,8 +308,6 @@ class WebConfigurationTests(unittest.TestCase):
                 {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "label": "USB output"},
                 {"alsa_name": "hw:CARD=ALT,DEV=0", "card_id": "ALT", "label": "Alternate output"},
             ],
-            "capture_controls": {"USB": [], "ALT": ["Alt Capture Gain"]},
-            "playback_controls": {"USB": [], "ALT": ["Alt Playback Gain"]},
             "capture_sources": {
                 "USB": [
                     {
@@ -324,23 +322,30 @@ class WebConfigurationTests(unittest.TestCase):
                     }
                 ]
             },
-            "hardware_monitor_controls": [],
         }
 
         page = web.render_page(devices, valid_settings(), "csrf-token")
 
         self.assertIn('fetch("/sample-rates"', page)
-        self.assertIn('capture.addEventListener("change"', page)
+        self.assertIn('audioCard.addEventListener("change"', page)
         self.assertIn("Instrument (Guitar In)", page)
         self.assertIn("Line In", page)
-        self.assertIn("updateInputMixer", page)
-        self.assertIn("Alt Capture Gain", page)
-        self.assertIn("Alt Playback Gain", page)
+        self.assertIn('name="audio_card"', page)
+        self.assertIn('name="input_source"', page)
+        self.assertIn('id="jack-restart"', page)
+        self.assertIn('fetch("/jack/restart"', page)
+        self.assertIn('id="theoretical-latency"', page)
+        self.assertIn("(frames * periodCount * 1000) / rate", page)
+        self.assertNotIn('name="capture_device"', page)
+        self.assertNotIn('name="playback_device"', page)
+        self.assertNotIn('name="input_channels"', page)
+        self.assertNotIn('name="output_channels"', page)
+        self.assertNotIn("Niveaux ALSA", page)
+        self.assertNotIn("Contrôle matériel ALSA", page)
         self.assertIn('<script nonce="csrf-token">', page)
-        self.assertEqual(
-            web.friendly_mixer_control_label("PCM", "playback"),
-            "PCM — volume de lecture",
-        )
+        self.assertIn("16,00", page)
+        self.assertNotIn('value="16"', page)
+        self.assertNotIn('value="32"', page)
         self.assertIn('id="xrun-count"', page)
         self.assertIn('fetch("/xruns"', page)
         self.assertIn('fetch("/xruns/reset"', page)
@@ -419,7 +424,7 @@ class WebConfigurationTests(unittest.TestCase):
                 urlopen(invalid_request, timeout=2)
             self.assertEqual(raised.exception.code, 400)
 
-    def test_low_buffer_sizes_are_selectable_and_passed_to_jack(self):
+    def test_supported_buffer_sizes_are_selectable_and_low_values_are_rejected(self):
         devices = {
             "capture_devices": [
                 {
@@ -433,12 +438,9 @@ class WebConfigurationTests(unittest.TestCase):
                     "label": "USB output",
                 }
             ],
-            "capture_controls": {"USB": []},
-            "playback_controls": {"USB": []},
-            "hardware_monitor_controls": [],
         }
 
-        for buffer_size in (16, 32, 64):
+        for buffer_size in (64, 128, 256, 512, 1024, 2048):
             with self.subTest(buffer_size=buffer_size):
                 settings = valid_settings()
                 settings["buffer_size"] = buffer_size
@@ -449,8 +451,13 @@ class WebConfigurationTests(unittest.TestCase):
                     f'<option value="{buffer_size}" selected>{buffer_size}</option>',
                     page,
                 )
-                self.assertIn("16 et 32 frames sont des réglages expérimentaux", page)
                 self.assertEqual(command[command.index("-p") + 1], str(buffer_size))
+        for buffer_size in (16, 32):
+            settings = valid_settings()
+            settings["buffer_size"] = buffer_size
+            with self.subTest(buffer_size=buffer_size):
+                with self.assertRaises(audio_settings.AudioSettingsError):
+                    audio_settings.build_jack_command(settings)
 
     def test_audio_restart_reports_jack_startup_failure_and_service_log(self):
         subprocess_results = [
@@ -474,6 +481,28 @@ class WebConfigurationTests(unittest.TestCase):
 
         self.assertIn("selected buffer size may not be supported", str(raised.exception))
         self.assertIn("requested period size is not supported", str(raised.exception))
+
+    def test_audio_restart_rejects_jack_without_all_stereo_ports(self):
+        subprocess_results = [
+            subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
+            subprocess.CompletedProcess(
+                ["jack_lsp"],
+                0,
+                stdout="system:capture_1\nsystem:playback_1\n",
+                stderr="",
+            ),
+            subprocess.CompletedProcess(["journalctl"], 0, stdout="missing stereo ports", stderr=""),
+        ]
+        with (
+            mock.patch.object(web, "run_command"),
+            mock.patch.object(web, "JACK_READY_TIMEOUT", 0),
+            mock.patch.object(web.subprocess, "run", side_effect=subprocess_results),
+        ):
+            with self.assertRaises(web.WebConfigurationError) as raised:
+                web.restart_audio_service()
+
+        self.assertIn("stereo audio capture and playback ports", str(raised.exception))
+        self.assertIn("missing stereo ports", str(raised.exception))
 
     def test_audio_restart_command_error_includes_service_log(self):
         journal = subprocess.CompletedProcess(
@@ -506,38 +535,42 @@ class WebConfigurationTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(json.load(response), {"ok": True})
 
-    def test_mixer_controls_are_separated_by_capture_and_playback_capability(self):
-        mixer_details = {
-            "Capture": "Capabilities: cvolume cswitch\nCapture: 70% [70%]\n",
-            "Master": "Capabilities: pvolume pswitch\nPlayback: 80% [80%]\n",
-        }
+    def test_jack_restart_endpoint_requires_csrf_and_reports_success(self):
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"http://127.0.0.1:{server.server_port}"
 
-        def fake_run_command(arguments):
-            if arguments[-1] == "scontrols":
-                return subprocess.CompletedProcess(
-                    arguments,
-                    0,
-                    stdout="Simple mixer control 'Capture',0\n"
-                    "Simple mixer control 'Master',0\n",
-                    stderr="",
-                )
-            return subprocess.CompletedProcess(
-                arguments, 0, stdout=mixer_details[arguments[-1]], stderr=""
+        def post_restart(token):
+            return Request(
+                f"{base_url}/jack/restart",
+                data=urlencode({"csrf_token": token}).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=valid-token",
+                },
             )
 
-        with mock.patch.object(web, "run_command", side_effect=fake_run_command):
-            capture_controls, _ = web.mixer_features("USB", "capture")
-            playback_controls, _ = web.mixer_features("USB", "playback")
+        with mock.patch.object(web, "restart_audio_service") as restart:
+            with urlopen(post_restart("valid-token"), timeout=2) as response:
+                self.assertEqual(json.load(response), {"status": "active"})
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(post_restart("wrong-token"), timeout=2)
 
-        self.assertEqual(capture_controls, ["Capture"])
-        self.assertEqual(playback_controls, ["Master"])
+        self.assertEqual(raised.exception.code, 400)
+        restart.assert_called_once_with()
 
-    def test_parse_form_accepts_only_discovered_hardware_monitor(self):
+    def test_parse_form_maps_one_card_to_stereo_and_validates_input_source(self):
         devices = {
-            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0"}],
-            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0"}],
-            "capture_controls": {"USB": ["Capture"]},
-            "playback_controls": {"USB": ["Master"]},
+            "capture_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}
+            ],
+            "playback_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}
+            ],
             "capture_sources": {
                 "USB": [
                     {
@@ -552,37 +585,27 @@ class WebConfigurationTests(unittest.TestCase):
                     }
                 ]
             },
-            "hardware_monitor_controls": [
-                {"control": "Input Monitor", "side": "capture", "card_id": "USB"}
-            ],
         }
         form = {
-            "capture_device": ["hw:CARD=USB,DEV=0"],
-            "playback_device": ["hw:CARD=USB,DEV=0"],
-            "input_channels": ["1"],
-            "output_channels": ["2"],
+            "audio_card": ["USB"],
             "sample_rate": ["96000"],
             "buffer_size": ["512"],
             "periods": ["2"],
-            "input_mixer_control": ["Capture"],
-            "input_level": ["70"],
             "input_source": [
                 json.dumps(["PCM Capture Source", "Instrument"])
             ],
-            "output_mixer_control": ["Master"],
-            "output_level": ["80"],
             "software_monitor": ["on"],
-            "hardware_monitor_target": ["capture|Input Monitor"],
-            "hardware_monitor_enabled": ["on"],
         }
 
         settings = web.parse_form(form, devices)
 
-        self.assertEqual(settings["hardware_monitor_control"], "Input Monitor")
+        self.assertEqual(settings["capture_device"], "hw:CARD=USB,DEV=0")
+        self.assertEqual(settings["playback_device"], "hw:CARD=USB,DEV=0")
+        self.assertEqual(settings["input_channels"], 2)
+        self.assertEqual(settings["output_channels"], 2)
         self.assertEqual(settings["sample_rate"], 96000)
         self.assertEqual(settings["input_source_control"], "PCM Capture Source")
         self.assertEqual(settings["input_source"], "Instrument")
-        self.assertTrue(settings["hardware_monitor_enabled"])
         self.assertTrue(settings["software_monitor"])
 
         form["input_source"] = [
@@ -591,32 +614,51 @@ class WebConfigurationTests(unittest.TestCase):
         with self.assertRaises(web.WebConfigurationError):
             web.parse_form(form, devices)
 
-    def test_parse_form_rejects_hardware_monitor_not_discovered(self):
+    def test_shared_audio_cards_pair_matching_capture_and_playback_pcm(self):
+        captures = [
+            {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "device_number": 0},
+            {"alsa_name": "hw:CARD=USB,DEV=2", "card_id": "USB", "device_number": 2},
+            {"alsa_name": "hw:CARD=INPUT,DEV=0", "card_id": "INPUT", "device_number": 0},
+        ]
+        playbacks = [
+            {"alsa_name": "hw:CARD=USB,DEV=2", "card_id": "USB", "device_number": 2},
+            {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "device_number": 0},
+            {"alsa_name": "hw:CARD=OUTPUT,DEV=0", "card_id": "OUTPUT", "device_number": 0},
+        ]
+
+        cards = web.shared_audio_cards(captures, playbacks)
+
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["card_id"], "USB")
+        self.assertEqual(cards[0]["capture_device"], "hw:CARD=USB,DEV=0")
+        self.assertEqual(cards[0]["playback_device"], "hw:CARD=USB,DEV=0")
+
+    def test_parse_form_rejects_cards_without_both_capture_and_playback(self):
         devices = {
-            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0"}],
-            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0"}],
-            "capture_controls": {"USB": []},
-            "playback_controls": {"USB": []},
-            "hardware_monitor_controls": [],
+            "capture_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}
+            ],
+            "playback_devices": [
+                {"alsa_name": "hw:CARD=ALT,DEV=0", "card_id": "ALT"}
+            ],
         }
         form = {
-            "capture_device": ["hw:CARD=USB,DEV=0"],
-            "playback_device": ["hw:CARD=USB,DEV=0"],
-            "input_channels": ["1"],
-            "output_channels": ["2"],
+            "audio_card": ["USB"],
+            "input_source": [""],
             "sample_rate": ["44100"],
             "buffer_size": ["512"],
             "periods": ["2"],
-            "input_mixer_control": [""],
-            "input_level": ["100"],
-            "output_mixer_control": [""],
-            "output_level": ["100"],
-            "hardware_monitor_target": ["capture|Not Detected"],
-            "hardware_monitor_enabled": ["on"],
         }
 
         with self.assertRaises(web.WebConfigurationError):
             web.parse_form(form, devices)
+
+    def test_saved_settings_reject_mono_channel_counts(self):
+        settings = valid_settings()
+        settings["input_channels"] = 1
+
+        with self.assertRaises(audio_settings.AudioSettingsError):
+            audio_settings.validate_saved_settings(settings)
 
 
 def valid_settings():
@@ -628,16 +670,9 @@ def valid_settings():
         "sample_rate": 48000,
         "buffer_size": 256,
         "periods": 3,
-        "input_mixer_control": "Capture",
-        "input_level": 75,
         "input_source_control": "",
         "input_source": "",
-        "output_mixer_control": "Master",
-        "output_level": 80,
         "software_monitor": False,
-        "hardware_monitor_control": "",
-        "hardware_monitor_side": "capture",
-        "hardware_monitor_enabled": False,
     }
 
 

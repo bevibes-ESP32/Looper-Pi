@@ -94,39 +94,35 @@ validation échoue, le point de reprise antérieur est conservé.
 
 Après l'installation complète, ouvrez l'adresse affichée par l'installeur,
 généralement `http://<nom-du-Pi>.local/` (port 80). Avahi est utilisé pour le
-nom `.local`. La page permet de choisir entrée et sortie ALSA, la source physique quand le
-pilote l'expose (par exemple Mic In, Line In ou Instrument), mono/stéréo,
-fréquence, buffer/periods, niveaux ALSA disponibles et monitoring logiciel
-JACK ou contrôle matériel ALSA lorsqu'il est détecté. Les cartes sont affichées
-avec le fabricant/modèle donné par udev lorsqu'il existe, complété par le nom
-descriptif ALSA; l'identifiant technique utilisé par JACK reste interne. Les
-fréquences sont sondées via ALSA lorsque l'entrée, la sortie ou le nombre de
-canaux change. Le menu affiche les fréquences normalisées détectées en commun
-sur l'entrée et la sortie. Si JACK tourne, il est brièvement arrêté pour
-sonder les cartes puis relancé avec les réglages existants. Cette sonde teste
-une liste de fréquences audio usuelles; elle ne couvre pas nécessairement les
-fréquences non standard d'un matériel particulier. L'interruption de JACK
-peut aussi interrompre l'audio ou les loops en mémoire.
-Les contrôles de niveau ALSA tels que `PCM` ou `Monitor` règlent des volumes;
-ils ne sélectionnent pas des prises physiques. Les sorties Line Out et
-Headphones ne sont proposées séparément que si le pilote les expose comme
-périphériques ou sélecteurs distincts. Un changement de source ALSA est
-réappliqué au démarrage du service audio. Les menus de niveaux ALSA se
-rafraîchissent également lorsqu'une autre carte est sélectionnée.
+nom `.local`. La page permet de choisir une seule carte ALSA commune à la
+capture et à la lecture, puis la source physique d'entrée si le pilote l'expose
+(par exemple Mic In, Line In ou Instrument). Les cartes sont affichées avec le
+fabricant/modèle donné par udev lorsqu'il existe, complété par le nom ALSA;
+l'identifiant technique utilisé par JACK reste interne. L'entrée et la sortie
+sont fixes en stéréo, sans sélection mono ni choix de cartes séparées.
 
-Les tailles de buffer proposées (16, 32, 64, 128, 256, 512, 1024 et 2048
-frames) sont une liste fixe de valeurs acceptées par l'application; elles ne
-sont pas détectées automatiquement selon la carte son. 16 et 32 frames sont
-expérimentales et peuvent ne pas fonctionner sur certaines interfaces. À
-l'application, le site vérifie que JACK expose ses ports audio; en cas d'échec,
-il affiche le journal du service afin d'aider à identifier un problème de
-buffer, ALSA ou JACK. Ce contrôle de démarrage ne garantit pas une lecture sans
-xruns sous charge. À 48 kHz, 64 frames représentent environ 1,33 ms par
-période, pas la latence aller-retour.
-L'application enregistre les options dans `~/.config/looper-pi/audio.json` et
-redémarre le moteur JACK. Ce redémarrage peut interrompre l'audio et les loops;
-les réglages de niveau ne sont affichés que pour les contrôles réellement
-exposés par la carte.
+Les fréquences sont sondées via ALSA en stéréo pour la carte sélectionnée. Le
+menu affiche les fréquences usuelles acceptées par la capture et la lecture.
+Cette sonde peut interrompre momentanément JACK et les loops; elle ne couvre
+pas nécessairement les fréquences non standard d'un matériel particulier. La
+source physique ALSA sélectionnée est réappliquée au démarrage du service audio.
+
+Les tailles de buffer proposées sont 64, 128, 256, 512, 1024 et 2048 frames;
+16 et 32 frames sont exclus car ils provoquent des artefacts sur l'installation
+visée. Ces valeurs ne sont pas détectées automatiquement selon la carte son.
+La page estime la latence théorique JACK par sens avec
+`buffer × périodes / fréquence`. Cette estimation ne comprend pas les délais
+propres à l'interface, aux convertisseurs ou aux pilotes et n'est pas une
+mesure de latence aller-retour. À l'application, JACK est redémarré et vérifié
+pour confirmer que ses ports stéréo sont disponibles; en cas d'échec, le journal
+du service est affiché. La stabilité reste à tester avec l'interface réelle.
+
+Le monitoring logiciel relie les entrées stéréo aux sorties stéréo. Les
+réglages de niveau ALSA et le monitoring matériel ne sont pas exposés par cette
+page. Enregistrer et appliquer les réglages redémarre JACK; le bouton
+« Redémarrer JACK » relance la configuration actuellement enregistrée et
+vérifie la disponibilité de ses ports. Ces actions peuvent couper l'audio et
+interrompre les loops.
 
 La page affiche aussi un compteur réinitialisable des messages XRUN écrits par
 JACK dans le journal de `looper-pi-audio.service`. Il suit le journal de façon
@@ -142,5 +138,4 @@ root, et reçoit uniquement `CAP_NET_BIND_SERVICE` pour écouter sur le port 80.
 Il n'a pas d'authentification et est accessible sur le réseau local; gardez-le
 sur un réseau de confiance et **ne redirigez pas le port 80 vers Internet**.
 Le monitoring, les buffers stables et la latence doivent être testés avec
-l'interface audio réelle. Le choix de deux cartes ALSA distinctes pour
-l'entrée et la sortie peut aussi dépendre de leur synchronisation matérielle.
+l'interface audio réelle.

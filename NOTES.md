@@ -19,22 +19,24 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   `install-web.sh` sont implémentés et relançables.
 - L'audio comprend un configurateur web local, le démarrage de JACK depuis la
   configuration utilisateur et une unité systemd utilisateur.
-- Le configurateur propose les périphériques ALSA, les sources de capture
-  énumérées par le pilote, mono/stéréo, fréquence, buffer/periods, niveaux ALSA
-  disponibles et monitoring logiciel/matériel détecté; enregistrer la
-  configuration redémarre le service audio. La source sélectionnée est
-  réappliquée à chaque démarrage du service. Les contrôles de niveau sont
-  rafraîchis au changement de carte. Il écoute
+- Le configurateur propose une carte ALSA commune à la capture/lecture, la
+  source physique énumérée par le pilote, fréquence, buffer/periods et
+  monitoring logiciel. Capture et lecture sont toujours stéréo; les niveaux
+  ALSA et le monitoring matériel ne sont pas exposés. Enregistrer les réglages
+  ou utiliser le bouton de redémarrage relance le service audio. La source
+  sélectionnée est réappliquée à chaque démarrage du service. Il écoute
   sur le port 80 via un service système exécuté sous le compte de l'opérateur
   avec uniquement `CAP_NET_BIND_SERVICE`.
 - Les menus de cartes utilisent les noms de fabricant/modèle udev quand ils
   existent, avec un repli sur la description ALSA; les identifiants `hw:` ne
   sont pas affichés comme libellés.
-- Les tailles de buffer proposées sont une liste fixe (16, 32, 64, 128, 256,
-  512, 1024 et 2048 frames), pas une détection préalable de l'interface audio.
-  Après application, le configurateur vérifie que JACK expose ses ports et
-  affiche le journal du service si le démarrage échoue. La stabilité des
-  réglages bas reste à tester sur l'appareil cible.
+- Les tailles de buffer proposées sont une liste fixe (64, 128, 256, 512, 1024
+  et 2048 frames); 16 et 32 sont exclus après les artefacts constatés. Elles ne
+  sont pas détectées selon la carte. La latence théorique affichée est
+  `buffer × périodes / fréquence` par sens; elle ne mesure pas la latence
+  matérielle ni l'aller-retour. Après application ou redémarrage manuel, le
+  configurateur vérifie les ports stéréo et affiche le journal du service en
+  cas d'échec. La stabilité reste à tester sur l'appareil cible.
 - La page affiche un compteur réinitialisable des messages XRUN suivis en
   direct dans le journal utilisateur de `looper-pi-audio.service`. Le suivi
   attend les nouvelles entrées du journal sans client JACK ni interrogation
@@ -42,11 +44,11 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   la page est visible. Le total est en mémoire, commence au démarrage du service
   web et n'est pas conservé si ce service redémarre. Les messages exacts et
   l'accès au journal restent à confirmer sur le Raspberry Pi.
-- Les fréquences normalisées sont testées via ALSA après sélection des cartes
-  entrée/sortie et des canaux; seules les fréquences communes sont proposées.
-  La sonde suspend brièvement JACK lorsqu'il tourne et le relance avec les
-  réglages existants. Les fréquences non standard ne font pas partie des
-  valeurs sondées.
+- Les fréquences normalisées sont testées via ALSA en stéréo sur la carte
+  commune sélectionnée; seules les fréquences acceptées par capture et lecture
+  sont proposées. La sonde suspend brièvement JACK lorsqu'il tourne et le
+  relance avec les réglages existants. Les fréquences non standard ne font pas
+  partie des valeurs sondées.
 - Le transport, SooperLooper et Hydrogen sont installés, mais leurs services,
   contrôles et comportements synchronisés ne sont pas encore implémentés ni
   validés sur le Pi.
