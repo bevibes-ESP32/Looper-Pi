@@ -32,6 +32,11 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   Après application, le configurateur vérifie que JACK expose ses ports et
   affiche le journal du service si le démarrage échoue. La stabilité des
   réglages bas reste à tester sur l'appareil cible.
+- Les fréquences normalisées sont testées via ALSA après sélection des cartes
+  entrée/sortie et des canaux; seules les fréquences communes sont proposées.
+  La sonde suspend brièvement JACK lorsqu'il tourne et le relance avec les
+  réglages existants. Les fréquences non standard ne font pas partie des
+  valeurs sondées.
 - Le transport, SooperLooper et Hydrogen sont installés, mais leurs services,
   contrôles et comportements synchronisés ne sont pas encore implémentés ni
   validés sur le Pi.

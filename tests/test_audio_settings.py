@@ -1,3 +1,4 @@
+import ctypes
 import json
 import subprocess
 import sys
@@ -5,6 +6,7 @@ import threading
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.request import urlopen
 from unittest import mock
 
@@ -18,6 +20,47 @@ import web
 
 
 class AudioSettingsTests(unittest.TestCase):
+    def test_probe_alsa_sample_rates_uses_channels_and_supported_hardware_rates(self):
+        class FakeFunction:
+            def __init__(self, callback):
+                self.callback = callback
+
+            def __call__(self, *arguments):
+                return self.callback(*arguments)
+
+        def assign_pointer(pointer, value):
+            ctypes.cast(pointer, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(value)
+            return 0
+
+        library = SimpleNamespace(
+            snd_pcm_open=FakeFunction(lambda pointer, *_: assign_pointer(pointer, 1)),
+            snd_pcm_hw_params_malloc=FakeFunction(
+                lambda pointer: assign_pointer(pointer, 2)
+            ),
+            snd_pcm_hw_params_any=FakeFunction(lambda *_: 0),
+            snd_pcm_hw_params_set_channels=FakeFunction(
+                lambda _pcm, _params, channels: 0 if channels == 2 else -22
+            ),
+            snd_pcm_hw_params_test_rate=FakeFunction(
+                lambda _pcm, _params, rate, _direction: 0
+                if rate in (44100, 96000)
+                else -22
+            ),
+            snd_pcm_hw_params_free=FakeFunction(lambda *_: None),
+            snd_pcm_close=FakeFunction(lambda *_: 0),
+            snd_strerror=FakeFunction(lambda _error: b"unsupported"),
+        )
+
+        with (
+            mock.patch.object(audio_settings.ctypes.util, "find_library", return_value="libasound.so.2"),
+            mock.patch.object(audio_settings.ctypes, "CDLL", return_value=library),
+        ):
+            rates = audio_settings.probe_alsa_sample_rates(
+                "hw:CARD=USB,DEV=0", "capture", 2
+            )
+
+        self.assertEqual(rates, [44100, 96000])
+
     def test_parse_alsa_devices_extracts_card_and_device_ids(self):
         devices = audio_settings.parse_alsa_devices(
             "card 2: USB [USB Audio], device 0: USB Audio [USB Audio #0]\n"
@@ -118,6 +161,59 @@ class AudioSettingsTests(unittest.TestCase):
 
 
 class WebConfigurationTests(unittest.TestCase):
+    def test_sample_rate_detection_probes_both_devices_and_returns_common_rates(self):
+        subprocess_results = [
+            subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
+            subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
+            subprocess.CompletedProcess(
+                ["jack_lsp"],
+                0,
+                stdout="system:capture_1\nsystem:playback_1\n",
+                stderr="",
+            ),
+        ]
+        with (
+            mock.patch.object(web, "SAMPLE_RATE_CACHE", {}),
+            mock.patch.object(web, "run_command") as run_command,
+            mock.patch.object(
+                web,
+                "probe_alsa_sample_rates",
+                side_effect=[[44100, 48000, 96000], [44100, 88200, 96000]],
+            ) as probe,
+            mock.patch.object(web.subprocess, "run", side_effect=subprocess_results),
+        ):
+            result = web.detect_common_sample_rates(
+                "hw:CARD=USB,DEV=0",
+                "hw:CARD=USB,DEV=0",
+                2,
+                2,
+            )
+
+        self.assertEqual(result["capture_rates"], [44100, 48000, 96000])
+        self.assertEqual(result["playback_rates"], [44100, 88200, 96000])
+        self.assertEqual(result["rates"], [44100, 96000])
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(run_command.call_count, 3)
+
+    def test_rendered_page_starts_hardware_rate_detection(self):
+        devices = {
+            "capture_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "label": "USB input"}
+            ],
+            "playback_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "label": "USB output"}
+            ],
+            "capture_controls": {"USB": []},
+            "playback_controls": {"USB": []},
+            "hardware_monitor_controls": [],
+        }
+
+        page = web.render_page(devices, valid_settings(), "csrf-token")
+
+        self.assertIn('fetch("/sample-rates"', page)
+        self.assertIn('addEventListener("change", detectSampleRates)', page)
+        self.assertIn('<script nonce="csrf-token">', page)
+
     def test_low_buffer_sizes_are_selectable_and_passed_to_jack(self):
         devices = {
             "capture_devices": [
@@ -246,7 +342,7 @@ class WebConfigurationTests(unittest.TestCase):
             "playback_device": ["hw:CARD=USB,DEV=0"],
             "input_channels": ["1"],
             "output_channels": ["2"],
-            "sample_rate": ["44100"],
+            "sample_rate": ["96000"],
             "buffer_size": ["512"],
             "periods": ["2"],
             "input_mixer_control": ["Capture"],
@@ -261,6 +357,7 @@ class WebConfigurationTests(unittest.TestCase):
         settings = web.parse_form(form, devices)
 
         self.assertEqual(settings["hardware_monitor_control"], "Input Monitor")
+        self.assertEqual(settings["sample_rate"], 96000)
         self.assertTrue(settings["hardware_monitor_enabled"])
         self.assertTrue(settings["software_monitor"])
 

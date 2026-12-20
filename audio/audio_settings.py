@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import json
 import os
 import re
@@ -15,13 +17,110 @@ DEVICE_LINE = re.compile(
 )
 CONTROL_LINE = re.compile(r"^Simple mixer control '(.+)',\d+$")
 ALSA_DEVICE = re.compile(r"^(?:hw|plughw):CARD=([A-Za-z0-9_-]+),DEV=(\d+)$")
-SUPPORTED_SAMPLE_RATES = frozenset((44100, 48000))
+SUPPORTED_SAMPLE_RATE_CANDIDATES = (
+    8000,
+    11025,
+    16000,
+    22050,
+    32000,
+    44100,
+    48000,
+    64000,
+    88200,
+    96000,
+    128000,
+    176400,
+    192000,
+    256000,
+    352800,
+    384000,
+)
+SUPPORTED_SAMPLE_RATES = frozenset(SUPPORTED_SAMPLE_RATE_CANDIDATES)
 SUPPORTED_BUFFER_SIZES = frozenset((16, 32, 64, 128, 256, 512, 1024, 2048))
 SUPPORTED_PERIOD_COUNTS = frozenset((2, 3))
 
 
 class AudioSettingsError(RuntimeError):
     """Raised when audio configuration is invalid or cannot be persisted."""
+
+
+def probe_alsa_sample_rates(device: str, direction: str, channels: int) -> list[int]:
+    if not ALSA_DEVICE.fullmatch(device):
+        raise AudioSettingsError(f"Unsupported ALSA device name: {device!r}")
+    if direction not in ("capture", "playback"):
+        raise AudioSettingsError(f"Unsupported ALSA stream direction: {direction!r}")
+    if channels not in (1, 2):
+        raise AudioSettingsError(f"Unsupported ALSA channel count: {channels!r}")
+
+    library_name = ctypes.util.find_library("asound")
+    if not library_name:
+        raise AudioSettingsError("ALSA library libasound could not be located.")
+    try:
+        library = ctypes.CDLL(library_name)
+    except OSError as exc:
+        raise AudioSettingsError(f"Could not load ALSA library {library_name}: {exc}") from exc
+
+    pcm_open = library.snd_pcm_open
+    pcm_open.argtypes = (
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_int,
+    )
+    pcm_open.restype = ctypes.c_int
+    params_malloc = library.snd_pcm_hw_params_malloc
+    params_malloc.argtypes = (ctypes.POINTER(ctypes.c_void_p),)
+    params_malloc.restype = ctypes.c_int
+    params_any = library.snd_pcm_hw_params_any
+    params_any.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    params_any.restype = ctypes.c_int
+    params_set_channels = library.snd_pcm_hw_params_set_channels
+    params_set_channels.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint)
+    params_set_channels.restype = ctypes.c_int
+    params_test_rate = library.snd_pcm_hw_params_test_rate
+    params_test_rate.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_int,
+    )
+    params_test_rate.restype = ctypes.c_int
+    params_free = library.snd_pcm_hw_params_free
+    params_free.argtypes = (ctypes.c_void_p,)
+    close_pcm = library.snd_pcm_close
+    close_pcm.argtypes = (ctypes.c_void_p,)
+    strerror = library.snd_strerror
+    strerror.argtypes = (ctypes.c_int,)
+    strerror.restype = ctypes.c_char_p
+
+    pcm = ctypes.c_void_p()
+    params = ctypes.c_void_p()
+    stream = 1 if direction == "capture" else 0
+
+    def check(result: int, operation: str) -> None:
+        if result < 0:
+            detail = strerror(result)
+            message = detail.decode("utf-8", errors="replace") if detail else str(result)
+            raise AudioSettingsError(f"ALSA {operation} failed for {device}: {message}")
+
+    try:
+        check(pcm_open(ctypes.byref(pcm), device.encode("ascii"), stream, 0), "open")
+        check(params_malloc(ctypes.byref(params)), "allocate hardware parameters")
+        check(params_any(pcm, params), "read hardware parameters")
+        check(
+            params_set_channels(pcm, params, channels),
+            f"select {channels} channel(s)",
+        )
+        return [
+            rate
+            for rate in SUPPORTED_SAMPLE_RATE_CANDIDATES
+            if params_test_rate(pcm, params, rate, 0) == 0
+        ]
+    finally:
+        if params.value:
+            params_free(params)
+        if pcm.value:
+            close_pcm(pcm)
 
 
 def parse_udev_properties(output: str) -> dict[str, str]:

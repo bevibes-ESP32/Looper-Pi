@@ -10,10 +10,12 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Collection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TypedDict
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "audio"))
@@ -21,11 +23,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "audio"))
 from audio_settings import (
     AudioSettingsError,
     SUPPORTED_BUFFER_SIZES,
+    SUPPORTED_SAMPLE_RATES,
     alsa_card_id,
     friendly_alsa_label,
     parse_alsa_devices,
     parse_simple_controls,
     parse_udev_properties,
+    probe_alsa_sample_rates,
     save_settings,
     settings_path,
     validate_saved_settings,
@@ -36,6 +40,12 @@ WEB_HOST = "0.0.0.0"
 WEB_PORT = 80
 JACK_READY_TIMEOUT = 15.0
 JACK_READY_POLL_INTERVAL = 0.25
+SAMPLE_RATE_CACHE_TTL = 300.0
+AUDIO_PROBE_LOCK = threading.Lock()
+SAMPLE_RATE_CACHE: dict[
+    tuple[str, str, int, int],
+    tuple[float, dict[str, tuple[int, ...]]],
+] = {}
 DEFAULT_SETTINGS = {
     "capture_device": "",
     "playback_device": "",
@@ -57,6 +67,13 @@ DEFAULT_SETTINGS = {
 
 class WebConfigurationError(RuntimeError):
     """Raised when a requested audio setting cannot be applied."""
+
+
+class SampleRateResult(TypedDict):
+    capture_rates: list[int]
+    playback_rates: list[int]
+    rates: list[int]
+    cached: bool
 
 
 def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
@@ -232,7 +249,9 @@ def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[s
         "playback_device": playback_device,
         "input_channels": parse_integer(field(form, "input_channels"), "Input channels", {1, 2}),
         "output_channels": parse_integer(field(form, "output_channels"), "Output channels", {1, 2}),
-        "sample_rate": parse_integer(field(form, "sample_rate"), "Sample rate", {44100, 48000}),
+        "sample_rate": parse_integer(
+            field(form, "sample_rate"), "Sample rate", SUPPORTED_SAMPLE_RATES
+        ),
         "buffer_size": parse_integer(
             field(form, "buffer_size"), "Buffer size", SUPPORTED_BUFFER_SIZES
         ),
@@ -346,6 +365,123 @@ def restart_audio_service() -> None:
         time.sleep(JACK_READY_POLL_INTERVAL)
 
 
+def sample_rate_cache_key(
+    capture_device: str,
+    playback_device: str,
+    input_channels: int,
+    output_channels: int,
+) -> tuple[str, str, int, int]:
+    return (capture_device, playback_device, input_channels, output_channels)
+
+
+def cached_sample_rates(
+    capture_device: str,
+    playback_device: str,
+    input_channels: int,
+    output_channels: int,
+) -> dict[str, list[int]] | None:
+    key = sample_rate_cache_key(
+        capture_device, playback_device, input_channels, output_channels
+    )
+    with AUDIO_PROBE_LOCK:
+        cached = SAMPLE_RATE_CACHE.get(key)
+        if cached is None:
+            return None
+        timestamp, stored_rates = cached
+        if time.monotonic() - timestamp > SAMPLE_RATE_CACHE_TTL:
+            del SAMPLE_RATE_CACHE[key]
+            return None
+        return {name: list(rates) for name, rates in stored_rates.items()}
+
+
+def detect_common_sample_rates(
+    capture_device: str,
+    playback_device: str,
+    input_channels: int,
+    output_channels: int,
+) -> SampleRateResult:
+    key = sample_rate_cache_key(
+        capture_device, playback_device, input_channels, output_channels
+    )
+    with AUDIO_PROBE_LOCK:
+        cached = SAMPLE_RATE_CACHE.get(key)
+        if cached is not None:
+            timestamp, stored_rates = cached
+            if time.monotonic() - timestamp <= SAMPLE_RATE_CACHE_TTL:
+                return SampleRateResult(
+                    capture_rates=list(stored_rates["capture_rates"]),
+                    playback_rates=list(stored_rates["playback_rates"]),
+                    rates=list(stored_rates["rates"]),
+                    cached=True,
+                )
+            del SAMPLE_RATE_CACHE[key]
+
+        try:
+            active = subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", "looper-pi-audio.service"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise WebConfigurationError(f"Could not check JACK before ALSA probing: {exc}") from exc
+        if active.returncode not in (0, 3):
+            raise WebConfigurationError(
+                f"Could not determine whether JACK is running: "
+                f"{active.stderr.strip() or active.stdout.strip() or active.returncode}"
+            )
+
+        jack_was_active = active.returncode == 0
+        if jack_was_active:
+            run_command(["systemctl", "--user", "stop", "looper-pi-audio.service"], timeout=20)
+
+        probe_error: AudioSettingsError | None = None
+        capture_rates: list[int] = []
+        playback_rates: list[int] = []
+        try:
+            capture_rates = probe_alsa_sample_rates(
+                capture_device, "capture", input_channels
+            )
+            playback_rates = probe_alsa_sample_rates(
+                playback_device, "playback", output_channels
+            )
+        except AudioSettingsError as exc:
+            probe_error = exc
+
+        restore_error: WebConfigurationError | None = None
+        if jack_was_active:
+            try:
+                restart_audio_service()
+            except WebConfigurationError as exc:
+                restore_error = exc
+
+        if probe_error:
+            message = f"ALSA sample-rate detection failed: {probe_error}"
+            if restore_error:
+                message += f"\nJACK could not be restored: {restore_error}"
+            raise WebConfigurationError(message) from probe_error
+        if restore_error:
+            raise restore_error
+
+        rates = sorted(set(capture_rates).intersection(playback_rates))
+        result = SampleRateResult(
+            capture_rates=capture_rates,
+            playback_rates=playback_rates,
+            rates=rates,
+            cached=False,
+        )
+        SAMPLE_RATE_CACHE[key] = (
+            time.monotonic(),
+            {
+                name: tuple(values)
+                for name, values in result.items()
+                if name != "cached"
+            },
+        )
+        return result
+
+
 def current_settings() -> tuple[dict[str, object], str | None]:
     path = settings_path()
     if not path.exists():
@@ -383,12 +519,146 @@ def select_html(
     return "".join(output)
 
 
+def sample_rate_detection_script(csrf_token: str) -> str:
+    script = """<script>
+(() => {
+    const form = document.querySelector('form[action="/apply"]');
+    const capture = form.querySelector('[name="capture_device"]');
+    const playback = form.querySelector('[name="playback_device"]');
+    const inputChannels = form.querySelector('[name="input_channels"]');
+    const outputChannels = form.querySelector('[name="output_channels"]');
+    const sampleRate = form.querySelector('[name="sample_rate"]');
+    const status = document.getElementById("sample-rate-status");
+    const applyButton = form.querySelector('button[type="submit"]');
+    const controls = [capture, playback, inputChannels, outputChannels];
+    const csrfToken = __CSRF_TOKEN__;
+    let verifiedKey = "";
+    let requestId = 0;
+
+    function currentKey() {
+        return JSON.stringify([
+            capture.value,
+            playback.value,
+            inputChannels.value,
+            outputChannels.value
+        ]);
+    }
+
+    form.querySelectorAll('input[type="range"]').forEach(range => {
+        range.addEventListener("input", () => {
+            const output = range.previousElementSibling.querySelector("output");
+            if (output) output.value = `${range.value}%`;
+        });
+    });
+
+    async function detectSampleRates() {
+        const key = currentKey();
+        verifiedKey = "";
+        requestId += 1;
+        const currentRequest = requestId;
+
+        if (!capture.value || !playback.value) {
+            sampleRate.disabled = true;
+            applyButton.disabled = true;
+            status.className = "warning";
+            status.textContent = "Sélectionnez une entrée et une sortie pour détecter les fréquences compatibles.";
+            return;
+        }
+
+        controls.forEach(control => { control.disabled = true; });
+        sampleRate.disabled = true;
+        applyButton.disabled = true;
+        status.className = "warning";
+        status.textContent = "Détection ALSA en cours; JACK peut être brièvement arrêté puis relancé.";
+
+        try {
+            const body = new URLSearchParams({
+                csrf_token: csrfToken,
+                capture_device: capture.value,
+                playback_device: playback.value,
+                input_channels: inputChannels.value,
+                output_channels: outputChannels.value
+            });
+            const response = await fetch("/sample-rates", {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (currentRequest !== requestId) return;
+            if (!response.ok) throw new Error(result.error || "La détection ALSA a échoué.");
+
+            const previousRate = sampleRate.value;
+            sampleRate.replaceChildren();
+            if (result.rates.length === 0) {
+                const option = document.createElement("option");
+                option.value = "";
+                option.textContent = "Aucune fréquence commune";
+                sampleRate.append(option);
+                status.className = "error";
+                status.textContent =
+                    `Aucune fréquence commune. Entrée: ${result.capture_rates.join(", ")} Hz. ` +
+                    `Sortie: ${result.playback_rates.join(", ")} Hz.`;
+                return;
+            }
+
+            for (const rate of result.rates) {
+                const option = document.createElement("option");
+                option.value = String(rate);
+                option.textContent = `${new Intl.NumberFormat("fr-FR").format(rate)} Hz`;
+                sampleRate.append(option);
+            }
+            sampleRate.value = result.rates.includes(Number(previousRate))
+                ? previousRate
+                : String(result.rates[0]);
+            sampleRate.disabled = false;
+            verifiedKey = key;
+            status.className = "success";
+            status.textContent = `Fréquences communes détectées: ${result.rates
+                .map(rate => `${new Intl.NumberFormat("fr-FR").format(rate)} Hz`)
+                .join(", ")}.`;
+        } catch (error) {
+            if (currentRequest !== requestId) return;
+            status.className = "error";
+            status.textContent = error.message;
+        } finally {
+            if (currentRequest === requestId) {
+                controls.forEach(control => { control.disabled = false; });
+                applyButton.disabled = !verifiedKey || verifiedKey !== currentKey();
+            }
+        }
+    }
+
+    controls.forEach(control => control.addEventListener("change", detectSampleRates));
+    form.addEventListener("submit", event => {
+        if (!verifiedKey || verifiedKey !== currentKey()) {
+            event.preventDefault();
+            detectSampleRates();
+        }
+    });
+
+    if (capture.value && playback.value) {
+        detectSampleRates();
+    } else {
+        sampleRate.disabled = true;
+        applyButton.disabled = true;
+        status.className = "warning";
+        status.textContent = "Sélectionnez une entrée et une sortie pour détecter les fréquences compatibles.";
+    }
+})();
+</script>"""
+    return script.replace("__CSRF_TOKEN__", json.dumps(csrf_token)).replace(
+        "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
+    )
+
+
 def render_page(
     devices: dict[str, object],
     settings: dict[str, object],
     csrf_token: str,
     message: str = "",
     error: str = "",
+    available_sample_rates: list[int] | None = None,
 ) -> str:
     capture_options = [
         (str(device["alsa_name"]), str(device["label"]))
@@ -435,6 +705,11 @@ def render_page(
         (value, label) for value, label in monitor_options
     ]
     hardware_available = bool(monitor_options)
+    sample_rates = (
+        available_sample_rates
+        if available_sample_rates is not None
+        else tuple(sorted(SUPPORTED_SAMPLE_RATES))
+    )
 
     def number_select(name: str, values: tuple[int, ...], current: object, labels: dict[int, str] | None = None) -> str:
         return select_html(
@@ -487,7 +762,7 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <h1>Looper Pi — configuration audio</h1>
 <p>État du moteur JACK : <strong>{html.escape(service_status)}</strong></p>
 {message_html}{error_html}{no_device}
-<p class="warning">Appliquer redémarre JACK et peut interrompre les loops actuellement en mémoire.</p>
+<p class="warning">La détection des fréquences arrête brièvement JACK et peut interrompre l’audio ou les loops; appliquer les réglages redémarre aussi JACK.</p>
 <form method="post" action="/apply">
 <input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">
 <fieldset><legend>Périphériques et canaux</legend>
@@ -499,17 +774,18 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <div><label>Sortie</label>{number_select("output_channels", (1, 2), settings["output_channels"], {1: "Mono (1 canal)", 2: "Stéréo (2 canaux)"})}</div></div>
 </fieldset>
 <fieldset><legend>JACK et latence</legend>
-<div class="row"><div><label>Fréquence</label>{number_select("sample_rate", (44100, 48000), settings["sample_rate"], {44100: "44 100 Hz", 48000: "48 000 Hz"})}</div>
+<div class="row"><div><label>Fréquence</label>{number_select("sample_rate", tuple(sample_rates), settings["sample_rate"], {rate: f"{rate:,}".replace(",", " ") + " Hz" for rate in sample_rates})}</div>
 <div><label>Taille du buffer (frames)</label>{number_select("buffer_size", tuple(sorted(SUPPORTED_BUFFER_SIZES)), settings["buffer_size"])}</div></div>
+<p id="sample-rate-status" class="warning" aria-live="polite"></p>
 <label>Periods / buffer</label>{number_select("periods", (2, 3), settings["periods"])}
 <small>16 et 32 frames sont des réglages expérimentaux et peuvent ne pas être pris en charge. À l’application, JACK est vérifié; une erreur de démarrage affiche le journal du service. Même si JACK démarre, vérifiez l’absence de xruns avec votre interface.</small>
 </fieldset>
 <fieldset><legend>Niveaux ALSA</legend>
 <div class="row"><div><label>Contrôle matériel d’entrée</label>{select_html("input_mixer_control", input_control_options, str(settings["input_mixer_control"]), "Aucun contrôle sélectionné")}
-<label>Niveau d’entrée: <output>{settings["input_level"]}%</output></label><input type="range" min="0" max="100" name="input_level" value="{settings["input_level"]}" oninput="this.previousElementSibling.querySelector('output').value=this.value+'%'">
+<label>Niveau d’entrée: <output>{settings["input_level"]}%</output></label><input type="range" min="0" max="100" name="input_level" value="{settings["input_level"]}">
 <small>Contrôles ALSA de la carte sélectionnée uniquement.</small></div>
 <div><label>Contrôle matériel de sortie</label>{select_html("output_mixer_control", output_control_options, str(settings["output_mixer_control"]), "Aucun contrôle sélectionné")}
-<label>Niveau de sortie: <output>{settings["output_level"]}%</output></label><input type="range" min="0" max="100" name="output_level" value="{settings["output_level"]}" oninput="this.previousElementSibling.querySelector('output').value=this.value+'%'">
+<label>Niveau de sortie: <output>{settings["output_level"]}%</output></label><input type="range" min="0" max="100" name="output_level" value="{settings["output_level"]}">
 <small>Les commandes réellement exposées varient selon l’interface audio.</small></div></div>
 </fieldset>
 <fieldset><legend>Monitoring direct</legend>
@@ -524,6 +800,7 @@ Activer le contrôle matériel sélectionné (si la carte l’expose)</label>
 <button type="submit">Enregistrer et appliquer maintenant</button>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
+{sample_rate_detection_script(csrf_token)}
 </body></html>"""
 
 
@@ -540,7 +817,16 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        script_policy = (
+            f"script-src 'nonce-{csrf_token}'"
+            if csrf_token
+            else "script-src 'none'"
+        )
+        self.send_header(
+            "Content-Security-Policy",
+            f"default-src 'self'; style-src 'unsafe-inline'; {script_policy}; "
+            "form-action 'self'; frame-ancestors 'none'",
+        )
         if csrf_token:
             self.send_header(
                 "Set-Cookie",
@@ -548,6 +834,36 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             )
         self.end_headers()
         self.wfile.write(body)
+
+    def send_json(self, status: int, data: dict[str, object]) -> None:
+        body = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_secure_form(self) -> dict[str, list[str]]:
+        origin = self.headers.get("Origin")
+        if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
+            raise WebConfigurationError("Cross-origin form submissions are not accepted.")
+        cookie = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        cookie_token = cookie.get("looper_pi_csrf")
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > MAX_POST_SIZE:
+            raise WebConfigurationError("Form body is empty or exceeds the size limit.")
+        body = self.rfile.read(length).decode("utf-8")
+        form = parse_qs(body, keep_blank_values=True, strict_parsing=True)
+        submitted_token = field(form, "csrf_token")
+        if cookie_token is None or not secrets.compare_digest(
+            submitted_token, cookie_token.value
+        ):
+            raise WebConfigurationError(
+                "Form security token is missing or expired; reload the page."
+            )
+        return form
 
     def load_page_data(self) -> tuple[dict[str, object], dict[str, object], str | None]:
         devices = discover_audio()
@@ -573,32 +889,53 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         except WebConfigurationError as exc:
             self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Audio indisponible</h1><pre>{html.escape(str(exc))}</pre>")
             return
+        sample_rates = None
+        if settings["capture_device"] and settings["playback_device"]:
+            cached_rates = cached_sample_rates(
+                str(settings["capture_device"]),
+                str(settings["playback_device"]),
+                int(settings["input_channels"]),
+                int(settings["output_channels"]),
+            )
+            if cached_rates is not None:
+                sample_rates = cached_rates["rates"]
         token = secrets.token_urlsafe(24)
-        page = render_page(devices, settings, token, error=settings_error or "")
+        page = render_page(
+            devices,
+            settings,
+            token,
+            error=settings_error or "",
+            available_sample_rates=sample_rates,
+        )
         self.send_html(200, page, token)
 
     def do_POST(self) -> None:
-        if urlsplit(self.path).path != "/apply":
+        path = urlsplit(self.path).path
+        if path == "/sample-rates":
+            self.do_sample_rate_probe()
+            return
+        if path != "/apply":
             self.send_error(404)
             return
+        available_sample_rates = None
         try:
-            origin = self.headers.get("Origin")
-            if origin and urlsplit(origin).netloc != self.headers.get("Host", ""):
-                raise WebConfigurationError("Cross-origin form submissions are not accepted.")
-            cookie = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
-            cookie_token = cookie.get("looper_pi_csrf")
-            length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > MAX_POST_SIZE:
-                raise WebConfigurationError("Form body is empty or exceeds the size limit.")
-            body = self.rfile.read(length).decode("utf-8")
-            form = parse_qs(body, keep_blank_values=True, strict_parsing=True)
-            submitted_token = field(form, "csrf_token")
-            if cookie_token is None or not secrets.compare_digest(
-                submitted_token, cookie_token.value
-            ):
-                raise WebConfigurationError("Form security token is missing or expired; reload the page.")
+            form = self.read_secure_form()
             devices = discover_audio()
             settings = parse_form(form, devices)
+            rate_result = detect_common_sample_rates(
+                str(settings["capture_device"]),
+                str(settings["playback_device"]),
+                int(settings["input_channels"]),
+                int(settings["output_channels"]),
+            )
+            available_sample_rates = rate_result["rates"]
+            if settings["sample_rate"] not in available_sample_rates:
+                capture_rates = ", ".join(str(rate) for rate in rate_result["capture_rates"])
+                playback_rates = ", ".join(str(rate) for rate in rate_result["playback_rates"])
+                raise WebConfigurationError(
+                    f"La fréquence {settings['sample_rate']} Hz n’est pas commune aux deux périphériques. "
+                    f"Entrée: {capture_rates or 'aucune'} Hz; sortie: {playback_rates or 'aucune'} Hz."
+                )
             saved_path = save_settings(settings)
             print(f"Saved audio settings to {saved_path}.", flush=True)
         except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
@@ -609,6 +946,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                     current,
                     secrets.token_urlsafe(24),
                     error=f"{exc}\n{settings_error or ''}".strip(),
+                    available_sample_rates=available_sample_rates,
                 )
                 self.send_html(400, page, page_token(page))
             except WebConfigurationError as discovery_error:
@@ -620,7 +958,13 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             restart_audio_service()
         except WebConfigurationError as exc:
             token = secrets.token_urlsafe(24)
-            page = render_page(devices, settings, token, error=f"Réglages enregistrés dans {saved_path}, mais leur application a échoué:\n{exc}")
+            page = render_page(
+                devices,
+                settings,
+                token,
+                error=f"Réglages enregistrés dans {saved_path}, mais leur application a échoué:\n{exc}",
+                available_sample_rates=available_sample_rates,
+            )
             self.send_html(503, page, token)
             return
 
@@ -630,8 +974,40 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             settings,
             token,
             message="Réglages enregistrés et moteur JACK redémarré avec succès.",
+            available_sample_rates=available_sample_rates,
         )
         self.send_html(200, page, token)
+
+    def do_sample_rate_probe(self) -> None:
+        try:
+            form = self.read_secure_form()
+            capture_device = field(form, "capture_device")
+            playback_device = field(form, "playback_device")
+            input_channels = parse_integer(
+                field(form, "input_channels"), "Input channels", {1, 2}
+            )
+            output_channels = parse_integer(
+                field(form, "output_channels"), "Output channels", {1, 2}
+            )
+            devices = discover_audio()
+            if capture_device not in {
+                str(device["alsa_name"]) for device in devices["capture_devices"]
+            }:
+                raise WebConfigurationError("Selected capture device is not currently available.")
+            if playback_device not in {
+                str(device["alsa_name"]) for device in devices["playback_devices"]
+            }:
+                raise WebConfigurationError("Selected playback device is not currently available.")
+            rates = detect_common_sample_rates(
+                capture_device,
+                playback_device,
+                input_channels,
+                output_channels,
+            )
+        except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
+            self.send_json(400, {"error": str(exc)})
+            return
+        self.send_json(200, rates)
 
 
 def page_token(page: str) -> str | None:

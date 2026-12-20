@@ -99,15 +99,23 @@ fréquence, buffer/periods, niveaux ALSA disponibles et monitoring logiciel
 JACK ou contrôle matériel ALSA lorsqu'il est détecté. Les cartes sont affichées
 avec le fabricant/modèle donné par udev lorsqu'il existe, complété par le nom
 descriptif ALSA; l'identifiant technique utilisé par JACK reste interne. Les
-tailles de buffer
-proposées (16, 32, 64, 128, 256, 512, 1024 et 2048 frames) sont une liste fixe de
-valeurs acceptées par l'application; elles ne sont pas détectées ni testées
-automatiquement selon la carte son. 16 et 32 frames sont expérimentales et
-peuvent ne pas fonctionner sur certaines interfaces. À l'application, le site
-vérifie que JACK expose ses ports audio; en cas d'échec, il affiche le journal
-du service afin d'aider à identifier un problème de buffer, ALSA ou JACK. Ce
-contrôle de démarrage ne garantit pas une lecture sans xruns sous charge. À
-48 kHz, 64 frames représentent environ 1,33 ms par période, pas la latence aller-retour.
+fréquences sont sondées via ALSA lorsque l'entrée, la sortie ou le nombre de
+canaux change. Le menu affiche les fréquences normalisées détectées en commun
+sur l'entrée et la sortie. Si JACK tourne, il est brièvement arrêté pour
+sonder les cartes puis relancé avec les réglages existants. Cette sonde teste
+une liste de fréquences audio usuelles; elle ne couvre pas nécessairement les
+fréquences non standard d'un matériel particulier. L'interruption de JACK
+peut aussi interrompre l'audio ou les loops en mémoire.
+
+Les tailles de buffer proposées (16, 32, 64, 128, 256, 512, 1024 et 2048
+frames) sont une liste fixe de valeurs acceptées par l'application; elles ne
+sont pas détectées automatiquement selon la carte son. 16 et 32 frames sont
+expérimentales et peuvent ne pas fonctionner sur certaines interfaces. À
+l'application, le site vérifie que JACK expose ses ports audio; en cas d'échec,
+il affiche le journal du service afin d'aider à identifier un problème de
+buffer, ALSA ou JACK. Ce contrôle de démarrage ne garantit pas une lecture sans
+xruns sous charge. À 48 kHz, 64 frames représentent environ 1,33 ms par
+période, pas la latence aller-retour.
 L'application enregistre les options dans `~/.config/looper-pi/audio.json` et
 redémarre le moteur JACK. Ce redémarrage peut interrompre l'audio et les loops;
 les réglages de niveau ne sont affichés que pour les contrôles réellement
