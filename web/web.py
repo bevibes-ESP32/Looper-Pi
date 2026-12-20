@@ -60,6 +60,7 @@ DEFAULT_SETTINGS = {
     "input_source_control": "",
     "input_source": "",
     "software_monitor": False,
+    "hardware_monitor_volumes": {},
 }
 
 
@@ -305,7 +306,11 @@ def theoretical_latency_ms(sample_rate: int, buffer_size: int, periods: int) -> 
     return buffer_size * periods * 1000 / sample_rate
 
 
-def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[str, object]:
+def parse_form(
+    form: dict[str, list[str]],
+    devices: dict[str, object],
+    hardware_monitor_volumes: dict[str, int] | None = None,
+) -> dict[str, object]:
     card_id = field(form, "audio_card")
     cards_by_id = {
         card["card_id"]: card
@@ -357,6 +362,7 @@ def parse_form(form: dict[str, list[str]], devices: dict[str, object]) -> dict[s
         "input_source_control": input_source_control,
         "input_source": input_source,
         "software_monitor": "software_monitor" in form,
+        "hardware_monitor_volumes": dict(hardware_monitor_volumes or {}),
     }
     return validate_saved_settings(settings)
 
@@ -1071,8 +1077,8 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 </fieldset>
 <fieldset><legend>Monitoring direct</legend>
 <label><input type="checkbox" name="software_monitor" {"checked" if settings["software_monitor"] else ""}>
-Monitoring logiciel JACK : relie les entrées stéréo aux sorties stéréo.</label>
-<small>Décochée, cette option retire ces connexions JACK. Si le signal reste audible, il peut provenir du monitoring matériel de la carte, indépendant de JACK.</small>
+Activer le monitoring direct.</label>
+<small>Cette case active ou retire les connexions stéréo JACK (avec la latence du buffer). Pour éviter un chemin parallèle sans latence, le service maintient « Monitor Playback Volume » à zéro si la carte l’expose; son niveau initial est conservé dans la configuration, sans être réactivé automatiquement.</small>
 </fieldset>
 <button type="submit">Enregistrer et appliquer maintenant</button>
 </form>
@@ -1224,7 +1230,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         try:
             form = self.read_secure_form()
             devices = discover_audio()
-            settings = parse_form(form, devices)
+            previous_settings, _ = current_settings()
+            settings = parse_form(
+                form,
+                devices,
+                previous_settings["hardware_monitor_volumes"],
+            )
             rate_result = detect_common_sample_rates(
                 str(settings["capture_device"]),
                 str(settings["playback_device"]),

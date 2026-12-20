@@ -31,6 +31,10 @@ class AudioSettingsTests(unittest.TestCase):
   ; Item #3 'Inst & Mic'
   : values=0
 """
+    MONITOR_VOLUME_CONTENTS = """numid=4,iface=MIXER,name='Monitor Playback Volume'
+  ; type=INTEGER,access=rw------,values=1,min=0,max=256,step=0
+  : values=255
+"""
 
     def test_parse_capture_source_controls_extracts_enum_items_and_current_value(self):
         controls = audio_settings.parse_capture_source_controls(
@@ -65,6 +69,34 @@ class AudioSettingsTests(unittest.TestCase):
             ["amixer", "-c", "PODStudioUX1", "cset", "numid=5", "2"],
         )
 
+    def test_parse_monitor_playback_volume_extracts_scalar_level_and_range(self):
+        control = audio_settings.parse_monitor_playback_volume(
+            self.MONITOR_VOLUME_CONTENTS
+        )
+
+        self.assertEqual(
+            control,
+            {"numid": 4, "value": 255, "min": 0, "max": 256},
+        )
+
+    def test_parse_monitor_playback_volume_returns_none_when_control_is_absent(self):
+        self.assertIsNone(
+            audio_settings.parse_monitor_playback_volume(self.CAPTURE_SOURCE_CONTENTS)
+        )
+
+    def test_set_monitor_playback_volume_uses_alsa_control_number(self):
+        with mock.patch.object(
+            audio_settings.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["amixer"], 0, stdout="", stderr=""),
+        ) as run:
+            audio_settings.set_monitor_playback_volume("PODStudioUX1", 4, 0)
+
+        self.assertEqual(
+            run.call_args.args[0],
+            ["amixer", "-c", "PODStudioUX1", "cset", "numid=4", "0"],
+        )
+
     def test_saved_settings_without_source_selector_remain_valid(self):
         settings = valid_settings()
         settings.pop("input_source_control")
@@ -92,6 +124,11 @@ class AudioSettingsTests(unittest.TestCase):
                 side_effect=lambda *args: calls.append(("source", args)),
             ),
             mock.patch.object(
+                run_audio,
+                "configure_hardware_monitor",
+                side_effect=lambda settings: calls.append(("hardware_monitor", settings)),
+            ),
+            mock.patch.object(
                 run_audio.subprocess,
                 "Popen",
                 side_effect=lambda command: calls.append(("jack", command)) or process,
@@ -105,11 +142,61 @@ class AudioSettingsTests(unittest.TestCase):
             self.assertEqual(run_audio.main(), 0)
 
         self.assertEqual(calls[0], ("source", ("USB", "PCM Capture Source", "Instrument")))
-        self.assertEqual(calls[1][0], "jack")
+        self.assertEqual(calls[1], ("hardware_monitor", settings))
+        self.assertEqual(calls[2][0], "jack")
         self.assertEqual(
-            calls[2],
+            calls[3],
             ("monitor", (process, False, 2, 2)),
         )
+
+    def test_disabled_hardware_monitor_saves_level_then_mutes_card(self):
+        settings = valid_settings()
+        settings["hardware_monitor_volumes"] = {}
+        with (
+            mock.patch.object(
+                run_audio,
+                "get_monitor_playback_volume",
+                return_value={"numid": 4, "value": 255, "min": 0, "max": 256},
+            ),
+            mock.patch.object(run_audio, "set_monitor_playback_volume") as set_volume,
+            mock.patch.object(run_audio, "save_settings") as save,
+        ):
+            run_audio.configure_hardware_monitor(settings)
+
+        self.assertEqual(settings["hardware_monitor_volumes"], {"USB": 255})
+        set_volume.assert_called_once_with("USB", 4, 0)
+        save.assert_called_once_with(settings)
+
+    def test_hardware_monitor_control_is_optional_for_other_cards(self):
+        settings = valid_settings()
+        with (
+            mock.patch.object(run_audio, "get_monitor_playback_volume", return_value=None),
+            mock.patch.object(run_audio, "set_monitor_playback_volume") as set_volume,
+            mock.patch.object(run_audio, "save_settings") as save,
+        ):
+            run_audio.configure_hardware_monitor(settings)
+
+        set_volume.assert_not_called()
+        save.assert_not_called()
+
+    def test_enabled_software_monitor_keeps_hardware_monitor_muted(self):
+        settings = valid_settings()
+        settings["software_monitor"] = True
+        settings["hardware_monitor_volumes"] = {"USB": 255}
+        with (
+            mock.patch.object(
+                run_audio,
+                "get_monitor_playback_volume",
+                return_value={"numid": 4, "value": 0, "min": 0, "max": 256},
+            ),
+            mock.patch.object(run_audio, "set_monitor_playback_volume") as set_volume,
+            mock.patch.object(run_audio, "save_settings") as save,
+        ):
+            run_audio.configure_hardware_monitor(settings)
+
+        self.assertEqual(settings["hardware_monitor_volumes"], {"USB": 255})
+        set_volume.assert_not_called()
+        save.assert_not_called()
 
     def test_software_monitor_enabled_connects_stereo_capture_ports(self):
         process = mock.Mock()
@@ -704,6 +791,13 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertEqual(settings["input_source_control"], "PCM Capture Source")
         self.assertEqual(settings["input_source"], "Instrument")
         self.assertTrue(settings["software_monitor"])
+        self.assertEqual(settings["hardware_monitor_volumes"], {})
+
+        preserved_settings = web.parse_form(form, devices, {"USB": 255})
+        self.assertEqual(
+            preserved_settings["hardware_monitor_volumes"],
+            {"USB": 255},
+        )
 
         form["input_source"] = [
             json.dumps(["PCM Capture Source", "Unlisted source"])
@@ -770,6 +864,7 @@ def valid_settings():
         "input_source_control": "",
         "input_source": "",
         "software_monitor": False,
+        "hardware_monitor_volumes": {},
     }
 
 

@@ -7,14 +7,18 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import Any
 
 from audio_settings import (
     AudioSettingsError,
     REQUIRED_JACK_STEREO_PORTS,
     alsa_card_id,
     build_jack_command,
+    get_monitor_playback_volume,
     load_settings,
+    save_settings,
     set_capture_source,
+    set_monitor_playback_volume,
 )
 
 
@@ -70,6 +74,42 @@ def jack_connections() -> set[tuple[str, str]]:
     return connections
 
 
+def configure_hardware_monitor(settings: dict[str, Any]) -> None:
+    card_id = alsa_card_id(str(settings["capture_device"]))
+    control = get_monitor_playback_volume(card_id)
+    if control is None:
+        print(
+            f"ALSA hardware monitor control is unavailable on {card_id}; "
+            "only JACK software monitoring can be controlled.",
+            flush=True,
+        )
+        return
+
+    saved_volumes = settings["hardware_monitor_volumes"]
+    current_volume = control["value"]
+    minimum = control["min"]
+
+    if minimum != 0:
+        raise AudioSettingsError(
+            f"ALSA hardware monitor on {card_id} cannot be safely muted because "
+            f"its volume range starts at {minimum}, not zero."
+        )
+    if card_id not in saved_volumes and current_volume > minimum:
+        saved_volumes[card_id] = current_volume
+        save_settings(settings)
+    if current_volume != minimum:
+        set_monitor_playback_volume(card_id, control["numid"], minimum)
+        print(
+            f"ALSA hardware monitoring muted on {card_id} for JACK-only monitoring.",
+            flush=True,
+        )
+    else:
+        print(
+            f"ALSA hardware monitoring already muted on {card_id} for JACK-only monitoring.",
+            flush=True,
+        )
+
+
 def configure_software_monitor(
     process: subprocess.Popen[bytes],
     enabled: bool,
@@ -123,6 +163,7 @@ def main() -> int:
                 settings["input_source_control"],
                 settings["input_source"],
             )
+        configure_hardware_monitor(settings)
         command = build_jack_command(settings, jackd)
         print("Starting JACK: " + " ".join(command), flush=True)
         process = subprocess.Popen(command)

@@ -77,6 +77,86 @@ def parse_capture_source_controls(output: str) -> list[dict[str, Any]]:
     return source_controls
 
 
+def parse_monitor_playback_volume(output: str) -> dict[str, int] | None:
+    for block in re.split(r"(?m)(?=^numid=\d+,)", output):
+        header = re.search(r"(?m)^numid=(\d+),.*?name='([^']+)'", block)
+        if not header or header.group(2) != "Monitor Playback Volume":
+            continue
+        details = re.search(
+            r"\btype=INTEGER,access=([^,;]+),values=(\d+),min=(-?\d+),max=(-?\d+)",
+            block,
+        )
+        current = re.search(r"(?m)^\s*:\s*values=(-?\d+)\s*$", block)
+        if (
+            not details
+            or not details.group(1).startswith("rw")
+            or details.group(2) != "1"
+            or not current
+        ):
+            raise AudioSettingsError(
+                "ALSA Monitor Playback Volume is not a writable scalar integer control."
+            )
+        control = {
+            "numid": int(header.group(1)),
+            "value": int(current.group(1)),
+            "min": int(details.group(3)),
+            "max": int(details.group(4)),
+        }
+        if (
+            control["min"] > control["max"]
+            or control["value"] < control["min"]
+            or control["value"] > control["max"]
+        ):
+            raise AudioSettingsError("ALSA Monitor Playback Volume reported an invalid range.")
+        return control
+    return None
+
+
+def get_monitor_playback_volume(card_id: str) -> dict[str, int] | None:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", card_id):
+        raise AudioSettingsError(f"Unsupported ALSA card ID: {card_id!r}")
+    try:
+        contents = subprocess.run(
+            ["amixer", "-c", card_id, "contents"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AudioSettingsError(
+            f"Could not inspect ALSA hardware monitoring control: {exc}"
+        ) from exc
+    if contents.returncode != 0:
+        detail = contents.stderr.strip() or contents.stdout.strip() or contents.returncode
+        raise AudioSettingsError(
+            f"Could not inspect ALSA hardware monitoring control: {detail}"
+        )
+    return parse_monitor_playback_volume(contents.stdout)
+
+
+def set_monitor_playback_volume(card_id: str, numid: int, value: int) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", card_id):
+        raise AudioSettingsError(f"Unsupported ALSA card ID: {card_id!r}")
+    if isinstance(numid, bool) or not isinstance(numid, int) or numid < 1:
+        raise AudioSettingsError("Invalid ALSA hardware monitoring control number.")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise AudioSettingsError("Invalid ALSA hardware monitoring volume.")
+    try:
+        result = subprocess.run(
+            ["amixer", "-c", card_id, "cset", f"numid={numid}", str(value)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AudioSettingsError(f"Could not set ALSA hardware monitoring volume: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or result.returncode
+        raise AudioSettingsError(f"Could not set ALSA hardware monitoring volume: {detail}")
+
+
 def set_capture_source(card_id: str, control: str, source: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", card_id):
         raise AudioSettingsError(f"Unsupported ALSA card ID: {card_id!r}")
@@ -283,6 +363,7 @@ def validate_saved_settings(settings: dict[str, Any]) -> dict[str, Any]:
         raise AudioSettingsError("Saved audio settings must be a JSON object.")
     settings.setdefault("input_source_control", "")
     settings.setdefault("input_source", "")
+    settings.setdefault("hardware_monitor_volumes", {})
     required = {
         "capture_device",
         "playback_device",
@@ -322,6 +403,19 @@ def validate_saved_settings(settings: dict[str, Any]) -> dict[str, Any]:
         raise AudioSettingsError("Saved ALSA capture source is incomplete.")
     if not isinstance(settings["software_monitor"], bool):
         raise AudioSettingsError("Saved software_monitor must be a boolean.")
+    monitor_volumes = settings["hardware_monitor_volumes"]
+    if not isinstance(monitor_volumes, dict):
+        raise AudioSettingsError("Saved hardware monitor volumes must be an object.")
+    for card_id, volume in monitor_volumes.items():
+        if not isinstance(card_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", card_id):
+            raise AudioSettingsError("Saved hardware monitor card ID is invalid.")
+        if (
+            isinstance(volume, bool)
+            or not isinstance(volume, int)
+            or volume < 0
+            or volume > 1_000_000
+        ):
+            raise AudioSettingsError("Saved hardware monitor volume is invalid.")
     return settings
 
 
