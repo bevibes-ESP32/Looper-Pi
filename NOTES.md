@@ -1,172 +1,858 @@
-# Looper Pi - exigences et état de reprise
+J'ai notamment étudié :
 
-## Objectif
+* `web/web.py` : serveur HTTP, API, génération HTML et JavaScript.
 
-Créer un looper autonome destiné à un
-Raspberry Pi 4 avec 2 Go de RAM et Raspberry Pi OS Lite. Le système combine
-JACK2, le transport JACK, SooperLooper, Hydrogen, MIDI sous Python et une
-interface web locale.
+* `audio/audio_settings.py` : configuration ALSA et JACK.
 
-Ce fichier décrit le comportement cible et distingue les composants déjà
-implémentés de ceux qui restent à vérifier sur l'appareil cible.
+* `audio/run_audio.py` : démarrage et configuration du moteur audio.
 
-## État actuel
+* `audio/transport_client.py` et `transport_protocol.py`.
 
-- `install-all.sh` télécharge, valide, met en cache et orchestre les modules,
-  avec reprise et option `--repair`.
-- Les modules `install-server.sh`, `install-audio.sh`,
-  `install-transport.sh`, `install-looper.sh`, `install-drummer.sh` et
-  `install-web.sh` sont implémentés et relançables.
-- L'audio comprend un configurateur web local, le démarrage de JACK depuis la
-  configuration utilisateur et une unité systemd utilisateur.
-- Le configurateur propose une carte ALSA commune à la capture/lecture, la
-  source physique énumérée par le pilote, fréquence, buffer/periods et
-  monitoring direct. Capture et lecture sont toujours stéréo; la case contrôle
-  les connexions capture->lecture JACK. Pour éviter un chemin parallèle sans
-  latence, le service maintient à zéro `Monitor Playback Volume` si la carte
-  l'expose et mémorise son niveau initial dans la configuration, sans le
-  réactiver automatiquement. Les cartes sans ce contrôle restent pilotées par
-  JACK uniquement. Enregistrer les réglages ou utiliser le bouton de
-  redémarrage relance le service audio. La source sélectionnée est réappliquée
-  à chaque démarrage du service. Il écoute
-  sur le port 80 via un service système exécuté sous le compte de l'opérateur
-  avec uniquement `CAP_NET_BIND_SERVICE`.
-- Les menus de cartes utilisent les noms de fabricant/modèle udev quand ils
-  existent, avec un repli sur la description ALSA; les identifiants `hw:` ne
-  sont pas affichés comme libellés.
-- Les tailles de buffer proposées sont une liste fixe (64, 128, 256, 512, 1024
-  et 2048 frames); 16 et 32 sont exclus après les artefacts constatés. Elles ne
-  sont pas détectées selon la carte. La latence théorique affichée est
-  `buffer × périodes / fréquence` par sens; elle ne mesure pas la latence
-  matérielle ni l'aller-retour. Après application ou redémarrage manuel, le
-  configurateur vérifie les ports stéréo et affiche le journal du service en
-  cas d'échec. La stabilité reste à tester sur l'appareil cible.
-- La page affiche un compteur réinitialisable des messages XRUN suivis en
-  direct dans le journal utilisateur de `looper-pi-audio.service`. Le suivi
-  attend les nouvelles entrées du journal sans client JACK ni interrogation
-  périodique; le navigateur actualise le compteur toutes les 5 secondes quand
-  la page est visible. Le total est en mémoire, commence au démarrage du service
-  web et n'est pas conservé si ce service redémarre. Les messages exacts et
-  l'accès au journal restent à confirmer sur le Raspberry Pi.
-- Les fréquences normalisées sont testées via ALSA en stéréo sur la carte
-  commune sélectionnée; seules les fréquences acceptées par capture et lecture
-  sont proposées. La sonde suspend brièvement JACK lorsqu'il tourne et le
-  relance avec les réglages existants. Les fréquences non standard ne font pas
-  partie des valeurs sondées.
-- Le transport dispose maintenant d'un maître timebase JACK persistant et d'une
-  socket Unix locale; la page audio propose Play/Stop, mesure, subdivisions,
-  tempo (120 BPM par défaut) et signatures rythmiques (4/4 par défaut). Play
-  repart de la frame zéro. Les changements de tempo/signature en lecture sont
-  appliqués à la mesure suivante; à l'arrêt, ils sont appliqués immédiatement.
-  Le service transport dépend de JACK audio uniquement et ne pilote ni ne
-  redémarre Hydrogen ou SooperLooper. Pour les signatures autres que /4, le
-  BPM désigne l'unité de note du dénominateur JACK (par exemple une croche en
-  6/8).
-- Le callback du maître timebase reste Python dans le cycle JACK, mais les
-  accès à `jack_position_t` passent directement par libjack avec l'alignement
-  natif de l'architecture; le layout CFFI compacté de `python3-jack-client`
-  est incompatible avec JACK sur ARM. Le GIL/ramasse-miettes Python ne garantit
-  pas le temps réel; l'absence de XRUN doit être mesurée sur le Pi aux buffers
-  utilisés. L'interface et les commandes transport restent à valider sur
-  matériel.
-- Hydrogen et SooperLooper sont installés, mais leurs services, commandes de
-  loops/Drummer et leur synchronisation réelle au transport ne sont pas encore
-  implémentés ni validés. Les ports et commandes MIDI Hydrogen doivent être
-  vérifiés sur la cible avant tout mapping.
-- Aucun résultat d'installation ou de test sur Raspberry Pi matériel n'est
-  revendiqué depuis le poste de développement.
+* `audio/transport_coordinator.py` : service de transport.
 
-## Comportement souhaité
+* `audio/sooperlooper_control.py` : communication OSC.
 
-- JACK2 fournit l'audio et constitue l'unique référence de tempo et de
-  position musicale.
-- `jack_transport` permet de démarrer et d'arrêter le transport et de suivre
-  tempo, temps et mesure. Il doit fonctionner indépendamment du Drummer et des
-  loops.
-- SooperLooper suit le transport JACK pour enregistrer et lire les loops.
-  Prévoir quatre loops indépendantes pour la première version, avec les actions
-  réellement prises en charge par la version installée.
-- Hydrogen fournit le Drummer et suit le même tempo et la même position JACK.
-  Démarrer le transport ne doit pas démarrer Hydrogen. Le bouton Play du
-  Drummer doit le faire rejoindre à une limite de mesure définie, lorsque le
-  transport tourne déjà.
-- Arrêter, mettre en sourdine ou redémarrer le Drummer ne doit pas arrêter le
-  transport JACK ni SooperLooper. La fin d'un morceau Hydrogen ne doit pas
-  arrêter le transport; le mode de lecture en boucle doit être configuré et
-  vérifié sur l'appareil cible.
-- L'interface web locale permet de voir l'état et de contrôler séparément
-  transport, loops et Drummer, notamment Play/Stop du transport et les
-  commandes Drummer. Les erreurs et les états arrêtés doivent être explicites.
-- Utiliser `mido` et `python-rtmidi` pour les entrées/sorties MIDI et le chemin
-  de commande du Drummer. Vérifier les ports et les commandes MIDI réellement
-  disponibles dans Hydrogen avant d'arrêter les mappings. Ne pas inventer de
-  protocole ni masquer un échec MIDI.
-- Priorité à la stabilité audio et à une latence faible sur le Pi 4 2 Go.
-  Configurer les permissions temps réel et JACK2 de façon ciblée, mesurer et
-  documenter les réglages effectifs; ne pas appliquer d'optimisations risquées
-  ou non mesurées.
-- Séparer les services systemd. Une défaillance du Drummer ou du web ne doit
-  pas arrêter le transport ou les loops. Le transport ne doit pas dépendre de
-  l'état de lecture d'Hydrogen.
-- La cible réseau par défaut est l'accès local. Ne pas exposer l'interface à
-  Internet ni désactiver largement les protections du système.
+* `audio/run_sooperlooper.py` : démarrage et routage du looper.
 
-## Installation modulaire
+* Les unités systemd et les tests associés.
 
-`install-all.sh` est l'orchestrateur d'amorçage. Il télécharge/valide les
-installateurs thématiques depuis la source du projet puis les exécute dans
-l'ordre de dépendance, avec journalisation, erreurs visibles et reprise sûre.
-Les composants prévus sont :
+Mon verdict : l'interface est déjà fonctionnelle et relativement bien structurée dans ses échanges avec les services, mais j'ai identifié un problème de conception important dans le cycle de vie audio, ainsi que plusieurs améliorations nécessaires avant de considérer l'ensemble comme robuste.
 
-1. `install-server.sh` : validation OS/matériel et prérequis communs.
-2. `install-audio.sh` : JACK2, permissions audio temps réel ciblées, runtime
-   de configuration et unité audio utilisateur. Les réglages de périphérique
-   sont choisis dans le configurateur web, pas supposés par l'installeur.
-3. `install-transport.sh` : installe/vérifie `jack_transport` et
-   `python3-jack-client`, déploie le maître timebase persistant et son service
-   utilisateur, indépendant des services Drummer/loops.
-4. `install-looper.sh` : SooperLooper depuis APT ou paquet Debian source
-   épinglé et vérifié par SHA-256 lorsqu'aucun paquet n'est disponible. Le
-   build adapte les callbacks OSC du moteur et des clients pour liblo 0.32+;
-   le service et les commandes de loops restent à implémenter.
-5. `install-drummer.sh` : Hydrogen, `hydrogen-data`, `mido` et
-   `python-rtmidi`; aucun mapping ni service Drummer n'est inventé.
-6. `install-web.sh` : configurateur audio et commandes transport sur le port
-   80, unité système non-root à capacité de bind minimale et Avahi.
+### 1\. Architecture actuelle
 
-Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
-installation. `install-all.sh` ne doit pas redémarrer le Pi automatiquement :
-il doit expliquer les étapes manuelles requises et attendre le choix de
-l'utilisateur. Détecter Raspberry Pi OS et le matériel visés; arrêter avec un
-diagnostic clair si l'environnement n'est pas pris en charge.
+Voici comment les différents composants communiquent.
 
-`install-all.sh` télécharge les modules depuis GitHub en HTTPS, les valide
-(fichier Bash non vide, shebang et syntaxe), les met en cache et reprend après
-la dernière étape réussie. `--only install-audio.sh` permet d'exécuter
-uniquement cette étape sans marquer les étapes précédentes comme terminées.
-Le mode complet installe les paquets et le configurateur indiqués ci-dessus,
-mais ne signifie pas que les intégrations Hydrogen/SooperLooper ou
-loops/Drummer sont terminées.
+Navigateur Web
 
-L'option `--repair` retélécharge et valide tous les modules, réinitialise le
-point de reprise seulement après validation, puis relance chaque installateur
-dans l'ordre. Elle ne désinstalle pas les composants au préalable. Si le
-téléchargement échoue, l'ancien point de reprise reste disponible.
+HTML · CSS · JavaScript · Fetch API
 
-Un module qui a terminé ses changements mais exige une déconnexion/reconnexion
-ou un redémarrage manuel peut renvoyer le code de sortie `75`. L'orchestrateur
-enregistre alors l'étape comme terminée, s'arrête sans redémarrer le Pi et
-reprend après cette étape à la prochaine exécution.
+HTTP · JSON · formulaires
 
-## Contraintes de développement
+web/web.py
 
-- Valider chaque comportement sur Raspberry Pi OS Lite et le matériel audio
-  réel avant de le déclarer fonctionnel.
-- Tester séparément la relation transport/SooperLooper et transport/Hydrogen,
-  y compris la fin du morceau Hydrogen, le mute et l'arrêt du Drummer.
-- Ne pas réintroduire automatiquement les anciennes fonctions, mappings MIDI,
-  BLE, UX1 ou réglages d'interface qui ne font pas partie des exigences
-  validées.
-- Mettre à jour `README.md` quand les commandes, les étapes d'installation ou
-  le comportement changent.
+ThreadingHTTPServer · API REST · validation · CSRF
 
+Audio
+
+audio_settings.py
+
+systemd
+
+run_audio.py
+
+JACK
+
+Transport
+
+transport_client.py
+
+Socket Unix
+
+transport_coordinator.py
+
+Looper
+
+sooperlooper_control.py
+
+OSC / UDP
+
+SooperLooper
+
+JACK2 — moteur audio central
+
+POD Studio UX1 · capture · lecture · routage
+
+Cette architecture possède une qualité fondamentale : le navigateur ne pilote pas directement JACK ou SooperLooper.
+
+Il passe par des interfaces Python intermédiaires qui valident les commandes.
+
+C'est une bonne décision. Elle permettra notamment de faire évoluer l'interface sans réécrire les moteurs audio.
+
+Cependant, les trois sous-systèmes ne sont pas encore suffisamment coordonnés dans leurs opérations de démarrage, d'arrêt et de redémarrage.
+
+### 2\. Problème critique : la simple ouverture de l'interface peut interrompre l'audio
+
+P0 — À corriger en priorité
+
+C'est la découverte la plus importante de cette revue.
+
+Dans `web/web.py`, la fonction JavaScript `detectSampleRates()` est appelée automatiquement lorsque la page se charge :
+
+```javascript
+if (audioCard.value) {
+    updateInputSources();
+    detectSampleRates();
+}
+```
+
+Cette fonction envoie une requête POST vers :
+
+```text
+/sample-rates
+```
+
+Le serveur appelle ensuite :
+
+```python
+detect_common_sample_rates(...)
+```
+
+Lorsque les fréquences ne sont pas présentes dans le cache, cette fonction :
+
+* Vérifie si JACK fonctionne.
+
+* Arrête `looper-pi-audio.service`.
+
+* Effectue les tests ALSA de capture et de lecture.
+
+* Redémarre le service audio.
+
+* Attend le retour des ports JACK.
+
+Or les services transport et SooperLooper possèdent des dépendances `PartOf=looper-pi-audio.service`.
+
+Cela signifie que leur cycle de vie suit également celui du service audio.
+
+Scénario problématique actuel
+
+* Tu joues avec le looper.
+
+* Tu ouvres l'interface Web depuis ton téléphone.
+
+* Le cache des fréquences est vide ou expiré.
+
+* Le serveur arrête JACK pour sonder ALSA.
+
+* Le transport et SooperLooper sont arrêtés par propagation systemd.
+
+* JACK redémarre, puis les services dépendants sont relancés.
+
+Interruption audio non souhaitée
+
+Les loops non sauvegardées risquent également d'être perdues : le lancement de SooperLooper ne configure pas de mécanisme de sauvegarde et de restauration de session.
+
+Le code prévient que la détection peut interrompre l'audio, mais ce n'est pas suffisant : l'opération est déclenchée automatiquement, sans intervention de l'utilisateur.
+
+### Ma correction recommandée
+
+Je modifierais le fonctionnement de cette manière :
+
+* Ne jamais arrêter JACK automatiquement à l'ouverture de la page.
+
+* Ne jamais effectuer de sondage ALSA silencieusement lors du chargement.
+
+* Afficher les fréquences déjà connues.
+
+* Ajouter un bouton explicite « Détecter les fréquences ».
+
+* Si JACK fonctionne, demander confirmation avant toute opération nécessitant son arrêt.
+
+* Afficher clairement que les loops peuvent être interrompues.
+
+* Empêcher toute opération audio concurrente pendant le sondage.
+
+C'est une correction que je considère indispensable.
+
+### 3\. Gestion du moteur audio et des réglages
+
+Fichier principal : `web/web.py`
+
+Le configurateur propose actuellement :
+
+* Détection des cartes ALSA.
+
+* Identification des modèles via udev.
+
+* Sélection de la source physique.
+
+* Fréquence d'échantillonnage.
+
+* Taille du buffer.
+
+* Nombre de périodes.
+
+* Monitoring logiciel.
+
+* Estimation de latence.
+
+La communication avec `audio_settings.py` est plutôt propre.
+
+### Ce qui est bien réalisé
+
+La validation des paramètres n'est pas laissée au navigateur.
+
+Le serveur vérifie notamment :
+
+* Que la carte est réellement disponible.
+
+* Que la carte possède entrée et sortie.
+
+* Que la fréquence est prise en charge.
+
+* Que les buffers appartiennent aux valeurs autorisées.
+
+* Que la source physique correspond à un contrôle ALSA existant.
+
+L'enregistrement utilise également une écriture temporaire suivie d'un remplacement atomique du fichier JSON.
+
+C'est une bonne pratique.
+
+### Problème : absence de verrou global sur les opérations audio
+
+Il existe `AUDIO_PROBE_LOCK`, qui protège les opérations de détection des fréquences.
+
+Mais il ne protège pas toutes les opérations susceptibles de modifier le moteur :
+
+* `/sample-rates`
+
+* `/jack/restart`
+
+* `/apply`
+
+Le serveur utilise `ThreadingHTTPServer`, donc plusieurs requêtes peuvent être traitées simultanément.
+
+On peut ainsi imaginer deux actions concurrentes :
+
+* Une détection arrête JACK.
+
+* Une autre requête demande son redémarrage.
+
+* Une troisième applique de nouveaux réglages.
+
+Les résultats peuvent devenir imprévisibles.
+
+### Ma recommandation
+
+Créer un gestionnaire centralisé du cycle de vie audio :
+
+```python
+class AudioLifecycleManager:
+    def probe_sample_rates(self):
+        ...
+
+    def apply_settings(self, settings):
+        ...
+
+    def restart_audio(self):
+        ...
+
+    def get_status(self):
+        ...
+```
+
+Toutes les opérations modifiant JACK passent par ce gestionnaire et un verrou commun.
+
+L'intérêt est de ne plus avoir plusieurs parties de `web.py` capables de manipuler indépendamment le service audio.
+
+### 4\. Interface du transport JACK
+
+Fichiers :
+
+* `web/web.py`
+
+* `audio/transport_client.py`
+
+* `audio/transport_protocol.py`
+
+* `audio/transport_coordinator.py`
+
+C'est une des parties les mieux conçues.
+
+### Fonctionnement actuel
+
+Le navigateur interroge :
+
+```text
+GET /transport/status
+```
+
+Le serveur Python utilise ensuite :
+
+```python
+request_transport("status")
+```
+
+Le client communique avec le service transport par une socket Unix :
+
+```text
+/run/user/UID/looper-pi-transport.sock
+```
+
+Les commandes sont :
+
+* `play`
+
+* `stop`
+
+* `set_settings`
+
+* `status`
+
+Le transport fonctionne indépendamment de l'interface Web.
+
+C'est exactement ce que je souhaite conserver.
+
+### Points positifs
+
+* Communication locale par socket Unix.
+
+* Réponses JSON structurées.
+
+* Validation du tempo et des signatures.
+
+* Délais d'attente.
+
+* Taille maximale des réponses.
+
+* Retour d'erreurs explicite.
+
+* Actualisation automatique de la position.
+
+* Rafraîchissement plus fréquent pendant la lecture.
+
+Le navigateur actualise la position toutes les 100 ms pendant la lecture et toutes les secondes à l'arrêt.
+
+C'est cohérent pour une timeline.
+
+### Problème 1 : commandes simultanées
+
+Dans le JavaScript, `sendCommand()` désactive Play et Stop, mais pas les champs Tempo et Signature.
+
+Les deux événements `change` peuvent donc déclencher plusieurs requêtes simultanément.
+
+Cela peut produire :
+
+* Des commandes qui arrivent dans un ordre différent de celui des modifications.
+
+* Un affichage temporairement incohérent.
+
+* Une réponse correspondant à une ancienne valeur alors qu'une nouvelle commande est déjà partie.
+
+Je recommande une file de commandes avec sérialisation des modifications de paramètres, accompagnée d'un debounce léger.
+
+### Problème 2 : état du moteur pas suffisamment centralisé
+
+L'interface sait si le transport répond, mais ne dispose pas d'une vue globale de la santé des services.
+
+Il faudrait distinguer :
+
+| Service      | Informations à afficher              |
+| ------------ | ------------------------------------ |
+| JACK         | Actif, arrêté, erreur                |
+| Transport    | Connecté, maître timebase disponible |
+| SooperLooper | Actif, nombre de loops               |
+| Web          | Connecté, fonctionnement normal      |
+
+Actuellement, le statut JACK est essentiellement lu lors de la génération de la page. Il n'est pas actualisé en permanence comme celui du transport.
+
+### Amélioration proposée
+
+Créer un endpoint :
+
+```text
+GET /system/status
+```
+
+Il retournerait un état global des services, sans démarrer de nouveau client JACK ni perturber le moteur audio.
+
+Cela donnerait à l'interface une véritable supervision du système.
+
+### 5\. Interface SooperLooper
+
+C'est le deuxième grand chantier.
+
+Fichiers :
+
+* `web/web.py`
+
+* `audio/sooperlooper_control.py`
+
+* `audio/run_sooperlooper.py`
+
+### Fonctionnement actuel
+
+L'interface interroge :
+
+```text
+GET /sooperlooper/status
+```
+
+Le serveur utilise :
+
+```python
+SooperLooperClient().status()
+```
+
+Le module Python :
+
+* Ouvre une socket UDP locale.
+
+* Envoie un ping OSC.
+
+* Récupère la version de SooperLooper.
+
+* Récupère le nombre de boucles.
+
+* Interroge huit paramètres pour chaque loop.
+
+* Reconstruit un état exploitable par le navigateur.
+
+C'est une bonne abstraction.
+
+Commandes actuellement disponibles
+
+Rec
+
+Enregistrement
+
+Play
+
+Reprise / démutage
+
+Overdub
+
+Superposition
+
+Mute
+
+Silence
+
+Effacer
+
+undo_all
+
+Volume
+
+0 à 100 % pour pouvoir augmenter le volume d'une boucle supérieure au volume d'enregistrement 
+
+Panoramique
+
+Gauche / droite
+
+Position
+
+Progression de lecture
+
+Quatre loops indépendantes, chacune disposant de ses propres contrôles.
+
+### Ce que j'apprécie
+
+La séparation entre la communication OSC et la logique Web est excellente.
+
+Le module `sooperlooper_control.py` :
+
+* Encode et décode les messages OSC.
+
+* Vérifie les valeurs numériques.
+
+* Contrôle les indices des loops.
+
+* Vérifie les réponses du moteur.
+
+* Gère les délais d'attente.
+
+* Évite de considérer une réponse OSC malformée comme valide.
+
+Les tests utilisent même un faux serveur SooperLooper pour vérifier les échanges.
+
+C'est une bonne approche pour tester sans avoir constamment le Raspberry Pi sous la main.
+
+### Problème 1 : Play n'est pas réellement une commande Play
+
+Dans `web.py`, on trouve :
+
+```python
+"play": "mute_off"
+```
+
+La commande appelée est donc `mute_off`.
+
+Elle permet de reprendre une loop muette, mais ce n'est pas une commande générique de démarrage de lecture.
+
+Je recommande de clarifier cette distinction dans l'interface.
+
+Il faudrait notamment vérifier les comportements lorsque la loop est :
+
+* Arrêtée.
+
+* Muette.
+
+* En lecture.
+
+* En attente d'une action quantifiée.
+
+### Problème 2 : Effacer utilise undo_all
+
+Le code associe :
+
+```python
+"clear": "undo_all"
+```
+
+Ce n'est pas suffisamment explicite pour une fonction présentée comme « Effacer ».
+
+Il faut vérifier précisément le comportement de `undo_all` sur SooperLooper 1.7.8 : annuler toutes les opérations n'est pas nécessairement équivalent à réinitialiser complètement une loop.
+
+Je recommande de distinguer visuellement :
+
+* Undo.
+
+* Redo.
+
+* Clear / Reset.
+
+Et de ne pas annoncer un effacement complet tant que son comportement n'est pas validé.
+
+### Problème 3 : accusé de réception des commandes
+
+Le client OSC envoie les commandes `hit` et `set`, mais ne reçoit pas de confirmation de leur exécution.
+
+Le serveur Web retourne ensuite :
+
+```json
+{
+  "status": "sent",
+  "message": "Commande envoyée à SooperLooper."
+}
+```
+
+Ce retour signifie que le paquet OSC a été envoyé, pas que le moteur a nécessairement exécuté l'action.
+
+Le navigateur actualise ensuite l'état, ce qui est une bonne chose, mais il faudrait aller plus loin.
+
+Je propose deux niveaux de confirmation :
+
+* Commande transmise.
+
+* Changement d'état effectivement observé.
+
+Cela évitera notamment de présenter une commande comme réussie si le moteur ne l'a pas exécutée.
+
+### Problème 4 : commandes simultanées entre les loops
+
+Le JavaScript possède un verrou `busy` global.
+
+C'est une bonne protection contre les commandes concurrentes, mais il ne désactive que le contrôle utilisé.
+
+Les autres boutons restent visuellement disponibles. Si l'utilisateur clique dessus pendant une commande, la nouvelle action est simplement ignorée.
+
+Je préfère :
+
+* Désactiver les commandes concernées pendant l'opération.
+
+* Afficher un état de traitement.
+
+* Réactiver les commandes après confirmation.
+
+* Conserver une actualisation d'état indépendante.
+
+### 6\. Monitoring des XRUN
+
+Cette fonctionnalité est intéressante et plutôt bien pensée.
+
+Le module `XrunCounter` utilise :
+
+```bash
+journalctl --user \
+  --unit=looper-pi-audio.service \
+  --follow \
+  --lines=0
+```
+
+Il suit les messages du journal JACK sans créer un client audio supplémentaire.
+
+L'interface actualise le compteur toutes les cinq secondes lorsque la page est visible.
+
+### Limites actuelles
+
+Le compteur :
+
+* Commence au démarrage du serveur Web.
+
+* Est réinitialisé au redémarrage du serveur.
+
+* Compte les messages identifiés par une expression régulière.
+
+* Ne constitue pas un compteur matériel indépendant.
+
+Je conserverais cette implémentation, mais j'ajouterais :
+
+* Une distinction entre XRUN de démarrage et XRUN en fonctionnement.
+
+* Une indication de la dernière occurrence.
+
+* Un historique des dernières erreurs.
+
+* Une corrélation avec la taille du buffer et la fréquence utilisées.
+
+Cela permettra d'évaluer réellement la stabilité du système sur le Pi 4.
+
+### 7\. Sécurité et robustesse du serveur Web
+
+Le serveur écoute sur :
+
+```python
+WEB_HOST = "0.0.0.0"
+WEB_PORT = 80
+```
+
+Il est donc accessible sur le réseau.
+
+### Points positifs
+
+J'ai relevé plusieurs protections :
+
+* Limitation de la taille des POST.
+
+* Vérification d'un jeton CSRF.
+
+* Comparaison sécurisée des jetons.
+
+* Cookie HttpOnly.
+
+* SameSite Strict.
+
+* Content Security Policy avec nonce.
+
+* Échappement HTML des messages d'erreur.
+
+* Exécution du serveur sous un compte utilisateur non-root.
+
+* Capacité système limitée à `CAP_NET_BIND_SERVICE`.
+
+C'est un travail sérieux pour une application locale.
+
+### Ce que je modifierais
+
+
+
+
+Pour un instrument autonome, je recommande à terme :
+
+* Une politique de sécurité documentée pour les commandes destructrices.
+
+Je conserverais le fonctionnement hors ligne et sans dépendance à un service cloud.
+
+### 8\. Organisation du code Web : une refonte serait utile
+
+C'est un problème de maintenabilité plus que de fonctionnement.
+
+`web/web.py` fait environ 75 Ko et 1 850 lignes.
+
+Il regroupe actuellement :
+
+* Le serveur HTTP.
+
+* La gestion des routes.
+
+* La validation des formulaires.
+
+* La supervision des XRUN.
+
+* Les commandes JACK.
+
+* Le contrôle SooperLooper.
+
+* Le transport.
+
+* La génération HTML.
+
+* Le CSS.
+
+* Trois blocs JavaScript importants.
+
+Cela devient difficile à maintenir.
+
+Je recommande cette organisation :
+
+Architecture Web cible
+
+web/
+
+Point d'entrée HTTP
+
+`app.py`
+
+routes/
+
+audio.py
+
+transport.py
+
+looper.py
+
+system.py
+
+services/
+
+audio_manager.py
+
+status_manager.py
+
+xrun_monitor.py
+
+templates/
+
+index.html
+
+components/
+
+static/
+
+css/
+
+js/
+
+Je ne propose pas de changer de framework.
+
+Le serveur HTTP Python actuel est suffisant pour notre Raspberry Pi. Il n'est pas nécessaire d'introduire Flask, Django ou Node.js uniquement pour mieux organiser le code.
+
+Il suffit de séparer les responsabilités.
+
+### 9\. Couverture des tests
+
+J'ai également examiné les tests existants.
+
+| Domaine                          | Couverture constatée           |
+| -------------------------------- | ------------------------------ |
+| Configuration audio              | Tests unitaires                |
+| Détection ALSA                   | Tests simulés                  |
+| Transport                        | Tests unitaires et socket      |
+| OSC SooperLooper                 | Serveur simulé                 |
+| Routes Web                       | Tests HTTP                     |
+| Installation                     | Tests des scripts              |
+| JavaScript navigateur            | Pas de tests dédiés identifiés |
+| Concurrence des opérations audio | À développer                   |
+| Tests sur matériel réel          | Non validés                    |
+
+Il faut reconnaître que le projet possède déjà de vrais tests d'intégration simulés.
+
+Je ne repartirais donc pas de zéro.
+
+En revanche, je créerais une suite spécifique aux interactions Web.
+
+Quelques scénarios indispensables :
+
+* Ouverture de la page avec JACK actif : aucun redémarrage.
+
+* Ouverture de la page avec SooperLooper actif : aucune interruption.
+
+* Détection des fréquences avec confirmation.
+
+* Deux requêtes simultanées de redémarrage : une seule opération exécutée.
+
+* Modification rapide du tempo : seule la dernière valeur demandée est appliquée.
+
+* Perte de connexion OSC : commandes désactivées et diagnostic affiché.
+
+* Arrêt de JACK : mise à jour cohérente de tous les statuts.
+
+* Redémarrage de JACK : retour confirmé de tous les services dépendants.
+
+### 10\. Plan de correction recommandé
+
+Voici l'ordre dans lequel je travaillerais.
+
+### Priorités de développement
+
+Phase 1 — Sécurité opérationnelle
+
+P0
+
+* Supprimer le sondage ALSA automatique à l'ouverture.
+
+* Ajouter une confirmation avant arrêt de JACK.
+
+* Centraliser les opérations audio dans AudioLifecycleManager.
+
+* Empêcher les opérations concurrentes.
+
+* Clarifier les risques de perte des loops.
+
+Phase 2 — Fiabilité des interactions
+
+P1
+
+* Sérialiser les commandes transport.
+
+* Clarifier Play, Mute, Undo et Clear.
+
+* Ajouter la confirmation d'exécution OSC.
+
+* Désactiver correctement les commandes indisponibles.
+
+* Créer un endpoint de supervision global.
+
+Phase 3 — Refactorisation
+
+P2
+
+* Séparer les routes HTTP.
+
+* Extraire le HTML et le JavaScript.
+
+* Créer les gestionnaires de services.
+
+* Uniformiser les réponses JSON.
+
+* Ajouter des tests JavaScript et de concurrence.
+
+Phase 4 — Évolution de l'interface
+
+P3
+
+* Supervision audio complète.
+
+* Meilleure visualisation des quatre loops.
+
+* Indicateurs de synchronisation.
+
+* Historique des erreurs et XRUN.
+
+* Préparation des futures fonctions Drummer et MIDI.
+
+### 11\. Mon avis final
+
+Je ne souhaite pas que nous remplacions tout ce qui existe.
+
+Le serveur Web actuel fait correctement son travail. Les interfaces Python sont globalement pertinentes et les communications avec JACK et SooperLooper sont suffisamment découplées pour constituer une bonne base.
+
+En revanche, je considère trois changements comme particulièrement importants :
+
+1
+
+Protéger le moteur audio
+
+L'interface ne doit jamais interrompre une session musicale simplement parce qu'on l'ouvre.
+
+2
+
+Centraliser la gestion des services
+
+Une seule couche doit décider quand JACK peut être arrêté, redémarré ou reconfiguré.
+
+3
+
+Fiabiliser les retours d'état
+
+Le navigateur doit afficher ce que les moteurs font réellement, pas simplement les commandes qui leur ont été envoyées.
+
+### Ce que je ferais maintenant
+
+Je commencerais par la phase 1, sans toucher au graphisme ni modifier le fonctionnement des boucles.
+
+Je te propose de faire réaliser à GitHub Copilot une première série de modifications très ciblées :
+
+* Corriger le sondage automatique des fréquences.
+
+* Créer `AudioLifecycleManager`.
+
+* Sécuriser les opérations concurrentes.
+
+* Ajouter les tests correspondants.
+
+* Mettre à jour le README et les NOTES.
+
+Nous pourrons ensuite valider chaque modification sur ton Raspberry Pi 4 avec la POD Studio UX1 avant de passer à la refactorisation.
+
+Mon objectif est simple : l'interface doit devenir une véritable console de pilotage de l'instrument, et non un élément susceptible de perturber son fonctionnement.
