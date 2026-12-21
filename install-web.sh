@@ -158,13 +158,16 @@ main() {
     download "web/static/sample-rates.js" "$TEMP_DIR/sample-rates.js"
     download "web/routes/__init__.py" "$TEMP_DIR/routes-init.py"
     download "web/routes/status_routes.py" "$TEMP_DIR/status_routes.py"
+    download "web/routes/sooperlooper_routes.py" "$TEMP_DIR/sooperlooper_routes.py"
+    download "web/routes/transport_routes.py" "$TEMP_DIR/transport_routes.py"
     download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service.template"
     [[ -s "$TEMP_DIR/web.py" && -s "$TEMP_DIR/audio_settings.py" &&
         -s "$TEMP_DIR/transport_client.py" && -s "$TEMP_DIR/transport_protocol.py" &&
         -s "$TEMP_DIR/sooperlooper_control.py" && -s "$TEMP_DIR/looper.css" &&
         -s "$TEMP_DIR/system-status.js" && -s "$TEMP_DIR/transport.js" &&
         -s "$TEMP_DIR/sooperlooper.js" && -s "$TEMP_DIR/sample-rates.js" &&
-        -s "$TEMP_DIR/routes-init.py" && -s "$TEMP_DIR/status_routes.py" ]] ||
+        -s "$TEMP_DIR/routes-init.py" && -s "$TEMP_DIR/status_routes.py" &&
+        -s "$TEMP_DIR/sooperlooper_routes.py" && -s "$TEMP_DIR/transport_routes.py" ]] ||
         fail "One or more downloaded web runtime files are empty."
     python3 -m py_compile "$TEMP_DIR/web.py" "$TEMP_DIR/sooperlooper_control.py" ||
         fail "The downloaded web or SooperLooper control runtime did not pass syntax validation."
@@ -173,6 +176,8 @@ main() {
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"
     install -m 0644 "$TEMP_DIR/routes-init.py" "$app_dir/web/routes/__init__.py"
     install -m 0644 "$TEMP_DIR/status_routes.py" "$app_dir/web/routes/status_routes.py"
+    install -m 0644 "$TEMP_DIR/sooperlooper_routes.py" "$app_dir/web/routes/sooperlooper_routes.py"
+    install -m 0644 "$TEMP_DIR/transport_routes.py" "$app_dir/web/routes/transport_routes.py"
     install -m 0644 "$TEMP_DIR/looper.css" "$app_dir/web/static/looper.css"
     install -m 0644 "$TEMP_DIR/system-status.js" "$app_dir/web/static/system-status.js"
     install -m 0644 "$TEMP_DIR/transport.js" "$app_dir/web/static/transport.js"

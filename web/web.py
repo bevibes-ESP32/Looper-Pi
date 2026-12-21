@@ -53,6 +53,8 @@ from sooperlooper_control import (
     SooperLooperValidationError,
 )
 from routes.status_routes import handle_status_get
+from routes.sooperlooper_routes import handle_post as handle_sooperlooper_post
+from routes.transport_routes import handle_post as handle_transport_post
 
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
@@ -1776,115 +1778,14 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
-        sooperlooper_match = re.fullmatch(
-            r"/sooperlooper/(\d+)/(record|play|overdub|mute|clear|volume|pan)",
+        if handle_sooperlooper_post(
+            self,
             path,
-        )
-        if sooperlooper_match:
-            try:
-                form = self.read_secure_form()
-                loop_index = int(sooperlooper_match.group(1))
-                action = sooperlooper_match.group(2)
-                client = SooperLooperClient()
-                if action in {"record", "overdub", "mute", "clear", "play"}:
-                    command = {
-                        "record": "record",
-                        "play": "mute_off",
-                        "overdub": "overdub",
-                        "mute": "mute",
-                        "clear": "undo_all",
-                    }[action]
-                    client.hit(loop_index, command)
-                    expected_states = {
-                        "record": (2,),
-                        "mute_off": (4,),
-                        "overdub": (5,),
-                        "mute": (10,),
-                    }
-                    observed = (
-                        action != "clear"
-                        and confirm_sooperlooper_status(
-                            loop_index,
-                            lambda loop: loop["state"] in expected_states.get(command, ())
-                            or loop["next_state"] in expected_states.get(command, ())
-                        )
-                    )
-                    result = {
-                        "status": "observed" if observed else "sent",
-                        "observed": observed,
-                        "message": (
-                            "Commande transmise et état SooperLooper confirmé."
-                            if observed
-                            else "Commande envoyée; l'état attendu n'a pas pu être confirmé."
-                        ),
-                    }
-                elif action == "volume":
-                    value = validate_control_value(
-                        field(form, "value"), 0.0, 1.0, "Volume"
-                    )
-                    client.set_volume(loop_index, value)
-                    observed = confirm_sooperlooper_status(
-                        loop_index,
-                        lambda loop: abs(float(loop["volume"]) - value) <= 0.02,
-                    )
-                    result = {
-                        "status": "observed" if observed else "sent",
-                        "observed": observed,
-                        "message": (
-                            "Volume modifié et confirmé par SooperLooper."
-                            if observed
-                            else "Volume envoyé; la confirmation OSC a échoué."
-                        ),
-                    }
-                else:
-                    value = validate_control_value(
-                        field(form, "value"), -1.0, 1.0, "Panoramique"
-                    )
-                    client.set_pan(loop_index, value)
-                    observed = confirm_sooperlooper_status(
-                        loop_index,
-                        lambda loop: abs(float(loop["pan"]) - value) <= 0.02,
-                    )
-                    result = {
-                        "status": "observed" if observed else "sent",
-                        "observed": observed,
-                        "message": (
-                            "Panoramique modifié et confirmé par SooperLooper."
-                            if observed
-                            else "Panoramique envoyé; la confirmation OSC a échoué."
-                        ),
-                    }
-            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
-                self.send_json(400, {"error": str(exc)})
-                return
-            except SooperLooperError as exc:
-                self.send_json(503, {"error": str(exc)})
-                return
-            self.send_json(200, result)
+            confirm_sooperlooper_status,
+            SooperLooperClient,
+        ):
             return
-        if path in {"/transport/play", "/transport/stop", "/transport/settings"}:
-            try:
-                form = self.read_secure_form()
-            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
-                self.send_json(400, {"error": str(exc)})
-                return
-            try:
-                if path == "/transport/settings":
-                    tempo = validate_tempo(field(form, "tempo"))
-                    meter = validate_meter(field(form, "meter"))
-                    result = request_transport(
-                        "set_settings", tempo=tempo, meter=meter
-                    )
-                else:
-                    command = "play" if path == "/transport/play" else "stop"
-                    result = request_transport(command)
-            except (TransportValidationError, WebConfigurationError) as exc:
-                self.send_json(400, {"error": str(exc)})
-                return
-            except TransportClientError as exc:
-                self.send_json(503, {"error": str(exc)})
-                return
-            self.send_json(200, result)
+        if handle_transport_post(self, path, request_transport):
             return
         if path == "/jack/restart":
             try:

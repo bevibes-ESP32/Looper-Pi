@@ -912,8 +912,11 @@ Toutes les suggestions opérationnelles ne sont pas encore réalisées :
 * CSS et scripts principaux sont désormais servis comme ressources statiques ;
 * les routes GET de statut/santé sont extraites dans
   `web/routes/status_routes.py` ;
-* `web/web.py` reste encore monolithique pour une partie des routes POST et pour
-  la génération HTML ;
+* les routes POST transport et SooperLooper sont dispatchées depuis
+  `web/routes/transport_routes.py` et `web/routes/sooperlooper_routes.py` ;
+* les anciens blocs POST dupliqués ont été retirés de `web/web.py` ;
+* `web/web.py` reste monolithique pour les routes audio/configuration et la
+  génération HTML ;
 * les tests navigateur JavaScript automatisés dédiés ne sont pas disponibles dans
   cet environnement ;
 * les mappings MIDI physiques, la validation à l'écoute et les actions sur
