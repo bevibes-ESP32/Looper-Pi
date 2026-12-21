@@ -3,7 +3,8 @@ set -Eeuo pipefail
 
 readonly LIMITS_FILE="/etc/security/limits.d/95-looper-pi-audio.conf"
 readonly JACK_PACKAGE="jackd2"
-readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 TEMPORARY_FILE=""
 DOWNLOAD_DIR=""
 SESSION_REFRESH_REQUIRED=false
@@ -21,6 +22,14 @@ trap cleanup EXIT
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
     exit 1
+}
+
+validate_source_branch() {
+    [[ "$SOURCE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ &&
+        "$SOURCE_BRANCH" != *".."* &&
+        "$SOURCE_BRANCH" != *"//"* &&
+        "$SOURCE_BRANCH" != */ ]] ||
+        fail "Invalid Looper Pi source branch: $SOURCE_BRANCH"
 }
 
 as_root() {
@@ -183,6 +192,7 @@ install_audio_runtime() {
 main() {
     local user
 
+    validate_source_branch
     detect_target
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required on the target operating system."
     command -v dpkg-query >/dev/null 2>&1 || fail "dpkg-query is required to manage JACK2 packages."

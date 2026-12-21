@@ -81,9 +81,17 @@ cd Looper-Pi
 bash install-all.sh
 ```
 
-Les installateurs et le runtime web/audio sont téléchargés depuis la branche
-GitHub `main` en HTTPS. Les changements locaux non publiés ne sont donc pas
-utilisés sur le Pi.
+Par défaut, les installateurs et runtimes sont téléchargés depuis la branche
+GitHub `main` en HTTPS. Pour déployer une autre branche publiée, définissez la
+même branche pour l'orchestrateur et ses modules; par exemple :
+
+```bash
+LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh --repair
+```
+
+Le Raspberry Pi doit d'abord avoir cette branche en local (`git fetch origin`
+puis `git switch --track origin/Looper`, ou `git switch Looper` si elle existe
+déjà). `--repair` télécharge alors les modules et runtimes depuis cette branche.
 
 L'orchestrateur doit être lancé par le compte utilisateur normal, sans `sudo`.
 Il vérifie tous les installateurs avant le début; `--only` permet de lancer un

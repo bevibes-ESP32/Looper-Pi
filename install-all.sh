@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 readonly CACHE_DIR="${XDG_CACHE_HOME:-${HOME:?HOME must be set}/.cache}/looper-pi-install-all/installers"
 readonly STATE_DIR="${XDG_STATE_HOME:-${HOME:?HOME must be set}/.local/state}/looper-pi-install-all"
 readonly STAGE_FILE="$STATE_DIR/completed-stage"
@@ -42,7 +43,17 @@ Options:
 
 All installer modules are validated before the first installation stage.
 No reboot is performed automatically.
+
+Set LOOPER_PI_SOURCE_BRANCH to install from another GitHub branch.
 EOF
+}
+
+validate_source_branch() {
+    [[ "$SOURCE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ &&
+        "$SOURCE_BRANCH" != *".."* &&
+        "$SOURCE_BRANCH" != *"//"* &&
+        "$SOURCE_BRANCH" != */ ]] ||
+        fail "Invalid Looper Pi source branch: $SOURCE_BRANCH"
 }
 
 cleanup() {
@@ -209,6 +220,7 @@ while (($#)); do
 done
 
 [[ "$EUID" -ne 0 ]] || fail "Run this orchestrator as your regular user, without sudo."
+validate_source_branch
 [[ "$SOURCE_BASE" == https://* ]] || fail "Installer source must use HTTPS."
 command -v bash >/dev/null 2>&1 || fail "bash is required."
 command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required."

@@ -28,25 +28,31 @@ class InstallAllTests(unittest.TestCase):
         self.bin_directory.mkdir()
         self.run_log = self.root / "ran-installers.log"
         self.download_log = self.root / "downloaded-installers.log"
+        self.url_log = self.root / "downloaded-urls.log"
+        self.branch_log = self.root / "installer-branches.log"
         self.fake_curl = self.bin_directory / "curl"
         self.fake_curl.write_text(
             """#!/usr/bin/env bash
 set -Eeuo pipefail
 output=""
+url=""
 while (($#)); do
     if [[ "$1" == "--output" ]]; then
         output="$2"
         shift 2
     else
+        if [[ "$1" == https://* ]]; then url="$1"; fi
         shift
     fi
 done
 [[ -n "$output" ]]
+printf '%s\\n' "$url" >> "$TEST_URL_LOG"
 name="${output##*/}"
 if [[ "${FAIL_DOWNLOAD:-}" == "$name" ]]; then exit 22; fi
 printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
 {
     printf '%s\\n' '#!/usr/bin/env bash' 'set -Eeuo pipefail'
+    printf 'printf "%%s\\\\n" "${LOOPER_PI_SOURCE_BRANCH:-main}" >> "$TEST_BRANCH_LOG"\\n'
     printf 'if [[ "${FAIL_INSTALLER:-}" == "%s" ]]; then exit 9; fi\\n' "$name"
     printf 'printf "%%s\\\\n" "%s" >> "$TEST_RUN_LOG"\\n' "$name"
     printf 'if [[ "${REBOOT_INSTALLER:-}" == "%s" ]]; then exit 75; fi\\n' "$name"
@@ -63,6 +69,8 @@ printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
                 "XDG_STATE_HOME": str(self.root / "state"),
                 "TEST_RUN_LOG": str(self.run_log),
                 "TEST_DOWNLOAD_LOG": str(self.download_log),
+                "TEST_URL_LOG": str(self.url_log),
+                "TEST_BRANCH_LOG": str(self.branch_log),
                 "PATH": os.pathsep.join(
                     (str(self.bin_directory), self.environment["PATH"])
                 ),
@@ -97,6 +105,36 @@ printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
                 / "completed-stage"
             ).exists()
         )
+
+    def test_source_branch_selects_downloads_and_is_inherited_by_installers(self):
+        result = self.run_installer(
+            "--only",
+            "install-audio.sh",
+            LOOPER_PI_SOURCE_BRANCH="Looper",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.url_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/Looper/install-audio.sh"
+            ],
+        )
+        self.assertEqual(
+            self.branch_log.read_text(encoding="utf-8").splitlines(),
+            ["Looper"],
+        )
+
+    def test_invalid_source_branch_fails_before_network_download(self):
+        result = self.run_installer(
+            "--only",
+            "install-audio.sh",
+            LOOPER_PI_SOURCE_BRANCH="../main",
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid Looper Pi source branch", result.stderr)
+        self.assertFalse(self.url_log.exists())
 
     def test_failed_stage_resumes_after_last_successful_stage(self):
         failed_run = self.run_installer(FAIL_INSTALLER="install-transport.sh")

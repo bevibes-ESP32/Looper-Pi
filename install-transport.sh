@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 TEMP_DIR=""
 
 cleanup() {
@@ -14,6 +15,14 @@ trap cleanup EXIT
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
     exit 1
+}
+
+validate_source_branch() {
+    [[ "$SOURCE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ &&
+        "$SOURCE_BRANCH" != *".."* &&
+        "$SOURCE_BRANCH" != *"//"* &&
+        "$SOURCE_BRANCH" != */ ]] ||
+        fail "Invalid Looper Pi source branch: $SOURCE_BRANCH"
 }
 
 as_root() {
@@ -91,6 +100,7 @@ main() {
     local apt_updated=false
 
     [[ "$EUID" -ne 0 ]] || fail "Run this installer as the regular Raspberry Pi user, without sudo."
+    validate_source_branch
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required."
     command -v dpkg-query >/dev/null 2>&1 || fail "dpkg-query is required."
     command -v sudo >/dev/null 2>&1 || fail "sudo is required to install JACK tools."

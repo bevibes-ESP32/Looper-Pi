@@ -2,7 +2,8 @@
 set -Eeuo pipefail
 
 readonly SOURCE_BASE="https://deb.debian.org/debian/pool/main/s/sooperlooper"
-readonly RUNTIME_SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly RUNTIME_SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 readonly SOOPERLOOPER_VERSION="1.7.8~dfsg0-2"
 readonly SOURCE_VERSION="1.7.8~dfsg0"
 readonly ORIG_SHA256="939697795b9c635d63700ef9631f7028f2a00d7b5d1a791162d6c03b1b8bb15e"
@@ -23,6 +24,14 @@ trap cleanup EXIT
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
     exit 1
+}
+
+validate_source_branch() {
+    [[ "$SOURCE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ &&
+        "$SOURCE_BRANCH" != *".."* &&
+        "$SOURCE_BRANCH" != *"//"* &&
+        "$SOURCE_BRANCH" != */ ]] ||
+        fail "Invalid Looper Pi source branch: $SOURCE_BRANCH"
 }
 
 as_root() {
@@ -209,6 +218,7 @@ main() {
     command -v sudo >/dev/null 2>&1 || fail "sudo is required to install SooperLooper."
     command -v systemctl >/dev/null 2>&1 || fail "systemctl is required."
     command -v getent >/dev/null 2>&1 || fail "getent is required to resolve the operator account."
+    validate_source_branch
 
     user="$(id -un)"
     if command -v sooperlooper >/dev/null 2>&1; then

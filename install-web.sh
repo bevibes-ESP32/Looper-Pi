@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 readonly APP_RELATIVE_DIR=".local/share/looper-pi"
 readonly UNIT_DIR=".config/systemd/user"
 TEMP_DIR=""
@@ -16,6 +17,14 @@ trap cleanup EXIT
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
     exit 1
+}
+
+validate_source_branch() {
+    [[ "$SOURCE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ &&
+        "$SOURCE_BRANCH" != *".."* &&
+        "$SOURCE_BRANCH" != *"//"* &&
+        "$SOURCE_BRANCH" != */ ]] ||
+        fail "Invalid Looper Pi source branch: $SOURCE_BRANCH"
 }
 
 as_root() {
@@ -111,6 +120,7 @@ main() {
     command -v sudo >/dev/null 2>&1 || fail "sudo is required to install system packages."
     command -v systemctl >/dev/null 2>&1 || fail "systemctl is required."
     command -v loginctl >/dev/null 2>&1 || fail "loginctl is required for a persistent user service."
+    validate_source_branch
 
     user="$(id -un)"
     user_group="$(id -gn "$user")"

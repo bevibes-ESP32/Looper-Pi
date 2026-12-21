@@ -160,6 +160,10 @@ L'option `--repair` retélécharge et valide tous les modules, réinitialise le
 point de reprise seulement après validation, puis relance chaque installateur
 dans l'ordre. Elle ne désinstalle pas les composants au préalable. Si le
 téléchargement échoue, l'ancien point de reprise reste disponible.
+La source distante par défaut est la branche GitHub `main`; la variable
+`LOOPER_PI_SOURCE_BRANCH` sélectionne une autre branche pour les modules et
+les runtimes, par exemple `LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh
+--repair`.
 
 Un module qui a terminé ses changements mais exige une déconnexion/reconnexion
 ou un redémarrage manuel peut renvoyer le code de sortie `75`. L'orchestrateur
