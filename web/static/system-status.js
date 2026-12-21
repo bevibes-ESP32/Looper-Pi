@@ -14,10 +14,25 @@
             document.getElementById("system-transport").textContent = result.transport;
             document.getElementById("system-sooperlooper").textContent =
                 `${result.sooperlooper}${result.looper_count ? ` · ${result.looper_count} loop(s)` : ""}`;
+            const sync = document.getElementById("system-sync");
+            if (
+                result.services?.jack === "active" &&
+                result.transport === "connected" &&
+                result.sooperlooper === "active"
+            ) {
+                sync.textContent = "Tous les services répondent";
+                sync.className = "success";
+            } else {
+                sync.textContent = "Services incomplets";
+                sync.className = "warning";
+            }
         } catch (error) {
             panel.querySelectorAll("[data-system-state]").forEach(target => {
                 target.textContent = "indisponible";
             });
+            const sync = document.getElementById("system-sync");
+            sync.textContent = "Indisponible";
+            sync.className = "error";
         }
     }
     updateSystemStatus();

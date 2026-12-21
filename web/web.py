@@ -53,6 +53,7 @@ from sooperlooper_control import (
     SooperLooperValidationError,
 )
 from routes.status_routes import handle_status_get
+from routes.audio_routes import handle_post as handle_audio_post
 from routes.sooperlooper_routes import handle_post as handle_sooperlooper_post
 from routes.transport_routes import handle_post as handle_transport_post
 
@@ -1550,6 +1551,7 @@ def render_page(
 <small>JACK : <strong id="system-jack" data-system-state>Connexion…</strong></small><br>
 <small>Transport : <strong id="system-transport" data-system-state>Connexion…</strong></small><br>
 <small>SooperLooper : <strong id="system-sooperlooper" data-system-state>Connexion…</strong></small>
+<small>Synchronisation : <strong id="system-sync">Évaluation…</strong></small>
 </section>
 <section class="transport-panel" aria-labelledby="transport-heading">
 <h2 id="transport-heading">Transport JACK</h2>
@@ -1632,7 +1634,7 @@ Activer le monitoring direct.</label>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
-<script src="/static/system-status.js"></script>
+<script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
 <script src="/static/sooperlooper.js"></script>
 <script src="/static/sample-rates.js"></script>
@@ -1787,29 +1789,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             return
         if handle_transport_post(self, path, request_transport):
             return
-        if path == "/jack/restart":
-            try:
-                self.read_secure_form()
-            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
-                self.send_json(400, {"error": str(exc)})
-                return
-            try:
-                AUDIO_LIFECYCLE_MANAGER.restart_audio()
-            except WebConfigurationError as exc:
-                self.send_json(503, {"error": str(exc)})
-                return
-            self.send_json(200, {"status": "active"})
-            return
-        if path == "/xruns/reset":
-            try:
-                self.read_secure_form()
-            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
-                self.send_json(400, {"error": str(exc)})
-                return
-            self.send_json(200, XRUN_COUNTER.reset())
-            return
-        if path == "/sample-rates":
-            self.do_sample_rate_probe()
+        if handle_audio_post(
+            self,
+            path,
+            AUDIO_LIFECYCLE_MANAGER,
+            XRUN_COUNTER,
+        ):
             return
         if path != "/apply":
             self.send_error(404)

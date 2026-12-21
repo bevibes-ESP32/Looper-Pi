@@ -551,9 +551,10 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertNotIn('name="output_channels"', page)
         self.assertNotIn("Niveaux ALSA", page)
         self.assertNotIn("Contrôle matériel ALSA", page)
-        self.assertIn('src="/static/system-status.js"', page)
+        self.assertIn('src="/static/system-status.js?v=2"', page)
         self.assertIn('src="/static/transport.js"', page)
         self.assertIn('src="/static/sooperlooper.js"', page)
+        self.assertIn('id="system-sync"', page)
         self.assertIn("16,00", page)
         self.assertNotIn('value="16"', page)
         self.assertNotIn('value="32"', page)
@@ -856,6 +857,14 @@ class WebConfigurationTests(unittest.TestCase):
         with urlopen(f"{base_url}/static/transport.js", timeout=2) as response:
             self.assertEqual(response.status, 200)
             self.assertIn("text/javascript", response.headers["Content-Type"])
+        system_status = (
+            Path(__file__).resolve().parents[1]
+            / "web"
+            / "static"
+            / "system-status.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("Tous les services répondent", system_status)
+        self.assertIn("Services incomplets", system_status)
 
     def test_audio_lifecycle_manager_serializes_concurrent_restart_requests(self):
         lock = threading.RLock()
