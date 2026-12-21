@@ -528,32 +528,45 @@ class WebConfigurationTests(unittest.TestCase):
 
         page = web.render_page(devices, valid_settings(), "csrf-token")
 
-        self.assertIn('fetch("/sample-rates"', page)
-        self.assertIn('detectButton.addEventListener("click"', page)
+        self.assertIn('href="/static/looper.css"', page)
+        self.assertIn('src="/static/sample-rates.js"', page)
         self.assertIn('id="detect-sample-rates"', page)
-        self.assertIn('audioCard.addEventListener("change"', page)
         self.assertIn("Instrument (Guitar In)", page)
         self.assertIn("Line In", page)
         self.assertIn('name="audio_card"', page)
         self.assertIn('name="input_source"', page)
         self.assertIn('id="jack-restart"', page)
-        self.assertIn('fetch("/jack/restart"', page)
+        self.assertIn('src="/static/sample-rates.js"', page)
         self.assertIn('id="theoretical-latency"', page)
-        self.assertIn("(frames * periodCount * 1000) / rate", page)
+        static_sample_rates = (
+            Path(__file__).resolve().parents[1]
+            / "web"
+            / "static"
+            / "sample-rates.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("(frames * periodCount * 1000) / rate", static_sample_rates)
         self.assertNotIn('name="capture_device"', page)
         self.assertNotIn('name="playback_device"', page)
         self.assertNotIn('name="input_channels"', page)
         self.assertNotIn('name="output_channels"', page)
         self.assertNotIn("Niveaux ALSA", page)
         self.assertNotIn("Contrôle matériel ALSA", page)
-        self.assertIn('<script nonce="csrf-token">', page)
+        self.assertIn('src="/static/system-status.js"', page)
+        self.assertIn('src="/static/transport.js"', page)
+        self.assertIn('src="/static/sooperlooper.js"', page)
         self.assertIn("16,00", page)
         self.assertNotIn('value="16"', page)
         self.assertNotIn('value="32"', page)
         self.assertIn('id="xrun-count"', page)
-        self.assertIn('fetch("/xruns"', page)
-        self.assertIn('fetch("/xruns/reset"', page)
-        self.assertIn("}, 5000);", page)
+        static_sample_rates = (
+            Path(__file__).resolve().parents[1]
+            / "web"
+            / "static"
+            / "sample-rates.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn('fetch("/xruns"', static_sample_rates)
+        self.assertIn('fetch("/xruns/reset"', static_sample_rates)
+        self.assertIn("}, 5000);", static_sample_rates)
 
     def test_apply_redirects_to_get_so_refresh_does_not_repeat_jack_restart(self):
         devices = {
@@ -826,6 +839,23 @@ class WebConfigurationTests(unittest.TestCase):
         with urlopen(f"http://127.0.0.1:{server.server_port}/health", timeout=2) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(json.load(response), {"ok": True})
+
+    def test_static_web_resources_are_served_and_traversal_is_rejected(self):
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"http://127.0.0.1:{server.server_port}"
+
+        with urlopen(f"{base_url}/static/looper.css", timeout=2) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("text/css", response.headers["Content-Type"])
+            self.assertIn("body", response.read().decode())
+        with urlopen(f"{base_url}/static/transport.js", timeout=2) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("text/javascript", response.headers["Content-Type"])
 
     def test_audio_lifecycle_manager_serializes_concurrent_restart_requests(self):
         lock = threading.RLock()

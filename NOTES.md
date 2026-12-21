@@ -909,8 +909,11 @@ Toutes les suggestions opérationnelles ne sont pas encore réalisées :
 
 * les protections P0, la supervision P1, l'historique XRUN et les commandes
   Hydrogen vérifiées ont été avancées dans le dépôt ;
-* la refactorisation P2 complète n'a pas été réalisée : `web/web.py` reste
-  monolithique pour les routes, le HTML, le CSS et les scripts ;
+* CSS et scripts principaux sont désormais servis comme ressources statiques ;
+* les routes GET de statut/santé sont extraites dans
+  `web/routes/status_routes.py` ;
+* `web/web.py` reste encore monolithique pour une partie des routes POST et pour
+  la génération HTML ;
 * les tests navigateur JavaScript automatisés dédiés ne sont pas disponibles dans
   cet environnement ;
 * les mappings MIDI physiques, la validation à l'écoute et les actions sur

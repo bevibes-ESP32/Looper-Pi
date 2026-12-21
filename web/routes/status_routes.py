@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import subprocess
+
+from sooperlooper_control import SooperLooperClient, SooperLooperError
+from transport_client import TransportClientError, request_transport
+
+
+def handle_status_get(
+    handler: object,
+    path: str,
+    xrun_counter: object,
+    sooperlooper_factory,
+    transport_request,
+) -> bool:
+    if path.startswith("/static/"):
+        handler.send_static(path.removeprefix("/static/"))
+        return True
+    if path == "/sooperlooper/status":
+        try:
+            handler.send_json(200, sooperlooper_factory().status())
+        except (SooperLooperError, AttributeError, OSError) as exc:
+            handler.send_json(503, {"error": str(exc)})
+        return True
+    if path == "/transport/status":
+        try:
+            handler.send_json(200, transport_request("status"))
+        except (TransportClientError, AttributeError, OSError) as exc:
+            handler.send_json(503, {"error": str(exc)})
+        return True
+    if path == "/xruns":
+        handler.send_json(200, xrun_counter.snapshot())
+        return True
+    if path == "/system/status":
+        services: dict[str, object] = {}
+        for name, unit in (
+            ("jack", "looper-pi-audio.service"),
+            ("transport", "looper-pi-transport.service"),
+            ("sooperlooper", "looper-pi-sooperlooper.service"),
+        ):
+            try:
+                result = subprocess.run(
+                    ["systemctl", "--user", "is-active", unit],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                services[name] = (
+                    "active"
+                    if result.returncode == 0
+                    else (result.stdout.strip() or "inactive")
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                services[name] = f"unavailable: {exc}"
+
+        try:
+            transport_request("status")
+            transport_status = "connected"
+        except (TransportClientError, AttributeError, OSError):
+            transport_status = "unavailable"
+        try:
+            looper = sooperlooper_factory().status()
+            looper_status = "active"
+            looper_count = looper.get("loop_count", 0)
+        except (SooperLooperError, AttributeError, OSError):
+            looper_status = "unavailable"
+            looper_count = 0
+        handler.send_json(
+            200,
+            {
+                "services": services,
+                "transport": transport_status,
+                "sooperlooper": looper_status,
+                "looper_count": looper_count,
+            },
+        )
+        return True
+    if path == "/health":
+        body = b'{"ok":true}\n'
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
+    return False

@@ -1,0 +1,25 @@
+
+body{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;background:#111827;color:#f3f4f6}
+fieldset{border:1px solid #4b5563;border-radius:10px;margin:1rem 0;padding:1rem}
+label{display:block;margin:.8rem 0 .25rem}select,input{box-sizing:border-box;width:100%;padding:.55rem;border-radius:6px;border:1px solid #6b7280}
+input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;background:#16a34a;color:white;border:0;border-radius:7px;font-weight:700}
+.transport-panel{border:1px solid #4b5563;border-radius:10px;padding:1rem;margin:1rem 0}
+.transport-controls{display:grid;grid-template-columns:auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}
+.transport-controls label{margin:0}.transport-controls button{min-width:5rem}
+#transport-stop{background:#374151}
+.transport-timeline{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}
+.timeline-cell{height:1rem;border-radius:3px;background:#374151}
+.timeline-cell.done{background:#16a34a}.timeline-cell.current{background:#f59e0b}
+.looper-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
+.looper-track{border:1px solid #4b5563;border-radius:8px;padding:.8rem;min-width:0}
+.looper-track h3{margin:.1rem 0 .4rem}.looper-actions{display:flex;flex-wrap:wrap;gap:.4rem}
+.looper-actions button{padding:.5rem .7rem}.looper-actions button[data-action="clear"]{background:#b91c1c}
+.looper-track input[type=range]{width:100%}.looper-track progress{width:100%;height:.8rem}
+.looper-track .track-state{font-weight:700}.looper-track label{margin:.55rem 0 .2rem}
+.xrun-counter{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}
+.xrun-counter button{padding:.45rem .75rem;background:#374151}
+.xrun-history{margin:.35rem 0 0;padding-left:1.2rem;max-height:8rem;overflow:auto}
+.xrun-history li{font-size:.85rem}
+.warning{color:#fbbf24}.success{color:#86efac}.error{color:#fecaca;white-space:pre-wrap}
+small{color:#cbd5e1}.row{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+@media(max-width:600px){.row,.looper-grid{grid-template-columns:1fr}.transport-controls{grid-template-columns:1fr 1fr}.transport-controls button{width:100%}}

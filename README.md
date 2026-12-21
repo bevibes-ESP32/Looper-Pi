@@ -15,6 +15,10 @@ MIDI ont été vérifiés sur le Pi cible; les mappings MIDI vers les actions in
 restent à apprendre et valider. Le helper OSC/Mido est disponible dans
 `drummer/hydrogen.py`, sans envoi automatique de notes non mappées.
 
+L'interface Web sert désormais son CSS et ses scripts depuis `web/static/`;
+les routes GET de statut/santé sont isolées dans `web/routes/status_routes.py`.
+La génération HTML et certaines routes POST restent dans `web/web.py`.
+
 ## Architecture
 
 JACK2 fournit l'audio et constitue l'unique référence de tempo et de position.

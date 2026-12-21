@@ -1,0 +1,147 @@
+
+(() => {
+    const csrfToken = document.querySelector('input[name="csrf_token"]').value;
+    const playButton = document.getElementById("transport-play");
+    const stopButton = document.getElementById("transport-stop");
+    const tempoInput = document.getElementById("transport-tempo");
+    const meterInput = document.getElementById("transport-meter");
+    const stateLabel = document.getElementById("transport-state");
+    const barLabel = document.getElementById("transport-bar");
+    const timeline = document.getElementById("transport-timeline");
+    const message = document.getElementById("transport-message");
+    let polling = false;
+    let timer = 0;
+
+    function renderTimeline(count, progress) {
+        if (timeline.children.length !== count) {
+            timeline.replaceChildren();
+            for (let index = 0; index < count; index += 1) {
+                const cell = document.createElement("span");
+                cell.className = "timeline-cell";
+                cell.setAttribute("aria-label", `Subdivision ${index + 1}`);
+                timeline.append(cell);
+            }
+            timeline.style.setProperty("--subdivision-count", String(count));
+        }
+        const current = Math.min(count - 1, Math.floor(progress * count));
+        Array.from(timeline.children).forEach((cell, index) => {
+            cell.classList.toggle("done", index < current);
+            cell.classList.toggle("current", index === current);
+        });
+    }
+
+    async function updateStatus() {
+        if (polling || document.hidden) return;
+        polling = true;
+        let nextDelay = 1000;
+        try {
+            const response = await fetch("/transport/status", {cache: "no-store"});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Transport JACK indisponible.");
+            const count = Number(result.subdivisions);
+            const progress = Number(result.progress);
+            if (!Number.isInteger(count) || count < 2 || !Number.isFinite(progress)) {
+                throw new Error("Position BBT JACK invalide.");
+            }
+            const stateLabels = {
+                rolling: "En lecture",
+                starting: "Démarrage…",
+                "network-starting": "Synchronisation réseau…",
+                stopped: "Arrêté"
+            };
+            stateLabel.textContent = stateLabels[result.state] || "État inconnu";
+            barLabel.textContent = String(result.bar);
+            renderTimeline(count, Math.max(0, Math.min(0.999999, progress)));
+            if (document.activeElement !== tempoInput) {
+                tempoInput.value = String(result.pending?.tempo ?? result.tempo);
+            }
+            if (document.activeElement !== meterInput) {
+                meterInput.value = result.pending?.meter ?? result.meter;
+            }
+            if (result.pending) {
+                message.className = "warning";
+                message.textContent =
+                    `Changement prévu au début de la mesure ${result.pending.target_bar}.`;
+            } else if (message.className !== "error") {
+                message.className = "";
+                message.textContent = "";
+            }
+            nextDelay = result.running ? 100 : 1000;
+        } catch (error) {
+            const errorText = String(error.message || error);
+
+            const isTransient =
+                errorText.startsWith("Connexion JACK impossible") ||
+                errorText.startsWith("Service transport JACK indisponible") ||
+                errorText.startsWith("JACK n'a pas encore publié les champs BBT requis");
+
+            if (isTransient) {
+                stateLabel.textContent = "Connexion…";
+                message.className = "warning";
+                message.textContent = "Connexion au moteur audio en cours. Nouvelle tentative automatique…";
+            } else {
+                stateLabel.textContent = "Indisponible";
+                message.className = "error";
+                message.textContent = errorText;
+            }
+
+            renderTimeline(8, 0);
+        } finally {
+            polling = false;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(updateStatus, nextDelay);
+        }
+    }
+
+    let settingsCommandQueue = Promise.resolve();
+    let settingsTimer = null;
+
+    async function sendCommand(path, values = {}) {
+        playButton.disabled = true;
+        stopButton.disabled = true;
+        tempoInput.disabled = true;
+        meterInput.disabled = true;
+        message.className = "warning";
+        message.textContent = "Commande transport en cours…";
+        try {
+            const body = new URLSearchParams({csrf_token: csrfToken, ...values});
+            const response = await fetch(path, {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Commande transport impossible.");
+            message.className = "success";
+            message.textContent = result.message || "Commande appliquée.";
+            await updateStatus();
+        } catch (error) {
+            message.className = "error";
+            message.textContent = error.message;
+        } finally {
+            playButton.disabled = false;
+            stopButton.disabled = false;
+            tempoInput.disabled = false;
+            meterInput.disabled = false;
+        }
+    }
+
+    playButton.addEventListener("click", () => sendCommand("/transport/play"));
+    stopButton.addEventListener("click", () => sendCommand("/transport/stop"));
+    function updateSettings() {
+        window.clearTimeout(settingsTimer);
+        const tempo = tempoInput.value;
+        const meter = meterInput.value;
+        settingsTimer = window.setTimeout(() => {
+            settingsCommandQueue = settingsCommandQueue
+                .catch(() => {})
+                .then(() => sendCommand("/transport/settings", {tempo, meter}));
+        }, 250);
+    }
+    tempoInput.addEventListener("change", updateSettings);
+    meterInput.addEventListener("change", updateSettings);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) updateStatus();
+    });
+    updateStatus();
+})();

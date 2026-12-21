@@ -151,16 +151,33 @@ main() {
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
     download "audio/sooperlooper_control.py" "$TEMP_DIR/sooperlooper_control.py"
+    download "web/static/looper.css" "$TEMP_DIR/looper.css"
+    download "web/static/system-status.js" "$TEMP_DIR/system-status.js"
+    download "web/static/transport.js" "$TEMP_DIR/transport.js"
+    download "web/static/sooperlooper.js" "$TEMP_DIR/sooperlooper.js"
+    download "web/static/sample-rates.js" "$TEMP_DIR/sample-rates.js"
+    download "web/routes/__init__.py" "$TEMP_DIR/routes-init.py"
+    download "web/routes/status_routes.py" "$TEMP_DIR/status_routes.py"
     download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service.template"
     [[ -s "$TEMP_DIR/web.py" && -s "$TEMP_DIR/audio_settings.py" &&
         -s "$TEMP_DIR/transport_client.py" && -s "$TEMP_DIR/transport_protocol.py" &&
-        -s "$TEMP_DIR/sooperlooper_control.py" ]] ||
+        -s "$TEMP_DIR/sooperlooper_control.py" && -s "$TEMP_DIR/looper.css" &&
+        -s "$TEMP_DIR/system-status.js" && -s "$TEMP_DIR/transport.js" &&
+        -s "$TEMP_DIR/sooperlooper.js" && -s "$TEMP_DIR/sample-rates.js" &&
+        -s "$TEMP_DIR/routes-init.py" && -s "$TEMP_DIR/status_routes.py" ]] ||
         fail "One or more downloaded web runtime files are empty."
     python3 -m py_compile "$TEMP_DIR/web.py" "$TEMP_DIR/sooperlooper_control.py" ||
         fail "The downloaded web or SooperLooper control runtime did not pass syntax validation."
     as_root install -d -o "$user" -g "$user_group" -m 0755 \
-        "$app_dir" "$app_dir/web" "$app_dir/audio"
+        "$app_dir" "$app_dir/web" "$app_dir/web/static" "$app_dir/web/routes" "$app_dir/audio"
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"
+    install -m 0644 "$TEMP_DIR/routes-init.py" "$app_dir/web/routes/__init__.py"
+    install -m 0644 "$TEMP_DIR/status_routes.py" "$app_dir/web/routes/status_routes.py"
+    install -m 0644 "$TEMP_DIR/looper.css" "$app_dir/web/static/looper.css"
+    install -m 0644 "$TEMP_DIR/system-status.js" "$app_dir/web/static/system-status.js"
+    install -m 0644 "$TEMP_DIR/transport.js" "$app_dir/web/static/transport.js"
+    install -m 0644 "$TEMP_DIR/sooperlooper.js" "$app_dir/web/static/sooperlooper.js"
+    install -m 0644 "$TEMP_DIR/sample-rates.js" "$app_dir/web/static/sample-rates.js"
     install -m 0644 "$TEMP_DIR/audio_settings.py" "$app_dir/audio/audio_settings.py"
     install -m 0644 "$TEMP_DIR/transport_client.py" "$app_dir/audio/transport_client.py"
     install -m 0644 "$TEMP_DIR/transport_protocol.py" "$app_dir/audio/transport_protocol.py"

@@ -52,6 +52,7 @@ from sooperlooper_control import (
     validate_control_value,
     SooperLooperValidationError,
 )
+from routes.status_routes import handle_status_get
 
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
@@ -1538,32 +1539,7 @@ def render_page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Looper Pi — Audio</title>
-<style>
-body{{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;background:#111827;color:#f3f4f6}}
-fieldset{{border:1px solid #4b5563;border-radius:10px;margin:1rem 0;padding:1rem}}
-label{{display:block;margin:.8rem 0 .25rem}}select,input{{box-sizing:border-box;width:100%;padding:.55rem;border-radius:6px;border:1px solid #6b7280}}
-input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem;background:#16a34a;color:white;border:0;border-radius:7px;font-weight:700}}
-.transport-panel{{border:1px solid #4b5563;border-radius:10px;padding:1rem;margin:1rem 0}}
-.transport-controls{{display:grid;grid-template-columns:auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}}
-.transport-controls label{{margin:0}}.transport-controls button{{min-width:5rem}}
-#transport-stop{{background:#374151}}
-.transport-timeline{{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}}
-.timeline-cell{{height:1rem;border-radius:3px;background:#374151}}
-.timeline-cell.done{{background:#16a34a}}.timeline-cell.current{{background:#f59e0b}}
-.looper-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}}
-.looper-track{{border:1px solid #4b5563;border-radius:8px;padding:.8rem;min-width:0}}
-.looper-track h3{{margin:.1rem 0 .4rem}}.looper-actions{{display:flex;flex-wrap:wrap;gap:.4rem}}
-.looper-actions button{{padding:.5rem .7rem}}.looper-actions button[data-action="clear"]{{background:#b91c1c}}
-.looper-track input[type=range]{{width:100%}}.looper-track progress{{width:100%;height:.8rem}}
-.looper-track .track-state{{font-weight:700}}.looper-track label{{margin:.55rem 0 .2rem}}
-.xrun-counter{{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}}
-.xrun-counter button{{padding:.45rem .75rem;background:#374151}}
-.xrun-history{{margin:.35rem 0 0;padding-left:1.2rem;max-height:8rem;overflow:auto}}
-.xrun-history li{{font-size:.85rem}}
-.warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
-small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
-@media(max-width:600px){{.row,.looper-grid{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}}}
-</style>
+<link rel="stylesheet" href="/static/looper.css">
 </head>
 <body>
 <h1>Looper Pi — configuration audio</h1>
@@ -1653,12 +1629,11 @@ Activer le monitoring direct.</label>
 <button type="submit">Enregistrer et appliquer maintenant</button>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
-{sample_rate_detection_script(
-    csrf_token, audio_cards_by_id, capture_sources_by_card
-)}
-{system_status_script(csrf_token)}
-{transport_control_script(csrf_token)}
-{sooperlooper_control_script(csrf_token)}
+<script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
+<script src="/static/system-status.js"></script>
+<script src="/static/transport.js"></script>
+<script src="/static/sooperlooper.js"></script>
+<script src="/static/sample-rates.js"></script>
 </body></html>"""
 
 
@@ -1676,13 +1651,13 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         script_policy = (
-            f"script-src 'nonce-{csrf_token}'"
+            "script-src 'self'"
             if csrf_token
             else "script-src 'none'"
         )
         self.send_header(
             "Content-Security-Policy",
-            f"default-src 'self'; style-src 'unsafe-inline'; {script_policy}; "
+            f"default-src 'self'; style-src 'self'; {script_policy}; "
             "form-action 'self'; frame-ancestors 'none'",
         )
         if csrf_token:
@@ -1690,6 +1665,31 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 "Set-Cookie",
                 f"looper_pi_csrf={csrf_token}; HttpOnly; SameSite=Strict; Path=/",
             )
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_static(self, path: str) -> None:
+        static_dir = (Path(__file__).resolve().parent / "static").resolve()
+        requested = (static_dir / path).resolve()
+        try:
+            requested.relative_to(static_dir)
+        except ValueError:
+            self.send_error(404)
+            return
+        if not requested.is_file():
+            self.send_error(404)
+            return
+        content_type = (
+            "text/css; charset=utf-8"
+            if requested.suffix == ".css"
+            else "text/javascript; charset=utf-8"
+        )
+        body = requested.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=300")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1731,74 +1731,13 @@ class AudioWebHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         request_url = urlsplit(self.path)
         path = request_url.path
-        if path == "/sooperlooper/status":
-            try:
-                self.send_json(200, SooperLooperClient().status())
-            except SooperLooperError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-        if path == "/transport/status":
-            try:
-                self.send_json(200, request_transport("status"))
-            except TransportClientError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-        if path == "/xruns":
-            self.send_json(200, XRUN_COUNTER.snapshot())
-            return
-        if path == "/system/status":
-            services: dict[str, object] = {}
-            for name, unit in (
-                ("jack", "looper-pi-audio.service"),
-                ("transport", "looper-pi-transport.service"),
-                ("sooperlooper", "looper-pi-sooperlooper.service"),
-            ):
-                try:
-                    result = subprocess.run(
-                        ["systemctl", "--user", "is-active", unit],
-                        check=False,
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                    )
-                    services[name] = (
-                        "active"
-                        if result.returncode == 0
-                        else (result.stdout.strip() or "inactive")
-                    )
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    services[name] = f"unavailable: {exc}"
-
-            try:
-                request_transport("status")
-                transport_status = "connected"
-            except TransportClientError:
-                transport_status = "unavailable"
-            try:
-                looper = SooperLooperClient().status()
-                looper_status = "active"
-                looper_count = looper.get("loop_count", 0)
-            except SooperLooperError:
-                looper_status = "unavailable"
-                looper_count = 0
-            self.send_json(
-                200,
-                {
-                    "services": services,
-                    "transport": transport_status,
-                    "sooperlooper": looper_status,
-                    "looper_count": looper_count,
-                },
-            )
-            return
-        if path == "/health":
-            body = b'{"ok":true}\n'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+        if handle_status_get(
+            self,
+            path,
+            XRUN_COUNTER,
+            SooperLooperClient,
+            request_transport,
+        ):
             return
         if path != "/":
             self.send_error(404)

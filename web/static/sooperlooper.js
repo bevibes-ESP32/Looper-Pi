@@ -1,0 +1,200 @@
+
+(() => {
+    const csrfToken = document.querySelector('input[name="csrf_token"]').value;
+    const serviceStatus = document.getElementById("sooperlooper-status");
+    const message = document.getElementById("sooperlooper-message");
+    const loops = Array.from(document.querySelectorAll(".looper-track"));
+    let polling = false;
+    let busy = false;
+    let timer = 0;
+
+    const stateLabels = {
+        0: "Arrêté",
+        1: "En attente",
+        2: "Enregistrement",
+        3: "Fin d’enregistrement",
+        4: "Lecture",
+        5: "Overdub",
+        6: "Multiplication",
+        7: "Insertion",
+        8: "Remplacement",
+        9: "Délai",
+        10: "Muet",
+        11: "Scratch",
+        12: "Lecture unique",
+        13: "Substitution",
+        14: "En pause",
+        15: "Effacement",
+        16: "Déclenchement",
+        17: "Annulation",
+        18: "Rétablissement",
+        19: "Rétablissement complet",
+        20: "Arrêt muet"
+    };
+
+    function setServiceStatus(text, className) {
+        serviceStatus.textContent = text;
+        serviceStatus.className = className;
+    }
+
+    function panLabel(value) {
+        if (Math.abs(value) < 0.02) return "Centre";
+        const direction = value < 0 ? "gauche" : "droite";
+        return `${Math.round(Math.abs(value) * 100)}% à ${direction}`;
+    }
+
+    async function updateStatus() {
+        if (polling || busy || document.hidden) return;
+        polling = true;
+        let nextDelay = 1200;
+        try {
+            const response = await fetch("/sooperlooper/status", {cache: "no-store"});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "SooperLooper indisponible.");
+            const count = Number(result.loop_count);
+            setServiceStatus(
+                `Actif · ${count} loop(s) · SooperLooper ${result.version}`,
+                count === loops.length ? "success" : "warning"
+            );
+            if (count !== loops.length) {
+                message.className = "warning";
+                message.textContent =
+                    `Le service expose ${count} loop(s), mais l’interface en prévoit ${loops.length}.`;
+            } else if (message.className !== "error") {
+                message.className = "";
+                message.textContent = "";
+            }
+
+            for (const card of loops) {
+                const index = Number(card.dataset.loop);
+                const state = document.getElementById(`loop-${index}-state`);
+                const position = document.getElementById(`loop-${index}-position`);
+                const progress = document.getElementById(`loop-${index}-progress`);
+                const volume = document.getElementById(`loop-${index}-volume`);
+                const pan = document.getElementById(`loop-${index}-pan`);
+                const volumeValue = document.getElementById(`loop-${index}-volume-value`);
+                const panValue = document.getElementById(`loop-${index}-pan-value`);
+                const loop = result.loops.find(item => item.index === index);
+                const hasLoop = Boolean(loop && loop.has_loop);
+
+                if (!loop) {
+                    state.textContent = "Indisponible";
+                    card.querySelectorAll("button, input").forEach(control => {
+                        control.disabled = true;
+                    });
+                    continue;
+                }
+
+                state.textContent = stateLabels[loop.state] || `État ${loop.state}`;
+                if (loop.waiting && loop.next_state >= 0) {
+                    state.textContent += ` · en attente de ${stateLabels[loop.next_state] || "la suite"}`;
+                }
+                const length = Number(loop.loop_length);
+                const current = Number(loop.loop_position);
+                position.textContent = hasLoop
+                    ? `${current.toFixed(1)} s / ${length.toFixed(1)} s`
+                    : "Aucune loop enregistrée";
+                progress.max = length > 0 ? length : 1;
+                progress.value = hasLoop ? Math.min(current, length) : 0;
+                if (document.activeElement !== volume) {
+                    volume.value = String(loop.volume);
+                }
+                if (document.activeElement !== pan) {
+                    pan.value = String(loop.pan);
+                }
+                volumeValue.textContent = `${Math.round(Number(volume.value) * 100)}%`;
+                panValue.textContent = panLabel(Number(pan.value));
+                card.querySelectorAll("button").forEach(button => {
+                    button.disabled = button.dataset.action !== "record" && !hasLoop;
+                });
+                volume.disabled = !hasLoop;
+                pan.disabled = !hasLoop;
+            }
+        } catch (error) {
+            setServiceStatus("Indisponible", "error");
+            message.className = "error";
+            message.textContent = error.message;
+            for (const card of loops) {
+                card.querySelectorAll("button, input").forEach(control => {
+                    control.disabled = true;
+                });
+                document.getElementById(`loop-${card.dataset.loop}-state`).textContent =
+                    "État inconnu";
+            }
+        } finally {
+            polling = false;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(updateStatus, nextDelay);
+        }
+    }
+
+    async function sendCommand(path, values = {}, control = null) {
+        if (busy) return;
+        busy = true;
+        loops.forEach(card => {
+            card.querySelectorAll("button, input").forEach(item => {
+                item.disabled = true;
+            });
+        });
+        message.className = "warning";
+        message.textContent = "Commande SooperLooper en cours…";
+        try {
+            const body = new URLSearchParams({csrf_token: csrfToken, ...values});
+            const response = await fetch(path, {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Commande SooperLooper impossible.");
+            message.className = "success";
+            message.textContent = result.message || "Commande envoyée.";
+        } catch (error) {
+            message.className = "error";
+            message.textContent = error.message;
+        } finally {
+            busy = false;
+            await updateStatus();
+        }
+    }
+
+    for (const card of loops) {
+        const index = card.dataset.loop;
+        for (const button of card.querySelectorAll("button[data-action]")) {
+            button.addEventListener("click", () => {
+                if (button.dataset.action === "clear" &&
+                    !window.confirm(`Annuler la dernière opération de la loop ${Number(index) + 1} via undo_all ?`)) {
+                    return;
+                }
+                sendCommand(
+                    `/sooperlooper/${index}/${button.dataset.action}`,
+                    {},
+                    button
+                );
+            });
+        }
+        for (const input of card.querySelectorAll("input[data-control]")) {
+            input.addEventListener("input", () => {
+                const value = Number(input.value);
+                const output = document.getElementById(
+                    `loop-${index}-${input.dataset.control}-value`
+                );
+                output.textContent = input.dataset.control === "volume"
+                    ? `${Math.round(value * 100)}%`
+                    : panLabel(value);
+            });
+            input.addEventListener("change", () => {
+                sendCommand(
+                    `/sooperlooper/${index}/${input.dataset.control}`,
+                    {value: input.value},
+                    input
+                );
+            });
+        }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) updateStatus();
+    });
+    updateStatus();
+})();

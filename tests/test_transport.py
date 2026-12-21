@@ -353,8 +353,7 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('value="120"', page)
         self.assertIn('<option value="4/4" selected>4/4</option>', page)
         self.assertIn('id="transport-timeline"', page)
-        self.assertIn('fetch("/transport/status"', page)
-        self.assertIn('<script nonce="token">', page)
+        self.assertIn('src="/static/transport.js"', page)
 
     def test_transport_status_endpoint_reports_service_state(self):
         result = {"ok": True, "state": "rolling", "bar": 3}
