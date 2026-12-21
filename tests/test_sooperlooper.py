@@ -317,6 +317,35 @@ class SooperLooperRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "expected four"):
                 run_sooperlooper.verify_osc_service()
 
+    def test_runner_waits_for_jack_before_starting_sooperlooper(self):
+        events = []
+        process = SimpleNamespace(wait=mock.Mock(return_value=0))
+
+        with (
+            mock.patch.object(
+                run_sooperlooper.shutil,
+                "which",
+                side_effect=lambda executable: f"/usr/bin/{executable}",
+            ),
+            mock.patch.object(
+                run_sooperlooper,
+                "wait_for_jack_ports",
+                side_effect=lambda: events.append("jack-ready"),
+            ),
+            mock.patch.object(
+                run_sooperlooper.subprocess,
+                "Popen",
+                side_effect=lambda command: events.append("sooperlooper-started")
+                or process,
+            ),
+            mock.patch.object(run_sooperlooper, "wait_for_ports"),
+            mock.patch.object(run_sooperlooper, "connect_audio_ports"),
+            mock.patch.object(run_sooperlooper, "verify_osc_service"),
+        ):
+            self.assertEqual(run_sooperlooper.main(), 0)
+
+        self.assertEqual(events, ["jack-ready", "sooperlooper-started"])
+
     def test_runner_connects_common_stereo_ports_without_touching_transport(self):
         with mock.patch.object(
             run_sooperlooper.subprocess,

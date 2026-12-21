@@ -1573,7 +1573,8 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         return devices, settings, settings_error
 
     def do_GET(self) -> None:
-        path = urlsplit(self.path).path
+        request_url = urlsplit(self.path)
+        path = request_url.path
         if path == "/sooperlooper/status":
             try:
                 self.send_json(200, SooperLooperClient().status())
@@ -1617,10 +1618,17 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             if cached_rates is not None:
                 sample_rates = cached_rates["rates"]
         token = secrets.token_urlsafe(24)
+        query = parse_qs(request_url.query)
+        message = (
+            "Réglages enregistrés et moteur JACK redémarré avec succès."
+            if query.get("applied") == ["1"]
+            else ""
+        )
         page = render_page(
             devices,
             settings,
             token,
+            message=message,
             error=settings_error or "",
             available_sample_rates=sample_rates,
         )
@@ -1775,15 +1783,11 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             self.send_html(503, page, token)
             return
 
-        token = secrets.token_urlsafe(24)
-        page = render_page(
-            devices,
-            settings,
-            token,
-            message="Réglages enregistrés et moteur JACK redémarré avec succès.",
-            available_sample_rates=available_sample_rates,
-        )
-        self.send_html(200, page, token)
+        self.send_response(303)
+        self.send_header("Location", "/?applied=1")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_sample_rate_probe(self) -> None:
         try:

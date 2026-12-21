@@ -552,6 +552,70 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertIn('fetch("/xruns/reset"', page)
         self.assertIn("}, 5000);", page)
 
+    def test_apply_redirects_to_get_so_refresh_does_not_repeat_jack_restart(self):
+        devices = {
+            "capture_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "label": "USB"}
+            ],
+            "playback_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "label": "USB"}
+            ],
+            "capture_sources": {},
+        }
+        settings = valid_settings()
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        request = Request(
+            f"{base_url}/apply",
+            data=urlencode(
+                {
+                    "csrf_token": "valid-token",
+                    "audio_card": "USB",
+                    "sample_rate": "48000",
+                    "buffer_size": "256",
+                    "periods": "3",
+                    "input_source": "",
+                }
+            ).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "looper_pi_csrf=valid-token",
+            },
+        )
+
+        with (
+            mock.patch.object(web, "discover_audio", return_value=devices),
+            mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(
+                web,
+                "detect_common_sample_rates",
+                return_value={
+                    "capture_rates": [48000],
+                    "playback_rates": [48000],
+                    "rates": [48000],
+                },
+            ),
+            mock.patch.object(web, "save_settings", return_value="/tmp/audio.json"),
+            mock.patch.object(web, "apply_capture_source"),
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            with urlopen(request, timeout=2) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.geturl(), f"{base_url}/?applied=1")
+                self.assertIn(
+                    "Réglages enregistrés et moteur JACK redémarré avec succès.",
+                    response.read().decode(),
+                )
+            with urlopen(response.geturl(), timeout=2):
+                pass
+
+        restart.assert_called_once_with()
+
     def test_xrun_counter_counts_jack_log_entries_and_resets(self):
         counter = web.XrunCounter()
         counter.consume_line("ALSA XRun wait_status = 1")

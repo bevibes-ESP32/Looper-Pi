@@ -37,12 +37,15 @@ def build_command(executable: str) -> list[str]:
     ]
 
 
-def wait_for_ports(process: subprocess.Popen[bytes], timeout: float = 20.0) -> set[str]:
-    required_ports = JACK_STEREO_PORTS | SOOPERLOOPER_PORTS
+def _wait_for_ports(
+    required_ports: set[str],
+    timeout: float,
+    process: subprocess.Popen[bytes] | None = None,
+) -> set[str]:
     deadline = time.monotonic() + timeout
     last_error = ""
     while time.monotonic() < deadline:
-        if process.poll() is not None:
+        if process is not None and process.poll() is not None:
             raise RuntimeError(
                 f"SooperLooper exited during startup with status {process.returncode}."
             )
@@ -70,6 +73,14 @@ def wait_for_ports(process: subprocess.Popen[bytes], timeout: float = 20.0) -> s
     raise RuntimeError(
         f"JACK ports did not become ready within {timeout:g} seconds: {last_error}"
     )
+
+
+def wait_for_jack_ports(timeout: float = 30.0) -> set[str]:
+    return _wait_for_ports(JACK_STEREO_PORTS, timeout)
+
+
+def wait_for_ports(process: subprocess.Popen[bytes], timeout: float = 20.0) -> set[str]:
+    return _wait_for_ports(JACK_STEREO_PORTS | SOOPERLOOPER_PORTS, timeout, process)
 
 
 def connect_audio_ports() -> None:
@@ -138,6 +149,12 @@ def main() -> int:
         return 1
     if not shutil.which("jack_lsp") or not shutil.which("jack_connect"):
         print("jack_lsp and jack_connect are required to route SooperLooper.", file=sys.stderr, flush=True)
+        return 1
+
+    try:
+        wait_for_jack_ports()
+    except RuntimeError as exc:
+        print(f"SooperLooper service startup failed: {exc}", file=sys.stderr, flush=True)
         return 1
 
     try:

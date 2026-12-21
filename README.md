@@ -46,7 +46,8 @@ SooperLooper 1.7.8 depuis ses sources épinglées et vérifiées par SHA-256, av
 un seul job de compilation pour limiter la mémoire consommée. Le build adapte
 les callbacks OSC du moteur, de `slconsole` et de l'interface graphique à
 `liblo` 0.32+ (Trixie). Le service utilisateur démarre quatre loops stéréo
-après JACK audio et connecte les ports communs à la capture et à la lecture
+après détection des ports JACK stéréo (il ne lance pas SooperLooper tant que
+JACK n'est pas prêt), puis connecte les ports communs à la capture et à la lecture
 système. La page affiche leur état OSC, permet Rec, Play/reprise, Overdub,
 Mute et Effacer, et règle le volume et le panoramique par loop. Play reprend
 une loop muette en lecture continue; Effacer utilise `undo_all`, la commande
@@ -148,7 +149,9 @@ La page estime la latence théorique JACK par sens avec
 propres à l'interface, aux convertisseurs ou aux pilotes et n'est pas une
 mesure de latence aller-retour. À l'application, JACK est redémarré et vérifié
 pour confirmer que ses ports stéréo sont disponibles; en cas d'échec, le journal
-du service est affiché. La stabilité reste à tester avec l'interface réelle.
+du service est affiché. Après une application réussie, la page redirige vers une
+requête GET afin qu'un rafraîchissement ne répète pas le redémarrage de JACK.
+La stabilité reste à tester avec l'interface réelle.
 
 La case de monitoring direct contrôle les connexions stéréo JACK. Pour éviter
 un chemin matériel parallèle sans latence, le service maintient à zéro le
