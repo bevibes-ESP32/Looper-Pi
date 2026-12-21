@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import math
+import json
+import os
 import socket
 import struct
 import time
+from pathlib import Path
 from typing import Any
 
 
@@ -28,6 +31,7 @@ LOOP_CONTROLS = (
     "quantize",
 )
 GLOBAL_SYNC_SOURCE_JACK = -1.0
+SUPPORTED_SYNC_SOURCES = frozenset({-3.0, -2.0, -1.0, 0.0})
 SUPPORTED_HIT_COMMANDS = frozenset(
     {"record", "overdub", "mute", "mute_on", "mute_off", "undo_all"}
 )
@@ -39,6 +43,71 @@ class SooperLooperError(RuntimeError):
 
 class SooperLooperValidationError(ValueError):
     """Raised when a requested loop action or control value is invalid."""
+
+
+def sooperlooper_settings_path() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "looper-pi" / "sooperlooper.json"
+
+
+def default_sooperlooper_settings() -> dict[str, object]:
+    return {
+        "sync_source": GLOBAL_SYNC_SOURCE_JACK,
+        "loops": [
+            {
+                "sync": True,
+                "playback_sync": False,
+                "quantize": 0,
+            }
+            for _ in range(MAX_WEB_LOOPS)
+        ],
+    }
+
+
+def load_sooperlooper_settings() -> dict[str, object]:
+    path = sooperlooper_settings_path()
+    defaults = default_sooperlooper_settings()
+    if not path.exists():
+        return defaults
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        sync_source = float(settings["sync_source"])
+        loops = settings["loops"]
+        if sync_source not in SUPPORTED_SYNC_SOURCES:
+            raise ValueError
+        if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
+            raise ValueError
+        normalized = []
+        for loop in loops:
+            sync = loop["sync"]
+            playback_sync = loop["playback_sync"]
+            quantize = loop["quantize"]
+            if sync not in (True, False) or playback_sync not in (True, False):
+                raise ValueError
+            if quantize not in (0, 1, 2, 3):
+                raise ValueError
+            normalized.append(
+                {
+                    "sync": bool(sync),
+                    "playback_sync": bool(playback_sync),
+                    "quantize": int(quantize),
+                }
+            )
+        return {"sync_source": sync_source, "loops": normalized}
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return defaults
+
+
+def save_sooperlooper_settings(settings: dict[str, object]) -> Path:
+    path = sooperlooper_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(settings, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+    return path
 
 
 def validate_control_value(

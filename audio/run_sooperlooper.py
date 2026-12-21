@@ -8,7 +8,10 @@ import subprocess
 import sys
 import time
 
-from sooperlooper_control import SooperLooperClient
+from sooperlooper_control import (
+    SooperLooperClient,
+    load_sooperlooper_settings,
+)
 
 
 JACK_CLIENT_NAME = "sooperlooper"
@@ -127,11 +130,17 @@ def verify_osc_service() -> None:
         raise RuntimeError(
             f"SooperLooper OSC reports {status['loop_count']} loop(s); expected four."
         )
-    client.set_global("sync_source", -1.0)
-    for loop_index in range(4):
-        client.set_sync(loop_index, True)
+    settings = load_sooperlooper_settings()
+    client.set_global("sync_source", float(settings["sync_source"]))
+    for loop_index, loop_settings in enumerate(settings["loops"]):
+        client.set_sync(loop_index, bool(loop_settings["sync"]))
+        client.set_playback_sync(
+            loop_index,
+            bool(loop_settings["playback_sync"]),
+        )
+        client.set_quantize(loop_index, int(loop_settings["quantize"]))
     print(
-        f"SooperLooper OSC is responding ({status['version']}, four loops, JACK sync enabled).",
+        f"SooperLooper OSC is responding ({status['version']}, four loops, saved sync settings applied).",
         flush=True,
     )
 

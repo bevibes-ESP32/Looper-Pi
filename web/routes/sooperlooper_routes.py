@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Callable
 
 from sooperlooper_control import (
     SooperLooperClient,
     SooperLooperError,
+    SUPPORTED_SYNC_SOURCES,
+    load_sooperlooper_settings,
+    save_sooperlooper_settings,
     validate_control_value,
 )
 
@@ -17,6 +21,25 @@ def _field(form: dict[str, list[str]], name: str) -> str:
     return values[0]
 
 
+def _strict_choice(raw: str, allowed: set[str], name: str) -> str:
+    if raw not in allowed:
+        raise ValueError(f"{name} must be one of {', '.join(sorted(allowed))}.")
+    return raw
+
+
+def _confirm_global(factory, predicate) -> bool:
+    for attempt in range(6):
+        try:
+            status = factory().status()
+            if predicate(status):
+                return True
+        except (SooperLooperError, OSError):
+            pass
+        if attempt + 1 < 6:
+            time.sleep(0.05)
+    return False
+
+
 def handle_post(
     handler: object,
     path: str,
@@ -26,14 +49,48 @@ def handle_post(
     if path == "/sooperlooper/settings":
         try:
             form = handler.read_secure_form()
-            sync_source = float(_field(form, "sync_source"))
-            if sync_source not in {-3.0, -2.0, -1.0, 0.0}:
-                raise ValueError("Unsupported SooperLooper sync source.")
+            sync_source_text = _strict_choice(
+                _field(form, "sync_source"),
+                {"-3", "-2", "-1", "0"},
+                "Sync source",
+            )
+            sync_source = float(sync_source_text)
             sooperlooper_factory().set_global("sync_source", sync_source)
-        except (UnicodeDecodeError, ValueError, RuntimeError) as exc:
-            handler.send_json(400 if not isinstance(exc, RuntimeError) else 503, {"error": str(exc)})
+        except (UnicodeDecodeError, ValueError) as exc:
+            handler.send_json(400, {"error": str(exc)})
             return True
-        handler.send_json(200, {"status": "sent", "message": "Source de synchronisation envoyée."})
+        except SooperLooperError as exc:
+            handler.send_json(503, {"error": str(exc)})
+            return True
+        except RuntimeError as exc:
+            handler.send_json(400, {"error": str(exc)})
+            return True
+        confirmed = _confirm_global(
+            sooperlooper_factory,
+            lambda status: abs(float(status["sync_source"]) - sync_source) < 0.01,
+        )
+        if confirmed:
+            settings = load_sooperlooper_settings()
+            settings["sync_source"] = sync_source
+            save_sooperlooper_settings(settings)
+        else:
+            try:
+                sooperlooper_factory().status()
+            except (SooperLooperError, OSError) as exc:
+                handler.send_json(503, {"error": str(exc)})
+                return True
+        handler.send_json(
+            200,
+            {
+                "status": "observed" if confirmed else "sent",
+                "observed": confirmed,
+                "message": (
+                    "Source de synchronisation confirmée."
+                    if confirmed
+                    else "Source envoyée; confirmation OSC indisponible."
+                ),
+            },
+        )
         return True
     sync_control = re.fullmatch(
         r"/sooperlooper/(\d+)/(sync|playback_sync|quantize)",
@@ -44,7 +101,13 @@ def handle_post(
             form = handler.read_secure_form()
             loop_index = int(sync_control.group(1))
             control = sync_control.group(2)
-            value = float(_field(form, "value"))
+            raw_value = _field(form, "value")
+            if control in {"sync", "playback_sync"}:
+                raw_value = _strict_choice(raw_value, {"0", "1"}, control)
+                value = float(raw_value)
+            else:
+                raw_value = _strict_choice(raw_value, {"0", "1", "2", "3"}, "Quantize")
+                value = float(raw_value)
             client = sooperlooper_factory()
             if control == "sync":
                 client.set_sync(loop_index, value != 0)
@@ -52,10 +115,58 @@ def handle_post(
                 client.set_playback_sync(loop_index, value != 0)
             else:
                 client.set_quantize(loop_index, int(value))
-        except (UnicodeDecodeError, ValueError, RuntimeError) as exc:
+        except (UnicodeDecodeError, ValueError) as exc:
             handler.send_json(400, {"error": str(exc)})
             return True
-        handler.send_json(200, {"status": "sent", "message": "Réglage SooperLooper envoyé."})
+        except SooperLooperError as exc:
+            handler.send_json(503, {"error": str(exc)})
+            return True
+        except RuntimeError as exc:
+            handler.send_json(400, {"error": str(exc)})
+            return True
+        if control == "quantize":
+            confirmed = confirm_status(
+                loop_index,
+                lambda loop: int(loop["quantize"]) == int(value),
+            )
+        elif control == "sync":
+            confirmed = confirm_status(
+                loop_index,
+                lambda loop: bool(loop["sync"]) == (value != 0),
+            )
+        else:
+            confirmed = confirm_status(
+                loop_index,
+                lambda loop: bool(loop["playback_sync"]) == (value != 0),
+            )
+        if not confirmed:
+            try:
+                sooperlooper_factory().status()
+            except (SooperLooperError, OSError) as exc:
+                handler.send_json(503, {"error": str(exc)})
+                return True
+        if confirmed:
+            settings = load_sooperlooper_settings()
+            loop_settings = settings["loops"][loop_index]
+            if control == "sync":
+                loop_settings["sync"] = value != 0
+            elif control == "playback_sync":
+                loop_settings["playback_sync"] = value != 0
+            else:
+                loop_settings["quantize"] = int(value)
+            save_sooperlooper_settings(settings)
+        handler.send_json(
+            200,
+            {
+                "status": "observed" if confirmed else "sent",
+                "observed": confirmed,
+                "message": (
+                    "Réglage SooperLooper confirmé."
+                    if confirmed
+                    else "Réglage envoyé; confirmation OSC indisponible."
+                ),
+            },
+        )
         return True
     match = re.fullmatch(
         r"/sooperlooper/(\d+)/(record|play|overdub|mute|clear|volume|pan)",

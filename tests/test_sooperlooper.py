@@ -334,6 +334,12 @@ class SooperLooperRunnerTests(unittest.TestCase):
         ), mock.patch.object(
             run_sooperlooper.SooperLooperClient,
             "set_sync",
+        ), mock.patch.object(
+            run_sooperlooper.SooperLooperClient,
+            "set_playback_sync",
+        ), mock.patch.object(
+            run_sooperlooper.SooperLooperClient,
+            "set_quantize",
         ):
             run_sooperlooper.verify_osc_service()
 
