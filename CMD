@@ -20,3 +20,7 @@ git fetch origin
 git switch --track origin/Looper
 git pull --ff-only
 bash install-all.sh --repair
+
+cd ~/Looper-Pi
+git pull --ff-only origin Looper
+LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh --repair
