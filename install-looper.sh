@@ -2,15 +2,20 @@
 set -Eeuo pipefail
 
 readonly SOURCE_BASE="https://deb.debian.org/debian/pool/main/s/sooperlooper"
+readonly RUNTIME_SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/main"
 readonly SOOPERLOOPER_VERSION="1.7.8~dfsg0-2"
 readonly SOURCE_VERSION="1.7.8~dfsg0"
 readonly ORIG_SHA256="939697795b9c635d63700ef9631f7028f2a00d7b5d1a791162d6c03b1b8bb15e"
 readonly DEBIAN_SHA256="0a4b74f62b8e98bb138c17fbe877aec1931fba695381bd3d9bcac29c65538471"
 BUILD_DIR=""
+RUNTIME_DIR=""
 
 cleanup() {
     if [[ -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
         rm -rf -- "$BUILD_DIR"
+    fi
+    if [[ -n "$RUNTIME_DIR" && -d "$RUNTIME_DIR" ]]; then
+        rm -rf -- "$RUNTIME_DIR"
     fi
 }
 trap cleanup EXIT
@@ -39,6 +44,78 @@ download() {
             --output-document="$destination" "$url"
     else
         fail "curl or wget is required to download the pinned Debian source package."
+    fi
+}
+
+download_runtime_file() {
+    local remote_path="$1"
+    local destination="$2"
+    local url="${RUNTIME_SOURCE_BASE%/}/${remote_path#/}"
+    if command -v curl >/dev/null 2>&1; then
+        curl --fail --location --silent --show-error --connect-timeout 15 \
+            --max-time 120 --retry 2 --output "$destination" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget --https-only --quiet --tries=3 --timeout=120 \
+            --output-document="$destination" "$url"
+    else
+        fail "curl or wget is required to download the SooperLooper service runtime."
+    fi
+}
+
+install_looper_runtime() {
+    local user="$1"
+    local user_group
+    local user_home
+    local app_dir
+    local unit_dir
+
+    user_group="$(id -gn "$user")"
+    user_home="$(getent passwd "$user" | cut -d: -f6)"
+    [[ -n "$user_home" && -n "$user_group" ]] ||
+        fail "Could not resolve the installing user's home directory or primary group."
+    app_dir="$user_home/.local/share/looper-pi/audio"
+    unit_dir="$user_home/.config/systemd/user"
+    [[ -s "$unit_dir/looper-pi-audio.service" ]] ||
+        fail "Run install-audio.sh before installing the SooperLooper service."
+
+    RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-looper.XXXXXX")"
+    download_runtime_file "audio/run_sooperlooper.py" "$RUNTIME_DIR/run_sooperlooper.py"
+    download_runtime_file "audio/sooperlooper_control.py" \
+        "$RUNTIME_DIR/sooperlooper_control.py"
+    download_runtime_file "systemd/looper-pi-sooperlooper.service" \
+        "$RUNTIME_DIR/looper-pi-sooperlooper.service"
+    [[ -s "$RUNTIME_DIR/run_sooperlooper.py" &&
+        -s "$RUNTIME_DIR/sooperlooper_control.py" &&
+        -s "$RUNTIME_DIR/looper-pi-sooperlooper.service" ]] ||
+        fail "One or more downloaded SooperLooper runtime files are empty."
+    python3 -m py_compile \
+        "$RUNTIME_DIR/run_sooperlooper.py" "$RUNTIME_DIR/sooperlooper_control.py" ||
+        fail "The downloaded SooperLooper runtime did not pass syntax validation."
+
+    as_root install -d -o "$user" -g "$user_group" -m 0755 "$app_dir" "$unit_dir"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$RUNTIME_DIR/run_sooperlooper.py" "$app_dir/run_sooperlooper.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$RUNTIME_DIR/sooperlooper_control.py" "$app_dir/sooperlooper_control.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$RUNTIME_DIR/looper-pi-sooperlooper.service" \
+        "$unit_dir/looper-pi-sooperlooper.service"
+    systemctl --user daemon-reload
+    systemctl --user enable looper-pi-sooperlooper.service
+    if systemctl --user is-active --quiet looper-pi-audio.service; then
+        if ! systemctl --user start looper-pi-sooperlooper.service; then
+            systemctl --user --no-pager --full status looper-pi-sooperlooper.service >&2 || true
+            journalctl --user -u looper-pi-sooperlooper.service --no-pager -n 30 >&2 || true
+            fail "Could not start the SooperLooper service."
+        fi
+        if ! systemctl --user is-active --quiet looper-pi-sooperlooper.service; then
+            systemctl --user --no-pager --full status looper-pi-sooperlooper.service >&2 || true
+            journalctl --user -u looper-pi-sooperlooper.service --no-pager -n 30 >&2 || true
+            fail "The SooperLooper service did not become active."
+        fi
+        printf 'Started the four-loop SooperLooper service without restarting JACK.\n'
+    else
+        printf 'Enabled SooperLooper; it will start when the JACK audio service starts.\n'
     fi
 }
 
@@ -124,31 +201,35 @@ install_from_source() {
 
 main() {
     local candidate
+    local user
 
     [[ "$EUID" -ne 0 ]] || fail "Run this installer as the regular Raspberry Pi user, without sudo."
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required."
     command -v dpkg-query >/dev/null 2>&1 || fail "dpkg-query is required."
     command -v sudo >/dev/null 2>&1 || fail "sudo is required to install SooperLooper."
+    command -v systemctl >/dev/null 2>&1 || fail "systemctl is required."
+    command -v getent >/dev/null 2>&1 || fail "getent is required to resolve the operator account."
 
+    user="$(id -un)"
     if command -v sooperlooper >/dev/null 2>&1; then
         printf 'SooperLooper is already available at %s.\n' "$(command -v sooperlooper)"
-        return
-    fi
-
-    as_root apt-get update
-    candidate="$(apt-cache policy sooperlooper 2>/dev/null | awk '/Candidate:/ { print $2; exit }')"
-    if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
-        printf 'Installing SooperLooper package candidate %s.\n' "$candidate"
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y sooperlooper
     else
-        BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-sooperlooper.XXXXXX")"
-        install_from_source
+        as_root apt-get update
+        candidate="$(apt-cache policy sooperlooper 2>/dev/null | awk '/Candidate:/ { print $2; exit }')"
+        if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
+            printf 'Installing SooperLooper package candidate %s.\n' "$candidate"
+            as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y sooperlooper
+        else
+            BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-sooperlooper.XXXXXX")"
+            install_from_source
+        fi
     fi
 
     command -v sooperlooper >/dev/null 2>&1 ||
         fail "SooperLooper installation finished, but its executable is not available."
+    install_looper_runtime "$user"
     printf 'SooperLooper is available at %s.\n' "$(command -v sooperlooper)"
-    printf 'No service or JACK control mapping was configured; the installed API must be verified on the target.\n'
+    printf 'Four stereo loops are routed to JACK; no transport synchronization is configured.\n'
 }
 
 main "$@"

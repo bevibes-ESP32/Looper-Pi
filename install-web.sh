@@ -140,16 +140,21 @@ main() {
     download "audio/audio_settings.py" "$TEMP_DIR/audio_settings.py"
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
+    download "audio/sooperlooper_control.py" "$TEMP_DIR/sooperlooper_control.py"
     download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service.template"
     [[ -s "$TEMP_DIR/web.py" && -s "$TEMP_DIR/audio_settings.py" &&
-        -s "$TEMP_DIR/transport_client.py" && -s "$TEMP_DIR/transport_protocol.py" ]] ||
+        -s "$TEMP_DIR/transport_client.py" && -s "$TEMP_DIR/transport_protocol.py" &&
+        -s "$TEMP_DIR/sooperlooper_control.py" ]] ||
         fail "One or more downloaded web runtime files are empty."
+    python3 -m py_compile "$TEMP_DIR/web.py" "$TEMP_DIR/sooperlooper_control.py" ||
+        fail "The downloaded web or SooperLooper control runtime did not pass syntax validation."
     as_root install -d -o "$user" -g "$user_group" -m 0755 \
         "$app_dir" "$app_dir/web" "$app_dir/audio"
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"
     install -m 0644 "$TEMP_DIR/audio_settings.py" "$app_dir/audio/audio_settings.py"
     install -m 0644 "$TEMP_DIR/transport_client.py" "$app_dir/audio/transport_client.py"
     install -m 0644 "$TEMP_DIR/transport_protocol.py" "$app_dir/audio/transport_protocol.py"
+    install -m 0644 "$TEMP_DIR/sooperlooper_control.py" "$app_dir/audio/sooperlooper_control.py"
     as_root loginctl enable-linger "$user"
     remove_old_user_service "$unit_dir/looper-pi-web.service"
     install_system_web_service \

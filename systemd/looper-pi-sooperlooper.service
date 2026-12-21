@@ -1,0 +1,20 @@
+[Unit]
+Description=Looper Pi SooperLooper engine
+After=looper-pi-audio.service
+Requires=looper-pi-audio.service
+PartOf=looper-pi-audio.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/looper-pi/audio/run_sooperlooper.py
+Restart=on-failure
+RestartSec=3
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=looper-pi-audio.service

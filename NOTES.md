@@ -69,10 +69,17 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   pas le temps réel; l'absence de XRUN doit être mesurée sur le Pi aux buffers
   utilisés. L'interface et les commandes transport restent à valider sur
   matériel.
-- Hydrogen et SooperLooper sont installés, mais leurs services, commandes de
-  loops/Drummer et leur synchronisation réelle au transport ne sont pas encore
-  implémentés ni validés. Les ports et commandes MIDI Hydrogen doivent être
-  vérifiés sur la cible avant tout mapping.
+- SooperLooper dispose d’un service utilisateur indépendant lié au cycle de
+  vie de JACK audio. Il lance quatre loops stéréo, route les ports communs
+  capture/lecture et expose Rec, Play, Overdub, Mute, Effacer, volume et
+  panoramique dans la page web via OSC local. Play reprend la lecture continue
+  d’une loop muette; Effacer utilise `undo_all`. L’interface de contrôle ne
+  commande pas le transport. Le démarrage, le routage, les réponses OSC et
+  l’audio doivent encore être vérifiés sur le Raspberry Pi.
+- Hydrogen est installé, mais ses services, commandes MIDI du Drummer et sa
+  synchronisation réelle au transport ne sont pas implémentés ni validés. Les
+  ports et commandes MIDI Hydrogen doivent être vérifiés sur la cible avant
+  tout mapping.
 - Aucun résultat d'installation ou de test sur Raspberry Pi matériel n'est
   revendiqué depuis le poste de développement.
 
@@ -126,13 +133,14 @@ Les composants prévus sont :
    `python3-jack-client`, déploie le maître timebase persistant et son service
    utilisateur, indépendant des services Drummer/loops.
 4. `install-looper.sh` : SooperLooper depuis APT ou paquet Debian source
-   épinglé et vérifié par SHA-256 lorsqu'aucun paquet n'est disponible. Le
+   épinglé et vérifié par SHA-256 lorsqu’aucun paquet n’est disponible. Le
    build adapte les callbacks OSC du moteur et des clients pour liblo 0.32+;
-   le service et les commandes de loops restent à implémenter.
+   le module installe également le service utilisateur des quatre loops.
 5. `install-drummer.sh` : Hydrogen, `hydrogen-data`, `mido` et
    `python-rtmidi`; aucun mapping ni service Drummer n'est inventé.
-6. `install-web.sh` : configurateur audio et commandes transport sur le port
-   80, unité système non-root à capacité de bind minimale et Avahi.
+6. `install-web.sh` : configurateur audio, commandes transport et contrôles
+   SooperLooper sur le port 80, unité système non-root à capacité de bind
+   minimale et Avahi.
 
 Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
 installation. `install-all.sh` ne doit pas redémarrer le Pi automatiquement :

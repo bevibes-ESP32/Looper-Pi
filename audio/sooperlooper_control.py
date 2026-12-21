@@ -1,0 +1,361 @@
+"""Local OSC control for the SooperLooper 1.7.x interface."""
+
+from __future__ import annotations
+
+import math
+import socket
+import struct
+import time
+from typing import Any
+
+
+SOOPERLOOPER_HOST = "127.0.0.1"
+SOOPERLOOPER_PORT = 9951
+MAX_WEB_LOOPS = 4
+OSC_REPLY_PATH = "/looper-pi/reply"
+OSC_TIMEOUT = 0.6
+LOOP_CONTROLS = (
+    "state",
+    "next_state",
+    "waiting",
+    "loop_len",
+    "loop_pos",
+    "wet",
+    "pan_1",
+    "pan_2",
+)
+SUPPORTED_HIT_COMMANDS = frozenset(
+    {"record", "overdub", "mute", "mute_on", "mute_off", "undo_all"}
+)
+
+
+class SooperLooperError(RuntimeError):
+    """Raised when SooperLooper cannot be reached or returns invalid data."""
+
+
+class SooperLooperValidationError(ValueError):
+    """Raised when a requested loop action or control value is invalid."""
+
+
+def validate_control_value(
+    value: float, minimum: float, maximum: float, name: str
+) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise SooperLooperValidationError(f"{name} must be a number.") from exc
+    if not math.isfinite(number) or not minimum <= number <= maximum:
+        raise SooperLooperValidationError(
+            f"{name} must be between {minimum:g} and {maximum:g}."
+        )
+    return number
+
+
+def _encode_string(value: str) -> bytes:
+    if "\0" in value:
+        raise ValueError("OSC strings cannot contain a null character.")
+    encoded = value.encode("utf-8") + b"\0"
+    return encoded + b"\0" * (-len(encoded) % 4)
+
+
+def encode_osc_message(address: str, tags: str, arguments: tuple[Any, ...]) -> bytes:
+    if not address.startswith("/"):
+        raise ValueError("OSC message addresses must start with '/'.")
+    if len(tags) != len(arguments):
+        raise ValueError("OSC type tags and argument counts do not match.")
+
+    packet = bytearray(_encode_string(address))
+    packet.extend(_encode_string("," + tags))
+    for tag, argument in zip(tags, arguments):
+        if tag == "s" and isinstance(argument, str):
+            packet.extend(_encode_string(argument))
+        elif tag == "i" and isinstance(argument, int):
+            packet.extend(struct.pack("!i", argument))
+        elif tag == "f" and isinstance(argument, (int, float)):
+            number = float(argument)
+            if not math.isfinite(number):
+                raise ValueError("OSC float arguments must be finite.")
+            packet.extend(struct.pack("!f", number))
+        else:
+            raise ValueError(f"Unsupported OSC argument type: {tag}.")
+    return bytes(packet)
+
+
+def _decode_string(packet: bytes, offset: int) -> tuple[str, int]:
+    end = packet.find(b"\0", offset)
+    if end < 0:
+        raise ValueError("OSC string is missing its terminator.")
+    try:
+        value = packet[offset:end].decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("OSC string is not valid UTF-8.") from exc
+    next_offset = (end + 4) & ~3
+    if next_offset > len(packet):
+        raise ValueError("OSC string padding extends beyond the packet.")
+    return value, next_offset
+
+
+def decode_osc_message(packet: bytes) -> tuple[str, str, tuple[Any, ...]]:
+    address, offset = _decode_string(packet, 0)
+    tags, offset = _decode_string(packet, offset)
+    if not address.startswith("/") or not tags.startswith(","):
+        raise ValueError("OSC packet does not contain a valid message header.")
+
+    arguments: list[Any] = []
+    for tag in tags[1:]:
+        if tag == "s":
+            value, offset = _decode_string(packet, offset)
+            arguments.append(value)
+        elif tag in {"i", "f"}:
+            if offset + 4 > len(packet):
+                raise ValueError("OSC numeric argument is truncated.")
+            value = struct.unpack_from("!i" if tag == "i" else "!f", packet, offset)[0]
+            offset += 4
+            arguments.append(value)
+        else:
+            raise ValueError(f"Unsupported OSC reply type: {tag}.")
+    if any(packet[offset:]):
+        raise ValueError("OSC packet contains unexpected trailing data.")
+    return address, tags[1:], tuple(arguments)
+
+
+class SooperLooperClient:
+    def __init__(
+        self,
+        host: str = SOOPERLOOPER_HOST,
+        port: int = SOOPERLOOPER_PORT,
+        timeout: float = OSC_TIMEOUT,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+
+    def status(self) -> dict[str, object]:
+        with self._open_socket() as client_socket:
+            server_version, loop_count, return_url = self._ping(client_socket)
+            query_count = min(loop_count, MAX_WEB_LOOPS)
+            expected = {
+                (loop_index, control)
+                for loop_index in range(query_count)
+                for control in LOOP_CONTROLS
+            }
+            for loop_index, control in expected:
+                self._send(
+                    client_socket,
+                    encode_osc_message(
+                        f"/sl/{loop_index}/get",
+                        "sss",
+                        (control, return_url, OSC_REPLY_PATH),
+                    ),
+                )
+            values = self._collect_loop_values(client_socket, expected)
+
+        loops = []
+        for loop_index in range(query_count):
+            controls = {
+                control: values[(loop_index, control)]
+                for control in LOOP_CONTROLS
+            }
+            state = self._integer_control(controls["state"], "state")
+            next_state = self._integer_control(controls["next_state"], "next_state")
+            length = self._finite_control(controls["loop_len"], "loop_len")
+            position = self._finite_control(controls["loop_pos"], "loop_pos")
+            volume = self._finite_control(controls["wet"], "wet")
+            pan_left = self._finite_control(controls["pan_1"], "pan_1")
+            pan_right = self._finite_control(controls["pan_2"], "pan_2")
+            loops.append(
+                {
+                    "index": loop_index,
+                    "state": state,
+                    "next_state": next_state,
+                    "waiting": self._finite_control(controls["waiting"], "waiting") > 0.5,
+                    "loop_length": max(0.0, length),
+                    "loop_position": max(0.0, position),
+                    "has_loop": length > 0.0,
+                    "volume": min(1.0, max(0.0, volume)),
+                    "pan": min(1.0, max(-1.0, pan_left + pan_right - 1.0)),
+                }
+            )
+        return {
+            "status": "active",
+            "version": server_version,
+            "loop_count": loop_count,
+            "loops": loops,
+        }
+
+    def hit(self, loop_index: int, command: str) -> None:
+        self._validate_loop_index(loop_index)
+        if command not in SUPPORTED_HIT_COMMANDS:
+            raise SooperLooperValidationError("Unsupported SooperLooper command.")
+        with self._open_socket() as client_socket:
+            _, loop_count, _ = self._ping(client_socket)
+            self._validate_available_loop(loop_index, loop_count)
+            self._send(
+                client_socket,
+                encode_osc_message(f"/sl/{loop_index}/hit", "s", (command,)),
+            )
+
+    def set_volume(self, loop_index: int, value: float) -> None:
+        self._validate_loop_index(loop_index)
+        number = validate_control_value(value, 0.0, 1.0, "Volume")
+        self._set_controls(loop_index, (("wet", number),))
+
+    def set_pan(self, loop_index: int, value: float) -> None:
+        self._validate_loop_index(loop_index)
+        pan = validate_control_value(value, -1.0, 1.0, "Pan")
+        left_position = max(0.0, pan)
+        right_position = min(1.0, 1.0 + pan)
+        self._set_controls(
+            loop_index,
+            (("pan_1", left_position), ("pan_2", right_position)),
+        )
+
+    def _set_controls(
+        self, loop_index: int, controls: tuple[tuple[str, float], ...]
+    ) -> None:
+        with self._open_socket() as client_socket:
+            _, loop_count, _ = self._ping(client_socket)
+            self._validate_available_loop(loop_index, loop_count)
+            for control, value in controls:
+                self._send(
+                    client_socket,
+                    encode_osc_message(
+                        f"/sl/{loop_index}/set",
+                        "sf",
+                        (control, value),
+                    ),
+                )
+
+    def _open_socket(self) -> socket.socket:
+        client_socket: socket.socket | None = None
+        try:
+            client_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            client_socket.bind((SOOPERLOOPER_HOST, 0))
+            client_socket.settimeout(self.timeout)
+            return client_socket
+        except OSError as exc:
+            if client_socket is not None:
+                client_socket.close()
+            raise SooperLooperError(f"Could not open the local OSC socket: {exc}") from exc
+
+    def _send(self, client_socket: socket.socket, packet: bytes) -> None:
+        try:
+            client_socket.sendto(packet, (self.host, self.port))
+        except OSError as exc:
+            raise SooperLooperError(
+                f"Could not send an OSC request to SooperLooper at {self.host}:{self.port}: {exc}"
+            ) from exc
+
+    def _ping(self, client_socket: socket.socket) -> tuple[str, int, str]:
+        local_port = client_socket.getsockname()[1]
+        return_url = f"osc.udp://{SOOPERLOOPER_HOST}:{local_port}/"
+        try:
+            self._send(
+                client_socket,
+                encode_osc_message(
+                    "/ping", "ss", (return_url, OSC_REPLY_PATH)
+                ),
+            )
+            deadline = time.monotonic() + self.timeout
+            while True:
+                address, _, arguments = self._receive(client_socket, deadline)
+                if address != OSC_REPLY_PATH or len(arguments) < 3:
+                    continue
+                if not isinstance(arguments[1], str) or not isinstance(arguments[2], int):
+                    raise SooperLooperError("SooperLooper returned an invalid ping response.")
+                loop_count = arguments[2]
+                if loop_count < 0:
+                    raise SooperLooperError("SooperLooper reported an invalid loop count.")
+                return arguments[1], loop_count, return_url
+        except ConnectionResetError as exc:
+            raise SooperLooperError(
+                f"SooperLooper did not answer OSC ping at {self.host}:{self.port}."
+            ) from exc
+        except OSError as exc:
+            raise SooperLooperError(
+                f"Could not contact SooperLooper OSC at {self.host}:{self.port}: {exc}"
+            ) from exc
+        except TimeoutError as exc:
+            raise SooperLooperError(
+                f"SooperLooper did not answer OSC ping at {self.host}:{self.port}."
+            ) from exc
+
+    def _collect_loop_values(
+        self,
+        client_socket: socket.socket,
+        expected: set[tuple[int, str]],
+    ) -> dict[tuple[int, str], float]:
+        values: dict[tuple[int, str], float] = {}
+        deadline = time.monotonic() + self.timeout
+        while expected - values.keys():
+            try:
+                address, _, arguments = self._receive(client_socket, deadline)
+            except TimeoutError as exc:
+                missing = sorted(expected - values.keys())
+                missing_label = ", ".join(
+                    f"loop {loop_index + 1} {control}"
+                    for loop_index, control in missing[:4]
+                )
+                if len(missing) > 4:
+                    missing_label += ", …"
+                raise SooperLooperError(
+                    f"Timed out waiting for SooperLooper loop status ({missing_label})."
+                ) from exc
+            if address != OSC_REPLY_PATH or len(arguments) != 3:
+                continue
+            loop_index, control, value = arguments
+            key = (loop_index, control)
+            if (
+                isinstance(loop_index, int)
+                and isinstance(control, str)
+                and isinstance(value, float)
+                and key in expected
+            ):
+                values[key] = value
+        return values
+
+    def _receive(
+        self, client_socket: socket.socket, deadline: float
+    ) -> tuple[str, str, tuple[Any, ...]]:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("OSC response timed out.")
+            client_socket.settimeout(remaining)
+            try:
+                packet, sender = client_socket.recvfrom(65535)
+            except socket.timeout as exc:
+                raise TimeoutError("OSC response timed out.") from exc
+            if sender[0] != SOOPERLOOPER_HOST:
+                continue
+            try:
+                return decode_osc_message(packet)
+            except ValueError as exc:
+                raise SooperLooperError(f"Invalid OSC response from SooperLooper: {exc}") from exc
+
+    @staticmethod
+    def _finite_control(value: float, name: str) -> float:
+        if not math.isfinite(value):
+            raise SooperLooperError(f"SooperLooper returned an invalid {name} value.")
+        return value
+
+    @staticmethod
+    def _integer_control(value: float, name: str) -> int:
+        number = SooperLooperClient._finite_control(value, name)
+        rounded = round(number)
+        if abs(number - rounded) > 0.01:
+            raise SooperLooperError(f"SooperLooper returned an invalid {name} state.")
+        return int(rounded)
+
+    @staticmethod
+    def _validate_loop_index(loop_index: int) -> None:
+        if isinstance(loop_index, bool) or not 0 <= loop_index < MAX_WEB_LOOPS:
+            raise SooperLooperValidationError("Loop index is outside the supported range.")
+
+    @staticmethod
+    def _validate_available_loop(loop_index: int, loop_count: int) -> None:
+        if loop_index >= loop_count:
+            raise SooperLooperValidationError(
+                f"SooperLooper has only {loop_count} loop(s); loop {loop_index + 1} is unavailable."
+            )
+

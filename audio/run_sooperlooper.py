@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Run four stereo SooperLooper loops and connect them to JACK audio ports."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import time
+
+from sooperlooper_control import SooperLooperClient
+
+
+JACK_CLIENT_NAME = "sooperlooper"
+JACK_STEREO_PORTS = {
+    "system:capture_1",
+    "system:capture_2",
+    "system:playback_1",
+    "system:playback_2",
+}
+SOOPERLOOPER_PORTS = {
+    f"{JACK_CLIENT_NAME}:common_{direction}_{channel}"
+    for direction in ("in", "out")
+    for channel in (1, 2)
+}
+
+
+def build_command(executable: str) -> list[str]:
+    return [
+        executable,
+        "--loopcount=4",
+        "--channels=2",
+        "--jack-name=sooperlooper",
+        "--osc-port=9951",
+        "--discrete-io=no",
+        "--quiet",
+    ]
+
+
+def wait_for_ports(process: subprocess.Popen[bytes], timeout: float = 20.0) -> set[str]:
+    required_ports = JACK_STEREO_PORTS | SOOPERLOOPER_PORTS
+    deadline = time.monotonic() + timeout
+    last_error = ""
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"SooperLooper exited during startup with status {process.returncode}."
+            )
+        try:
+            result = subprocess.run(
+                ["jack_lsp"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=max(0.1, min(2.0, deadline - time.monotonic())),
+            )
+        except subprocess.TimeoutExpired:
+            last_error = "jack_lsp timed out."
+        except OSError as exc:
+            raise RuntimeError(f"Could not query JACK ports: {exc}") from exc
+        else:
+            if result.returncode == 0:
+                ports = set(result.stdout.splitlines())
+                if required_ports.issubset(ports):
+                    return ports
+                last_error = "Required JACK audio or SooperLooper ports are missing."
+            else:
+                last_error = result.stderr.strip() or "jack_lsp failed."
+        time.sleep(0.25)
+    raise RuntimeError(
+        f"JACK ports did not become ready within {timeout:g} seconds: {last_error}"
+    )
+
+
+def connect_audio_ports() -> None:
+    connections = []
+    for channel in (1, 2):
+        connections.extend(
+            (
+                (
+                    f"system:capture_{channel}",
+                    f"{JACK_CLIENT_NAME}:common_in_{channel}",
+                ),
+                (
+                    f"{JACK_CLIENT_NAME}:common_out_{channel}",
+                    f"system:playback_{channel}",
+                ),
+            )
+        )
+
+    for source, destination in connections:
+        try:
+            result = subprocess.run(
+                ["jack_connect", source, destination],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(
+                f"Could not connect JACK ports {source} to {destination}: {exc}"
+            ) from exc
+        if result.returncode != 0 and "already connected" not in result.stderr.lower():
+            detail = result.stderr.strip() or result.stdout.strip() or result.returncode
+            raise RuntimeError(
+                f"Could not connect JACK ports {source} to {destination}: {detail}"
+            )
+        print(f"SooperLooper JACK connection: {source} -> {destination}", flush=True)
+
+
+def verify_osc_service() -> None:
+    status = SooperLooperClient().status()
+    if status["loop_count"] != 4:
+        raise RuntimeError(
+            f"SooperLooper OSC reports {status['loop_count']} loop(s); expected four."
+        )
+    print(
+        f"SooperLooper OSC is responding ({status['version']}, four loops).",
+        flush=True,
+    )
+
+
+def stop_process(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def main() -> int:
+    executable = shutil.which("sooperlooper")
+    if not executable:
+        print("SooperLooper is not installed.", file=sys.stderr, flush=True)
+        return 1
+    if not shutil.which("jack_lsp") or not shutil.which("jack_connect"):
+        print("jack_lsp and jack_connect are required to route SooperLooper.", file=sys.stderr, flush=True)
+        return 1
+
+    try:
+        process = subprocess.Popen(build_command(executable))
+    except OSError as exc:
+        print(f"Could not start SooperLooper: {exc}", file=sys.stderr, flush=True)
+        return 1
+
+    try:
+        wait_for_ports(process)
+        connect_audio_ports()
+        verify_osc_service()
+        return_code = process.wait()
+        if return_code != 0:
+            print(f"SooperLooper exited with status {return_code}.", file=sys.stderr, flush=True)
+        return return_code
+    except (OSError, RuntimeError) as exc:
+        print(f"SooperLooper service startup failed: {exc}", file=sys.stderr, flush=True)
+        stop_process(process)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

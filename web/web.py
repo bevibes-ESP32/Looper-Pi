@@ -43,6 +43,13 @@ from transport_protocol import (
     validate_meter,
     validate_tempo,
 )
+from sooperlooper_control import (
+    MAX_WEB_LOOPS,
+    SooperLooperClient,
+    SooperLooperError,
+    validate_control_value,
+    SooperLooperValidationError,
+)
 
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
@@ -1042,6 +1049,209 @@ def transport_control_script(csrf_token: str) -> str:
     )
 
 
+def sooperlooper_control_script(csrf_token: str) -> str:
+    script = """<script>
+(() => {
+    const csrfToken = __CSRF_TOKEN__;
+    const serviceStatus = document.getElementById("sooperlooper-status");
+    const message = document.getElementById("sooperlooper-message");
+    const loops = Array.from(document.querySelectorAll(".looper-track"));
+    let polling = false;
+    let busy = false;
+    let timer = 0;
+
+    const stateLabels = {
+        0: "Arrêté",
+        1: "En attente",
+        2: "Enregistrement",
+        3: "Fin d’enregistrement",
+        4: "Lecture",
+        5: "Overdub",
+        6: "Multiplication",
+        7: "Insertion",
+        8: "Remplacement",
+        9: "Délai",
+        10: "Muet",
+        11: "Scratch",
+        12: "Lecture unique",
+        13: "Substitution",
+        14: "En pause",
+        15: "Effacement",
+        16: "Déclenchement",
+        17: "Annulation",
+        18: "Rétablissement",
+        19: "Rétablissement complet",
+        20: "Arrêt muet"
+    };
+
+    function setServiceStatus(text, className) {
+        serviceStatus.textContent = text;
+        serviceStatus.className = className;
+    }
+
+    function panLabel(value) {
+        if (Math.abs(value) < 0.02) return "Centre";
+        const direction = value < 0 ? "gauche" : "droite";
+        return `${Math.round(Math.abs(value) * 100)}% à ${direction}`;
+    }
+
+    async function updateStatus() {
+        if (polling || busy || document.hidden) return;
+        polling = true;
+        let nextDelay = 1200;
+        try {
+            const response = await fetch("/sooperlooper/status", {cache: "no-store"});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "SooperLooper indisponible.");
+            const count = Number(result.loop_count);
+            setServiceStatus(
+                `Actif · ${count} loop(s) · SooperLooper ${result.version}`,
+                count === loops.length ? "success" : "warning"
+            );
+            if (count !== loops.length) {
+                message.className = "warning";
+                message.textContent =
+                    `Le service expose ${count} loop(s), mais l’interface en prévoit ${loops.length}.`;
+            } else if (message.className !== "error") {
+                message.className = "";
+                message.textContent = "";
+            }
+
+            for (const card of loops) {
+                const index = Number(card.dataset.loop);
+                const state = document.getElementById(`loop-${index}-state`);
+                const position = document.getElementById(`loop-${index}-position`);
+                const progress = document.getElementById(`loop-${index}-progress`);
+                const volume = document.getElementById(`loop-${index}-volume`);
+                const pan = document.getElementById(`loop-${index}-pan`);
+                const volumeValue = document.getElementById(`loop-${index}-volume-value`);
+                const panValue = document.getElementById(`loop-${index}-pan-value`);
+                const loop = result.loops.find(item => item.index === index);
+                const hasLoop = Boolean(loop && loop.has_loop);
+
+                if (!loop) {
+                    state.textContent = "Indisponible";
+                    card.querySelectorAll("button, input").forEach(control => {
+                        control.disabled = true;
+                    });
+                    continue;
+                }
+
+                state.textContent = stateLabels[loop.state] || `État ${loop.state}`;
+                if (loop.waiting && loop.next_state >= 0) {
+                    state.textContent += ` · en attente de ${stateLabels[loop.next_state] || "la suite"}`;
+                }
+                const length = Number(loop.loop_length);
+                const current = Number(loop.loop_position);
+                position.textContent = hasLoop
+                    ? `${current.toFixed(1)} s / ${length.toFixed(1)} s`
+                    : "Aucune loop enregistrée";
+                progress.max = length > 0 ? length : 1;
+                progress.value = hasLoop ? Math.min(current, length) : 0;
+                if (document.activeElement !== volume) {
+                    volume.value = String(loop.volume);
+                }
+                if (document.activeElement !== pan) {
+                    pan.value = String(loop.pan);
+                }
+                volumeValue.textContent = `${Math.round(Number(volume.value) * 100)}%`;
+                panValue.textContent = panLabel(Number(pan.value));
+                card.querySelectorAll("button").forEach(button => {
+                    button.disabled = button.dataset.action !== "record" && !hasLoop;
+                });
+                volume.disabled = !hasLoop;
+                pan.disabled = !hasLoop;
+            }
+        } catch (error) {
+            setServiceStatus("Indisponible", "error");
+            message.className = "error";
+            message.textContent = error.message;
+            for (const card of loops) {
+                card.querySelectorAll("button, input").forEach(control => {
+                    control.disabled = true;
+                });
+                document.getElementById(`loop-${card.dataset.loop}-state`).textContent =
+                    "État inconnu";
+            }
+        } finally {
+            polling = false;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(updateStatus, nextDelay);
+        }
+    }
+
+    async function sendCommand(path, values = {}, control = null) {
+        if (busy) return;
+        busy = true;
+        if (control) control.disabled = true;
+        message.className = "warning";
+        message.textContent = "Commande SooperLooper en cours…";
+        try {
+            const body = new URLSearchParams({csrf_token: csrfToken, ...values});
+            const response = await fetch(path, {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Commande SooperLooper impossible.");
+            message.className = "success";
+            message.textContent = result.message || "Commande envoyée.";
+        } catch (error) {
+            message.className = "error";
+            message.textContent = error.message;
+        } finally {
+            busy = false;
+            await updateStatus();
+        }
+    }
+
+    for (const card of loops) {
+        const index = card.dataset.loop;
+        for (const button of card.querySelectorAll("button[data-action]")) {
+            button.addEventListener("click", () => {
+                if (button.dataset.action === "clear" &&
+                    !window.confirm(`Effacer la loop ${Number(index) + 1} via undo_all ?`)) {
+                    return;
+                }
+                sendCommand(
+                    `/sooperlooper/${index}/${button.dataset.action}`,
+                    {},
+                    button
+                );
+            });
+        }
+        for (const input of card.querySelectorAll("input[data-control]")) {
+            input.addEventListener("input", () => {
+                const value = Number(input.value);
+                const output = document.getElementById(
+                    `loop-${index}-${input.dataset.control}-value`
+                );
+                output.textContent = input.dataset.control === "volume"
+                    ? `${Math.round(value * 100)}%`
+                    : panLabel(value);
+            });
+            input.addEventListener("change", () => {
+                sendCommand(
+                    `/sooperlooper/${index}/${input.dataset.control}`,
+                    {value: input.value},
+                    input
+                );
+            });
+        }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) updateStatus();
+    });
+    updateStatus();
+})();
+</script>"""
+    return script.replace("__CSRF_TOKEN__", json.dumps(csrf_token)).replace(
+        "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
+    )
+
+
 def render_page(
     devices: dict[str, object],
     settings: dict[str, object],
@@ -1197,11 +1407,17 @@ input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem
 .transport-timeline{{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}}
 .timeline-cell{{height:1rem;border-radius:3px;background:#374151}}
 .timeline-cell.done{{background:#16a34a}}.timeline-cell.current{{background:#f59e0b}}
+.looper-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}}
+.looper-track{{border:1px solid #4b5563;border-radius:8px;padding:.8rem;min-width:0}}
+.looper-track h3{{margin:.1rem 0 .4rem}}.looper-actions{{display:flex;flex-wrap:wrap;gap:.4rem}}
+.looper-actions button{{padding:.5rem .7rem}}.looper-actions button[data-action="clear"]{{background:#b91c1c}}
+.looper-track input[type=range]{{width:100%}}.looper-track progress{{width:100%;height:.8rem}}
+.looper-track .track-state{{font-weight:700}}.looper-track label{{margin:.55rem 0 .2rem}}
 .xrun-counter{{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}}
 .xrun-counter button{{padding:.45rem .75rem;background:#374151}}
 .warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
 small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
-@media(max-width:600px){{.row{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}}}
+@media(max-width:600px){{.row,.looper-grid{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}}}
 </style>
 </head>
 <body>
@@ -1220,6 +1436,31 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 </div>
 <p id="transport-message" aria-live="polite"></p>
 <small>Les changements de tempo et de signature pendant la lecture s’appliquent à la mesure suivante.</small>
+</section>
+<section class="transport-panel" aria-labelledby="sooperlooper-heading">
+<h2 id="sooperlooper-heading">SooperLooper</h2>
+<p>État du service : <strong id="sooperlooper-status" class="warning" aria-live="polite">Connexion…</strong></p>
+<div class="looper-grid">
+{"".join(f'''<article class="looper-track" data-loop="{index}">
+<h3>Loop {index + 1}</h3>
+<p class="track-state" id="loop-{index}-state" aria-live="polite">Connexion…</p>
+<progress id="loop-{index}-progress" max="1" value="0" aria-label="Progression de la loop {index + 1}"></progress>
+<small id="loop-{index}-position">État en attente</small>
+<div class="looper-actions">
+<button type="button" data-action="record" disabled>Rec</button>
+<button type="button" data-action="play" disabled>Play</button>
+<button type="button" data-action="overdub" disabled>Overdub</button>
+<button type="button" data-action="mute" disabled>Mute</button>
+<button type="button" data-action="clear" disabled>Effacer</button>
+</div>
+<label for="loop-{index}-volume">Volume <output id="loop-{index}-volume-value">100%</output></label>
+<input id="loop-{index}-volume" type="range" min="0" max="1" step="0.01" value="1" data-control="volume" aria-label="Volume de la loop {index + 1}" disabled>
+<label for="loop-{index}-pan">Panoramique <output id="loop-{index}-pan-value">Centre</output></label>
+<input id="loop-{index}-pan" type="range" min="-1" max="1" step="0.01" value="0" data-control="pan" aria-label="Panoramique de la loop {index + 1}" disabled>
+</article>''' for index in range(MAX_WEB_LOOPS))}
+</div>
+<p id="sooperlooper-message" aria-live="polite"></p>
+<small>Les commandes de loops restent indépendantes du transport JACK. « Effacer » utilise undo_all, commande SooperLooper prise en charge.</small>
 </section>
 <section class="xrun-counter" aria-live="polite">
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
@@ -1261,6 +1502,7 @@ Activer le monitoring direct.</label>
     csrf_token, audio_cards_by_id, capture_sources_by_card
 )}
 {transport_control_script(csrf_token)}
+{sooperlooper_control_script(csrf_token)}
 </body></html>"""
 
 
@@ -1332,6 +1574,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/sooperlooper/status":
+            try:
+                self.send_json(200, SooperLooperClient().status())
+            except SooperLooperError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
         if path == "/transport/status":
             try:
                 self.send_json(200, request_transport("status"))
@@ -1380,6 +1628,46 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        sooperlooper_match = re.fullmatch(
+            r"/sooperlooper/(\d+)/(record|play|overdub|mute|clear|volume|pan)",
+            path,
+        )
+        if sooperlooper_match:
+            try:
+                form = self.read_secure_form()
+                loop_index = int(sooperlooper_match.group(1))
+                action = sooperlooper_match.group(2)
+                client = SooperLooperClient()
+                if action in {"record", "overdub", "mute", "clear", "play"}:
+                    command = {
+                        "record": "record",
+                        "play": "mute_off",
+                        "overdub": "overdub",
+                        "mute": "mute",
+                        "clear": "undo_all",
+                    }[action]
+                    client.hit(loop_index, command)
+                    result = {"status": "sent", "message": "Commande envoyée à SooperLooper."}
+                elif action == "volume":
+                    value = validate_control_value(
+                        field(form, "value"), 0.0, 1.0, "Volume"
+                    )
+                    client.set_volume(loop_index, value)
+                    result = {"status": "sent", "message": "Volume de la loop modifié."}
+                else:
+                    value = validate_control_value(
+                        field(form, "value"), -1.0, 1.0, "Panoramique"
+                    )
+                    client.set_pan(loop_index, value)
+                    result = {"status": "sent", "message": "Panoramique de la loop modifié."}
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            except SooperLooperError as exc:
+                self.send_json(503, {"error": str(exc)})
+                return
+            self.send_json(200, result)
+            return
         if path in {"/transport/play", "/transport/stop", "/transport/settings"}:
             try:
                 form = self.read_secure_form()
