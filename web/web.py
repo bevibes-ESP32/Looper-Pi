@@ -12,7 +12,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Collection
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TypedDict
@@ -57,11 +59,45 @@ WEB_PORT = 80
 JACK_READY_TIMEOUT = 15.0
 JACK_READY_POLL_INTERVAL = 0.25
 SAMPLE_RATE_CACHE_TTL = 300.0
-AUDIO_PROBE_LOCK = threading.Lock()
+AUDIO_LIFECYCLE_LOCK = threading.RLock()
 SAMPLE_RATE_CACHE: dict[
     tuple[str, str, int, int],
     tuple[float, dict[str, tuple[int, ...]]],
 ] = {}
+
+
+class AudioLifecycleManager:
+    """Serialize operations that probe, restart, or reconfigure JACK."""
+
+    def __init__(self, lock: threading.RLock) -> None:
+        self.lock = lock
+
+    def probe_sample_rates(
+        self,
+        capture_device: str,
+        playback_device: str,
+        input_channels: int,
+        output_channels: int,
+    ) -> SampleRateResult:
+        with self.lock:
+            return detect_common_sample_rates(
+                capture_device,
+                playback_device,
+                input_channels,
+                output_channels,
+            )
+
+    def restart_audio(self) -> None:
+        with self.lock:
+            restart_audio_service()
+
+    def apply_settings(self, settings: dict[str, object]) -> None:
+        with self.lock:
+            apply_capture_source(settings)
+            restart_audio_service()
+
+
+AUDIO_LIFECYCLE_MANAGER = AudioLifecycleManager(AUDIO_LIFECYCLE_LOCK)
 XRUN_LOG_PATTERN = re.compile(r"\bxruns?\b", re.IGNORECASE)
 DEFAULT_SETTINGS = {
     "capture_device": "",
@@ -94,6 +130,8 @@ class XrunCounter:
         self._count = 0
         self._status = "starting"
         self._error = ""
+        self._last_occurrence: str | None = None
+        self._history: deque[dict[str, str]] = deque(maxlen=20)
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._process: subprocess.Popen[str] | None = None
@@ -120,10 +158,16 @@ class XrunCounter:
         if XRUN_LOG_PATTERN.search(line):
             with self._lock:
                 self._count += 1
+                occurrence = datetime.now(timezone.utc).isoformat()
+                detail = line.strip()
+                self._last_occurrence = occurrence
+                self._history.append({"occurred_at": occurrence, "message": detail})
 
     def reset(self) -> dict[str, object]:
         with self._lock:
             self._count = 0
+            self._last_occurrence = None
+            self._history.clear()
             return self._snapshot_locked()
 
     def snapshot(self) -> dict[str, object]:
@@ -135,6 +179,8 @@ class XrunCounter:
             "count": self._count,
             "status": self._status,
             "error": self._error,
+            "last_occurrence": self._last_occurrence,
+            "history": list(self._history),
         }
 
     def _follow_jack_log(self) -> None:
@@ -203,6 +249,32 @@ def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.Comple
         detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
         raise WebConfigurationError(f"{' '.join(arguments)} failed: {detail}")
     return result
+
+
+def confirm_sooperlooper_status(
+    loop_index: int,
+    predicate,
+    attempts: int = 6,
+    delay: float = 0.05,
+) -> bool:
+    for attempt in range(attempts):
+        try:
+            status = SooperLooperClient().status()
+            loop = next(
+                (
+                    item
+                    for item in status.get("loops", [])
+                    if item["index"] == loop_index
+                ),
+                None,
+            )
+            if loop is not None and predicate(loop):
+                return True
+        except (SooperLooperError, KeyError, TypeError, ValueError):
+            pass
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    return False
 
 
 def list_devices(command: str) -> list[dict[str, object]]:
@@ -482,7 +554,7 @@ def cached_sample_rates(
     key = sample_rate_cache_key(
         capture_device, playback_device, input_channels, output_channels
     )
-    with AUDIO_PROBE_LOCK:
+    with AUDIO_LIFECYCLE_LOCK:
         cached = SAMPLE_RATE_CACHE.get(key)
         if cached is None:
             return None
@@ -502,7 +574,7 @@ def detect_common_sample_rates(
     key = sample_rate_cache_key(
         capture_device, playback_device, input_channels, output_channels
     )
-    with AUDIO_PROBE_LOCK:
+    with AUDIO_LIFECYCLE_LOCK:
         cached = SAMPLE_RATE_CACHE.get(key)
         if cached is not None:
             timestamp, stored_rates = cached
@@ -720,6 +792,7 @@ def sample_rate_detection_script(
     const bufferSize = form.querySelector('[name="buffer_size"]');
     const periods = form.querySelector('[name="periods"]');
     const status = document.getElementById("sample-rate-status");
+    const detectButton = document.getElementById("detect-sample-rates");
     const latency = document.getElementById("theoretical-latency");
     const applyButton = form.querySelector('button[type="submit"]');
     const controls = [audioCard];
@@ -792,6 +865,7 @@ def sample_rate_detection_script(
         }
 
         controls.forEach(control => { control.disabled = true; });
+        detectButton.disabled = true;
         sampleRate.disabled = true;
         applyButton.disabled = true;
         status.className = "warning";
@@ -852,29 +926,33 @@ def sample_rate_detection_script(
         } finally {
             if (currentRequest === requestId) {
                 controls.forEach(control => { control.disabled = false; });
+                detectButton.disabled = false;
                 applyButton.disabled = !verifiedKey || verifiedKey !== currentKey();
                 updateTheoreticalLatency();
             }
         }
     }
 
-    audioCard.addEventListener("change", () => {
-        updateInputSources();
+    detectButton.addEventListener("click", () => {
+        if (!window.confirm("La détection peut arrêter brièvement JACK et interrompre le transport et les loops. Continuer ?")) {
+            return;
+        }
         detectSampleRates();
     });
+    audioCard.addEventListener("change", updateInputSources);
     sampleRate.addEventListener("change", updateTheoreticalLatency);
     bufferSize.addEventListener("change", updateTheoreticalLatency);
     periods.addEventListener("change", updateTheoreticalLatency);
     form.addEventListener("submit", event => {
         if (!verifiedKey || verifiedKey !== currentKey()) {
             event.preventDefault();
-            detectSampleRates();
+            status.className = "warning";
+            status.textContent = "Détection des fréquences requise avant l'application.";
         }
     });
 
     if (audioCard.value) {
         updateInputSources();
-        detectSampleRates();
     } else {
         updateInputSources();
         sampleRate.disabled = true;
@@ -904,6 +982,38 @@ def friendly_capture_source_label(source: str) -> str:
         "Inst & Mic": "Instrument + microphone",
     }
     return labels.get(source, source)
+
+
+def system_status_script(csrf_token: str) -> str:
+    script = """<script>
+(() => {
+    const panel = document.getElementById("system-status");
+    if (!panel) return;
+    async function updateSystemStatus() {
+        try {
+            const response = await fetch("/system/status", {cache: "no-store"});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Supervision indisponible.");
+            for (const [name, status] of Object.entries(result.services || {})) {
+                const target = document.getElementById(`system-${name}`);
+                if (target) target.textContent = status;
+            }
+            document.getElementById("system-transport").textContent = result.transport;
+            document.getElementById("system-sooperlooper").textContent =
+                `${result.sooperlooper}${result.looper_count ? ` · ${result.looper_count} loop(s)` : ""}`;
+        } catch (error) {
+            panel.querySelectorAll("[data-system-state]").forEach(target => {
+                target.textContent = "indisponible";
+            });
+        }
+    }
+    updateSystemStatus();
+    window.setInterval(updateSystemStatus, 5000);
+})();
+</script>"""
+    return script.replace(
+        "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
+    )
 
 
 def transport_control_script(csrf_token: str) -> str:
@@ -1002,6 +1112,9 @@ def transport_control_script(csrf_token: str) -> str:
         }
     }
 
+    let settingsCommandQueue = Promise.resolve();
+    let settingsTimer = null;
+
     async function sendCommand(path, values = {}) {
         playButton.disabled = true;
         stopButton.disabled = true;
@@ -1030,11 +1143,15 @@ def transport_control_script(csrf_token: str) -> str:
 
     playButton.addEventListener("click", () => sendCommand("/transport/play"));
     stopButton.addEventListener("click", () => sendCommand("/transport/stop"));
-    async function updateSettings() {
-        await sendCommand("/transport/settings", {
-            tempo: tempoInput.value,
-            meter: meterInput.value
-        });
+    function updateSettings() {
+        window.clearTimeout(settingsTimer);
+        const tempo = tempoInput.value;
+        const meter = meterInput.value;
+        settingsTimer = window.setTimeout(() => {
+            settingsCommandQueue = settingsCommandQueue
+                .catch(() => {})
+                .then(() => sendCommand("/transport/settings", {tempo, meter}));
+        }, 250);
     }
     tempoInput.addEventListener("change", updateSettings);
     meterInput.addEventListener("change", updateSettings);
@@ -1211,7 +1328,7 @@ def sooperlooper_control_script(csrf_token: str) -> str:
         for (const button of card.querySelectorAll("button[data-action]")) {
             button.addEventListener("click", () => {
                 if (button.dataset.action === "clear" &&
-                    !window.confirm(`Effacer la loop ${Number(index) + 1} via undo_all ?`)) {
+                    !window.confirm(`Annuler la dernière opération de la loop ${Number(index) + 1} via undo_all ?`)) {
                     return;
                 }
                 sendCommand(
@@ -1422,6 +1539,12 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 </head>
 <body>
 <h1>Looper Pi — configuration audio</h1>
+<section id="system-status" class="transport-panel" aria-labelledby="system-status-heading">
+<h2 id="system-status-heading">État global</h2>
+<small>JACK : <strong id="system-jack" data-system-state>Connexion…</strong></small><br>
+<small>Transport : <strong id="system-transport" data-system-state>Connexion…</strong></small><br>
+<small>SooperLooper : <strong id="system-sooperlooper" data-system-state>Connexion…</strong></small>
+</section>
 <section class="transport-panel" aria-labelledby="transport-heading">
 <h2 id="transport-heading">Transport JACK</h2>
 <div class="transport-controls">
@@ -1451,7 +1574,7 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <button type="button" data-action="play" disabled>Play</button>
 <button type="button" data-action="overdub" disabled>Overdub</button>
 <button type="button" data-action="mute" disabled>Mute</button>
-<button type="button" data-action="clear" disabled>Effacer</button>
+<button type="button" data-action="clear" disabled>Annuler</button>
 </div>
 <label for="loop-{index}-volume">Volume <output id="loop-{index}-volume-value">100%</output></label>
 <input id="loop-{index}-volume" type="range" min="0" max="1" step="0.01" value="1" data-control="volume" aria-label="Volume de la loop {index + 1}" disabled>
@@ -1460,7 +1583,7 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 </article>''' for index in range(MAX_WEB_LOOPS))}
 </div>
 <p id="sooperlooper-message" aria-live="polite"></p>
-<small>Les commandes de loops restent indépendantes du transport JACK. « Effacer » utilise undo_all, commande SooperLooper prise en charge.</small>
+<small>Les commandes de loops restent indépendantes du transport JACK. « Annuler » appelle undo_all; il ne garantit pas un effacement complet de la loop.</small>
 </section>
 <section class="xrun-counter" aria-live="polite">
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
@@ -1485,7 +1608,9 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <fieldset><legend>JACK et latence</legend>
 <div class="row"><div><label>Fréquence</label>{number_select("sample_rate", tuple(sample_rates), settings["sample_rate"], {rate: f"{rate:,}".replace(",", " ") + " Hz" for rate in sample_rates})}</div>
 <div><label>Taille du buffer (frames)</label>{number_select("buffer_size", tuple(sorted(SUPPORTED_BUFFER_SIZES)), settings["buffer_size"])}</div></div>
-<p id="sample-rate-status" class="warning" aria-live="polite"></p>
+<p id="sample-rate-status" class="warning" aria-live="polite">Fréquences connues affichées; la détection matérielle est facultative.</p>
+<button id="detect-sample-rates" type="button">Détecter les fréquences</button>
+<small>La détection peut interrompre brièvement JACK, le transport et les loops. Elle doit être lancée explicitement.</small>
 <label>Périodes par buffer</label>{number_select("periods", (2, 3), settings["periods"])}
 <p>Latence estimée du buffer par sens : <strong id="theoretical-latency" aria-live="polite">{initial_latency_text}</strong> ms</p>
 <small>Estimation par sens : buffer × périodes / fréquence. Elle n’inclut pas les délais propres à l’interface, aux convertisseurs ou aux pilotes. Au redémarrage, JACK est vérifié; en cas d’échec, le journal du service est affiché.</small>
@@ -1501,6 +1626,7 @@ Activer le monitoring direct.</label>
 {sample_rate_detection_script(
     csrf_token, audio_cards_by_id, capture_sources_by_card
 )}
+{system_status_script(csrf_token)}
 {transport_control_script(csrf_token)}
 {sooperlooper_control_script(csrf_token)}
 </body></html>"""
@@ -1590,6 +1716,51 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         if path == "/xruns":
             self.send_json(200, XRUN_COUNTER.snapshot())
             return
+        if path == "/system/status":
+            services: dict[str, object] = {}
+            for name, unit in (
+                ("jack", "looper-pi-audio.service"),
+                ("transport", "looper-pi-transport.service"),
+                ("sooperlooper", "looper-pi-sooperlooper.service"),
+            ):
+                try:
+                    result = subprocess.run(
+                        ["systemctl", "--user", "is-active", unit],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    services[name] = (
+                        "active"
+                        if result.returncode == 0
+                        else (result.stdout.strip() or "inactive")
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    services[name] = f"unavailable: {exc}"
+
+            try:
+                request_transport("status")
+                transport_status = "connected"
+            except TransportClientError:
+                transport_status = "unavailable"
+            try:
+                looper = SooperLooperClient().status()
+                looper_status = "active"
+                looper_count = looper.get("loop_count", 0)
+            except SooperLooperError:
+                looper_status = "unavailable"
+                looper_count = 0
+            self.send_json(
+                200,
+                {
+                    "services": services,
+                    "transport": transport_status,
+                    "sooperlooper": looper_status,
+                    "looper_count": looper_count,
+                },
+            )
+            return
         if path == "/health":
             body = b'{"ok":true}\n'
             self.send_response(200)
@@ -1655,19 +1826,65 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                         "clear": "undo_all",
                     }[action]
                     client.hit(loop_index, command)
-                    result = {"status": "sent", "message": "Commande envoyée à SooperLooper."}
+                    expected_states = {
+                        "record": (2,),
+                        "mute_off": (4,),
+                        "overdub": (5,),
+                        "mute": (10,),
+                    }
+                    observed = (
+                        action != "clear"
+                        and confirm_sooperlooper_status(
+                            loop_index,
+                            lambda loop: loop["state"] in expected_states.get(command, ())
+                            or loop["next_state"] in expected_states.get(command, ())
+                        )
+                    )
+                    result = {
+                        "status": "observed" if observed else "sent",
+                        "observed": observed,
+                        "message": (
+                            "Commande transmise et état SooperLooper confirmé."
+                            if observed
+                            else "Commande envoyée; l'état attendu n'a pas pu être confirmé."
+                        ),
+                    }
                 elif action == "volume":
                     value = validate_control_value(
                         field(form, "value"), 0.0, 1.0, "Volume"
                     )
                     client.set_volume(loop_index, value)
-                    result = {"status": "sent", "message": "Volume de la loop modifié."}
+                    observed = confirm_sooperlooper_status(
+                        loop_index,
+                        lambda loop: abs(float(loop["volume"]) - value) <= 0.02,
+                    )
+                    result = {
+                        "status": "observed" if observed else "sent",
+                        "observed": observed,
+                        "message": (
+                            "Volume modifié et confirmé par SooperLooper."
+                            if observed
+                            else "Volume envoyé; la confirmation OSC a échoué."
+                        ),
+                    }
                 else:
                     value = validate_control_value(
                         field(form, "value"), -1.0, 1.0, "Panoramique"
                     )
                     client.set_pan(loop_index, value)
-                    result = {"status": "sent", "message": "Panoramique de la loop modifié."}
+                    observed = confirm_sooperlooper_status(
+                        loop_index,
+                        lambda loop: abs(float(loop["pan"]) - value) <= 0.02,
+                    )
+                    result = {
+                        "status": "observed" if observed else "sent",
+                        "observed": observed,
+                        "message": (
+                            "Panoramique modifié et confirmé par SooperLooper."
+                            if observed
+                            else "Panoramique envoyé; la confirmation OSC a échoué."
+                        ),
+                    }
             except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
                 self.send_json(400, {"error": str(exc)})
                 return
@@ -1707,7 +1924,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": str(exc)})
                 return
             try:
-                restart_audio_service()
+                AUDIO_LIFECYCLE_MANAGER.restart_audio()
             except WebConfigurationError as exc:
                 self.send_json(503, {"error": str(exc)})
                 return
@@ -1737,7 +1954,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 devices,
                 previous_settings["hardware_monitor_volumes"],
             )
-            rate_result = detect_common_sample_rates(
+            rate_result = AUDIO_LIFECYCLE_MANAGER.probe_sample_rates(
                 str(settings["capture_device"]),
                 str(settings["playback_device"]),
                 int(settings["input_channels"]),
@@ -1769,8 +1986,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            apply_capture_source(settings)
-            restart_audio_service()
+            AUDIO_LIFECYCLE_MANAGER.apply_settings(settings)
         except WebConfigurationError as exc:
             token = secrets.token_urlsafe(24)
             page = render_page(
@@ -1809,7 +2025,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 str(device["alsa_name"]) for device in devices["playback_devices"]
             }:
                 raise WebConfigurationError("Selected playback device is not currently available.")
-            rates = detect_common_sample_rates(
+            rates = AUDIO_LIFECYCLE_MANAGER.probe_sample_rates(
                 capture_device,
                 playback_device,
                 input_channels,

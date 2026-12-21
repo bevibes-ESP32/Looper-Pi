@@ -528,6 +528,8 @@ class WebConfigurationTests(unittest.TestCase):
         page = web.render_page(devices, valid_settings(), "csrf-token")
 
         self.assertIn('fetch("/sample-rates"', page)
+        self.assertIn('detectButton.addEventListener("click"', page)
+        self.assertIn('id="detect-sample-rates"', page)
         self.assertIn('audioCard.addEventListener("change"', page)
         self.assertIn("Instrument (Guitar In)", page)
         self.assertIn("Line In", page)
@@ -817,6 +819,44 @@ class WebConfigurationTests(unittest.TestCase):
         with urlopen(f"http://127.0.0.1:{server.server_port}/health", timeout=2) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(json.load(response), {"ok": True})
+
+    def test_system_status_endpoint_reports_service_health_without_starting_clients(self):
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+
+        active = subprocess.CompletedProcess(
+            ["systemctl"], 0, stdout="active\n", stderr=""
+        )
+        with (
+            mock.patch.object(web.subprocess, "run", return_value=active),
+            mock.patch.object(
+                web,
+                "request_transport",
+                return_value={"state": "stopped"},
+            ),
+            mock.patch.object(
+                web.SooperLooperClient,
+                "status",
+                return_value={"loop_count": 4},
+            ),
+        ):
+            with urlopen(
+                f"http://127.0.0.1:{server.server_port}/system/status",
+                timeout=2,
+            ) as response:
+                result = json.load(response)
+
+        self.assertEqual(
+            result["services"],
+            {"jack": "active", "transport": "active", "sooperlooper": "active"},
+        )
+        self.assertEqual(result["transport"], "connected")
+        self.assertEqual(result["sooperlooper"], "active")
+        self.assertEqual(result["looper_count"], 4)
 
     def test_jack_restart_endpoint_requires_csrf_and_reports_success(self):
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)

@@ -10,8 +10,10 @@ Les installateurs, la page de configuration audio, les commandes de base du
 transport JACK et les contrôles web de SooperLooper sont implémentés. Les
 paquets disponibles sont vérifiés après installation et les scripts peuvent
 être relancés. **L'ensemble n'a pas encore été validé sur le Raspberry Pi ni
-avec l'interface audio réelle.** Le Drummer, ses services et mappings restent
-à implémenter après vérification des interfaces MIDI d'Hydrogen sur la cible.
+avec l'interface audio réelle.** Hydrogen 1.2.2, ses sorties JACK et ses ports
+MIDI ont été vérifiés sur le Pi cible; les mappings MIDI vers les actions internes
+restent à apprendre et valider. Le helper OSC/Mido est disponible dans
+`drummer/hydrogen.py`, sans envoi automatique de notes non mappées.
 
 ## Architecture
 
@@ -151,6 +153,10 @@ mesure de latence aller-retour. À l'application, JACK est redémarré et vérif
 pour confirmer que ses ports stéréo sont disponibles; en cas d'échec, le journal
 du service est affiché. Après une application réussie, la page redirige vers une
 requête GET afin qu'un rafraîchissement ne répète pas le redémarrage de JACK.
+À l'ouverture de la page, aucune détection ALSA n'est lancée: elle reste
+explicite via le bouton « Détecter les fréquences » et demande confirmation
+avant toute interruption possible de JACK. Les opérations Web qui sondent,
+redémarrent ou appliquent la configuration audio utilisent un verrou commun.
 La stabilité reste à tester avec l'interface réelle.
 
 La case de monitoring direct contrôle les connexions stéréo JACK. Pour éviter

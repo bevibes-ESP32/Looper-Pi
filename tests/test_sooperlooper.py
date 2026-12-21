@@ -230,6 +230,8 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('data-action="record"', page)
         self.assertIn('data-action="overdub"', page)
         self.assertIn('data-action="clear"', page)
+        self.assertIn(">Annuler</button>", page)
+        self.assertNotIn(">Effacer</button>", page)
         self.assertIn('data-control="volume"', page)
         self.assertIn('data-control="pan"', page)
         self.assertEqual(page.count('class="looper-track"'), 4)

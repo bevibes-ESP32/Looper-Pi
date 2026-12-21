@@ -856,3 +856,49 @@ Je te propose de faire réaliser à GitHub Copilot une première série de modif
 Nous pourrons ensuite valider chaque modification sur ton Raspberry Pi 4 avec la POD Studio UX1 avant de passer à la refactorisation.
 
 Mon objectif est simple : l'interface doit devenir une véritable console de pilotage de l'instrument, et non un élément susceptible de perturber son fonctionnement.
+
+## Suivi d'avancement (2026-12-21)
+
+Les protections opérationnelles suivantes ont été mises en œuvre dans le dépôt :
+
+* le chargement de la page ne lance plus automatiquement la détection ALSA ;
+* la détection est accessible depuis un bouton explicite avec confirmation ;
+* les opérations de sondage, redémarrage et application audio passent par un verrou
+  commun de cycle de vie ;
+* les réglages transport sont sérialisés avec un léger debounce ;
+* l'endpoint `GET /system/status` expose les états systèmes disponibles ;
+* l'application des réglages utilise une redirection GET afin qu'un
+  rafraîchissement ne rejoue pas le POST.
+
+Les refactorisations structurelles de grande ampleur (séparation complète des
+routes, templates statiques et gestionnaires de services) restent un chantier
+progressif. Les validations matérielles, les confirmations d'exécution OSC
+observables et les tests navigateur restent à effectuer sur le Raspberry Pi.
+
+## Validation cible du 21 décembre 2026
+
+Sur le Raspberry Pi accessible à `192.168.8.51` :
+
+* JACK, transport, SooperLooper et le service web sont actifs.
+* La POD Studio UX1 est visible dans ALSA sous `PODStudioUX1`.
+* Les ports système JACK sont routés vers les quatre ports communs
+  SooperLooper.
+* `/system/status` répond 200 et rapporte les trois services actifs.
+* Le chargement de la page ne fait pas varier le compteur de redémarrages JACK
+  et ne déclenche pas la détection `/sample-rates`.
+* Les contrôles volume/panoramique SooperLooper ont été réobservés comme
+  appliqués sur la cible.
+* Hydrogen 1.2.2 est installé et expose hors écran les sorties JACK
+  `Hydrogen:out_L`/`Hydrogen:out_R`, ainsi que les ports ALSA MIDI
+  `Hydrogen Midi-In`/`Hydrogen Midi-Out`.
+* Mido voit ces ports avec les noms vérifiés `Hydrogen:Hydrogen Midi-In 129:0`
+  et `Hydrogen:Hydrogen Midi-Out 129:1`.
+* Hydrogen expose un socket OSC UDP sur le port 9000 lorsqu'OSC est activé
+  dans une configuration temporaire. Les commandes documentées PLAY/STOP/BPM
+  sont encodées par le nouveau helper sans prétendre que le démarrage réel
+  des services ait été validé.
+
+Les mappings MIDI Hydrogen vers des actions internes ne sont pas envoyés
+automatiquement : aucune table cible n'a été approuvée ou appris sur la session
+physique. La validation audio à l'écoute, les actions sur un contrôleur MIDI réel
+et une session graphique Hydrogen restent hors portée de cette vérification.
