@@ -902,3 +902,21 @@ Les mappings MIDI Hydrogen vers des actions internes ne sont pas envoyés
 automatiquement : aucune table cible n'a été approuvée ou appris sur la session
 physique. La validation audio à l'écoute, les actions sur un contrôleur MIDI réel
 et une session graphique Hydrogen restent hors portée de cette vérification.
+
+## État d'accomplissement des suggestions
+
+Toutes les suggestions opérationnelles ne sont pas encore réalisées :
+
+* les protections P0, la supervision P1, l'historique XRUN et les commandes
+  Hydrogen vérifiées ont été avancées dans le dépôt ;
+* la refactorisation P2 complète n'a pas été réalisée : `web/web.py` reste
+  monolithique pour les routes, le HTML, le CSS et les scripts ;
+* les tests navigateur JavaScript automatisés dédiés ne sont pas disponibles dans
+  cet environnement ;
+* les mappings MIDI physiques, la validation à l'écoute et les actions sur
+  contrôleur réel restent à qualifier sur une session graphique/audio.
+
+Ces points ne doivent pas être présentés comme terminés. Les modifications
+logiciels faisables ont été ajoutées, mais une séparation réelle du serveur Web
+et une validation musicale matérielle demandent un chantier/refacturation
+ultérieure et des sessions physiques explicites.

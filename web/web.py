@@ -700,6 +700,8 @@ def sample_rate_detection_script(
 (() => {
     const xrunCount = document.getElementById("xrun-count");
     const xrunStatus = document.getElementById("xrun-status");
+    const xrunLast = document.getElementById("xrun-last");
+    const xrunHistory = document.getElementById("xrun-history");
     const xrunReset = document.getElementById("xrun-reset");
     const jackStatus = document.getElementById("jack-status");
     const jackActionStatus = document.getElementById("jack-action-status");
@@ -722,11 +724,27 @@ def sample_rate_detection_script(
                 xrunStatus.textContent = result.error || "Compteur en démarrage";
                 xrunReset.disabled = true;
             }
+            if (result.last_occurrence) {
+                const occurred = new Date(result.last_occurrence);
+                xrunLast.textContent =
+                    `Dernière occurrence : ${occurred.toLocaleString("fr-FR")}`;
+            } else {
+                xrunLast.textContent = "Dernière occurrence : aucune";
+            }
+            xrunHistory.replaceChildren();
+            for (const entry of (result.history || []).slice().reverse()) {
+                const item = document.createElement("li");
+                item.textContent =
+                    `${new Date(entry.occurred_at).toLocaleString("fr-FR")} — ${entry.message}`;
+                xrunHistory.append(item);
+            }
         } catch (error) {
             xrunCount.textContent = "—";
             xrunStatus.className = "error";
             xrunStatus.textContent = error.message;
             xrunReset.disabled = true;
+            xrunLast.textContent = "Dernière occurrence : inconnue";
+            xrunHistory.replaceChildren();
         }
     }
 
@@ -1118,6 +1136,8 @@ def transport_control_script(csrf_token: str) -> str:
     async function sendCommand(path, values = {}) {
         playButton.disabled = true;
         stopButton.disabled = true;
+        tempoInput.disabled = true;
+        meterInput.disabled = true;
         message.className = "warning";
         message.textContent = "Commande transport en cours…";
         try {
@@ -1138,6 +1158,8 @@ def transport_control_script(csrf_token: str) -> str:
         } finally {
             playButton.disabled = false;
             stopButton.disabled = false;
+            tempoInput.disabled = false;
+            meterInput.disabled = false;
         }
     }
 
@@ -1300,7 +1322,11 @@ def sooperlooper_control_script(csrf_token: str) -> str:
     async function sendCommand(path, values = {}, control = null) {
         if (busy) return;
         busy = true;
-        if (control) control.disabled = true;
+        loops.forEach(card => {
+            card.querySelectorAll("button, input").forEach(item => {
+                item.disabled = true;
+            });
+        });
         message.className = "warning";
         message.textContent = "Commande SooperLooper en cours…";
         try {
@@ -1532,6 +1558,8 @@ input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem
 .looper-track .track-state{{font-weight:700}}.looper-track label{{margin:.55rem 0 .2rem}}
 .xrun-counter{{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}}
 .xrun-counter button{{padding:.45rem .75rem;background:#374151}}
+.xrun-history{{margin:.35rem 0 0;padding-left:1.2rem;max-height:8rem;overflow:auto}}
+.xrun-history li{{font-size:.85rem}}
 .warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
 small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
 @media(max-width:600px){{.row,.looper-grid{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}}}
@@ -1588,6 +1616,8 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <section class="xrun-counter" aria-live="polite">
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
 <span id="xrun-status" class="warning">Compteur en démarrage</span>
+<small id="xrun-last">Dernière occurrence : aucune</small>
+<ol id="xrun-history" class="xrun-history"></ol>
 <button id="xrun-reset" type="button" disabled>Réinitialiser</button>
 <small>Messages du journal JACK depuis le démarrage du web ou la dernière réinitialisation.</small>
 </section>

@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -624,8 +625,14 @@ class WebConfigurationTests(unittest.TestCase):
         counter.consume_line("JackTimedDriver::Process XRun = 125 usec")
         counter.consume_line("JACK server started")
 
-        self.assertEqual(counter.snapshot()["count"], 2)
-        self.assertEqual(counter.reset()["count"], 0)
+        snapshot = counter.snapshot()
+        self.assertEqual(snapshot["count"], 2)
+        self.assertIsNotNone(snapshot["last_occurrence"])
+        self.assertEqual(len(snapshot["history"]), 2)
+        reset = counter.reset()
+        self.assertEqual(reset["count"], 0)
+        self.assertIsNone(reset["last_occurrence"])
+        self.assertEqual(reset["history"], [])
 
     def test_xrun_counter_follows_audio_service_journal(self):
         process = SimpleNamespace(
@@ -819,6 +826,35 @@ class WebConfigurationTests(unittest.TestCase):
         with urlopen(f"http://127.0.0.1:{server.server_port}/health", timeout=2) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(json.load(response), {"ok": True})
+
+    def test_audio_lifecycle_manager_serializes_concurrent_restart_requests(self):
+        lock = threading.RLock()
+        manager = web.AudioLifecycleManager(lock)
+        active = 0
+        maximum = 0
+        condition = threading.Condition()
+
+        def restart() -> None:
+            nonlocal active, maximum
+            with condition:
+                active += 1
+                maximum = max(maximum, active)
+            time.sleep(0.02)
+            with condition:
+                active -= 1
+                condition.notify_all()
+
+        with mock.patch.object(web, "restart_audio_service", side_effect=restart):
+            threads = [
+                threading.Thread(target=manager.restart_audio)
+                for _ in range(4)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=2)
+
+        self.assertEqual(maximum, 1)
 
     def test_system_status_endpoint_reports_service_health_without_starting_clients(self):
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
