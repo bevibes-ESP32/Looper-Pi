@@ -23,7 +23,11 @@ LOOP_CONTROLS = (
     "wet",
     "pan_1",
     "pan_2",
+    "sync",
+    "playback_sync",
+    "quantize",
 )
+GLOBAL_SYNC_SOURCE_JACK = -1.0
 SUPPORTED_HIT_COMMANDS = frozenset(
     {"record", "overdub", "mute", "mute_on", "mute_off", "undo_all"}
 )
@@ -149,6 +153,15 @@ class SooperLooperClient:
                     ),
                 )
             values = self._collect_loop_values(client_socket, expected)
+            self._send(
+                client_socket,
+                encode_osc_message(
+                    "/get",
+                    "sss",
+                    ("sync_source", return_url, OSC_REPLY_PATH),
+                ),
+            )
+            sync_source = self._collect_global_sync_source(client_socket)
 
         loops = []
         for loop_index in range(query_count):
@@ -174,12 +187,20 @@ class SooperLooperClient:
                     "has_loop": length > 0.0,
                     "volume": min(1.0, max(0.0, volume)),
                     "pan": min(1.0, max(-1.0, pan_left + pan_right - 1.0)),
+                    "sync": self._finite_control(controls["sync"], "sync") > 0.5,
+                    "playback_sync": self._finite_control(
+                        controls["playback_sync"], "playback_sync"
+                    ) > 0.5,
+                    "quantize": self._integer_control(
+                        controls["quantize"], "quantize"
+                    ),
                 }
             )
         return {
             "status": "active",
             "version": server_version,
             "loop_count": loop_count,
+            "sync_source": sync_source,
             "loops": loops,
         }
 
@@ -209,6 +230,31 @@ class SooperLooperClient:
             loop_index,
             (("pan_1", left_position), ("pan_2", right_position)),
         )
+
+    def set_global(self, control: str, value: float) -> None:
+        if control not in {"sync_source"}:
+            raise SooperLooperValidationError("Unsupported SooperLooper global control.")
+        with self._open_socket() as client_socket:
+            self._send(
+                client_socket,
+                encode_osc_message("/set", "sf", (control, value)),
+            )
+
+    def set_sync(self, loop_index: int, enabled: bool) -> None:
+        self._set_controls(loop_index, (("sync", 1.0 if enabled else 0.0),))
+
+    def set_playback_sync(self, loop_index: int, enabled: bool) -> None:
+        self._set_controls(
+            loop_index,
+            (("playback_sync", 1.0 if enabled else 0.0),),
+        )
+
+    def set_quantize(self, loop_index: int, mode: int) -> None:
+        if mode not in {0, 1, 2, 3}:
+            raise SooperLooperValidationError(
+                "Quantize must be off, cycle, 8th, or loop."
+            )
+        self._set_controls(loop_index, (("quantize", float(mode)),))
 
     def _set_controls(
         self, loop_index: int, controls: tuple[tuple[str, float], ...]
@@ -313,6 +359,17 @@ class SooperLooperClient:
             ):
                 values[key] = value
         return values
+
+    def _collect_global_sync_source(self, client_socket: socket.socket) -> float:
+        deadline = time.monotonic() + self.timeout
+        while True:
+            address, _, arguments = self._receive(client_socket, deadline)
+            if address != OSC_REPLY_PATH or len(arguments) != 3:
+                continue
+            source, control, value = arguments
+            if isinstance(control, str) and control == "sync_source":
+                if isinstance(value, (int, float)):
+                    return float(value)
 
     def _receive(
         self, client_socket: socket.socket, deadline: float

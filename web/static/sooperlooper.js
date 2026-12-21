@@ -64,6 +64,10 @@
                 message.className = "";
                 message.textContent = "";
             }
+            const syncSource = document.getElementById("sooperlooper-sync-source");
+            if (syncSource && result.sync_source !== undefined) {
+                syncSource.value = String(Number(result.sync_source));
+            }
 
             for (const card of loops) {
                 const index = Number(card.dataset.loop);
@@ -74,6 +78,9 @@
                 const pan = document.getElementById(`loop-${index}-pan`);
                 const volumeValue = document.getElementById(`loop-${index}-volume-value`);
                 const panValue = document.getElementById(`loop-${index}-pan-value`);
+                const sync = document.getElementById(`loop-${index}-sync`);
+                const playbackSync = document.getElementById(`loop-${index}-playback-sync`);
+                const quantize = document.getElementById(`loop-${index}-quantize`);
                 const loop = result.loops.find(item => item.index === index);
                 const hasLoop = Boolean(loop && loop.has_loop);
 
@@ -104,6 +111,13 @@
                 }
                 volumeValue.textContent = `${Math.round(Number(volume.value) * 100)}%`;
                 panValue.textContent = panLabel(Number(pan.value));
+                if (sync && loop.sync !== undefined) sync.checked = Boolean(loop.sync);
+                if (playbackSync && loop.playback_sync !== undefined) {
+                    playbackSync.checked = Boolean(loop.playback_sync);
+                }
+                if (quantize && loop.quantize !== undefined) {
+                    quantize.value = String(loop.quantize);
+                }
                 card.querySelectorAll("button").forEach(button => {
                     button.disabled = button.dataset.action !== "record" && !hasLoop;
                 });
@@ -191,6 +205,39 @@
                 );
             });
         }
+        const sync = document.getElementById(`loop-${index}-sync`);
+        const playbackSync = document.getElementById(`loop-${index}-playback-sync`);
+        const quantize = document.getElementById(`loop-${index}-quantize`);
+        if (sync) {
+            sync.addEventListener("change", () => sendCommand(
+                `/sooperlooper/${index}/sync`,
+                {value: sync.checked ? "1" : "0"},
+                sync
+            ));
+        }
+        if (playbackSync) {
+            playbackSync.addEventListener("change", () => sendCommand(
+                `/sooperlooper/${index}/playback_sync`,
+                {value: playbackSync.checked ? "1" : "0"},
+                playbackSync
+            ));
+        }
+        if (quantize) {
+            quantize.addEventListener("change", () => sendCommand(
+                `/sooperlooper/${index}/quantize`,
+                {value: quantize.value},
+                quantize
+            ));
+        }
+    }
+
+    const syncSource = document.getElementById("sooperlooper-sync-source");
+    if (syncSource) {
+        syncSource.addEventListener("change", () => sendCommand(
+            "/sooperlooper/settings",
+            {sync_source: syncSource.value},
+            syncSource
+        ));
     }
 
     document.addEventListener("visibilitychange", () => {

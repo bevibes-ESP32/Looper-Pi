@@ -68,6 +68,16 @@ class FakeSooperLooper:
             )
             self.socket.sendto(response, sender)
             return
+        if address == "/get":
+            control, _, response_path = arguments
+            if control == "sync_source":
+                response = sooperlooper_control.encode_osc_message(
+                    response_path, "isf", (-2, control, -1.0)
+                )
+                self.socket.sendto(response, sender)
+            return
+        if address == "/set":
+            return
 
         parts = address.split("/")
         if len(parts) != 4 or parts[1] != "sl":
@@ -91,6 +101,9 @@ class FakeSooperLooper:
                 "wet": 0.75,
                 "pan_1": 0.0,
                 "pan_2": 1.0,
+                "sync": 1.0,
+                "playback_sync": 0.0,
+                "quantize": 1.0,
             }
             response = sooperlooper_control.encode_osc_message(
                 response_path, "isf", (loop_index, control, values[control])
@@ -122,6 +135,7 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.assertEqual(result["status"], "active")
         self.assertEqual(result["version"], "1.7.8")
         self.assertEqual(result["loop_count"], 4)
+        self.assertEqual(result["sync_source"], -1.0)
         self.assertEqual(len(result["loops"]), 4)
         self.assertEqual(
             result["loops"][0],
@@ -135,6 +149,9 @@ class SooperLooperOSCClientTests(unittest.TestCase):
                 "has_loop": True,
                 "volume": 0.75,
                 "pan": 0.0,
+                "sync": True,
+                "playback_sync": False,
+                "quantize": 1,
             },
         )
         self.assertFalse(result["loops"][1]["has_loop"])
@@ -234,8 +251,11 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertNotIn(">Effacer</button>", page)
         self.assertIn('data-control="volume"', page)
         self.assertIn('data-control="pan"', page)
+        self.assertIn('id="sooperlooper-sync-source"', page)
+        self.assertIn('data-loop-sync', page)
+        self.assertIn('data-loop-quantize', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=3"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
         with mock.patch.object(web.SooperLooperClient, "hit") as hit:
@@ -308,6 +328,12 @@ class SooperLooperRunnerTests(unittest.TestCase):
             run_sooperlooper.SooperLooperClient,
             "status",
             return_value=status,
+        ), mock.patch.object(
+            run_sooperlooper.SooperLooperClient,
+            "set_global",
+        ), mock.patch.object(
+            run_sooperlooper.SooperLooperClient,
+            "set_sync",
         ):
             run_sooperlooper.verify_osc_service()
 

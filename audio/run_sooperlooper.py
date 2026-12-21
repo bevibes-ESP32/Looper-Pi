@@ -121,13 +121,17 @@ def connect_audio_ports() -> None:
 
 
 def verify_osc_service() -> None:
-    status = SooperLooperClient().status()
+    client = SooperLooperClient()
+    status = client.status()
     if status["loop_count"] != 4:
         raise RuntimeError(
             f"SooperLooper OSC reports {status['loop_count']} loop(s); expected four."
         )
+    client.set_global("sync_source", -1.0)
+    for loop_index in range(4):
+        client.set_sync(loop_index, True)
     print(
-        f"SooperLooper OSC is responding ({status['version']}, four loops).",
+        f"SooperLooper OSC is responding ({status['version']}, four loops, JACK sync enabled).",
         flush=True,
     )
 

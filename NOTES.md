@@ -897,6 +897,15 @@ Sur le Raspberry Pi accessible à `192.168.8.51` :
   dans une configuration temporaire. Les commandes documentées PLAY/STOP/BPM
   sont encodées par le nouveau helper sans prétendre que le démarrage réel
   des services ait été validé.
+* SooperLooper 1.7.8 expose `sync_source=-1` pour JACK, les modes quantize
+  0/1/2/3 pour off/cycle/8th/loop, et les paramètres par loop `sync`,
+  `playback_sync` et `quantize`.
+* Le runner SooperLooper sélectionne JACK comme source globale et active
+  `sync` sur les quatre loops au démarrage.
+* L'interface expose la source globale et les réglages par loop.
+* La réponse globale `/get sync_source` de SooperLooper 1.7.8 place la valeur
+  réelle dans l'argument float (`-1.0` pour JACK); l'identifiant entier associé
+  n'est pas la valeur de la source.
 
 Les mappings MIDI Hydrogen vers des actions internes ne sont pas envoyés
 automatiquement : aucune table cible n'a été approuvée ou appris sur la session

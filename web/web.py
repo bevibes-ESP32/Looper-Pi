@@ -1571,9 +1571,29 @@ def render_page(
 <section class="transport-panel" aria-labelledby="sooperlooper-heading">
 <h2 id="sooperlooper-heading">SooperLooper</h2>
 <p>État du service : <strong id="sooperlooper-status" class="warning" aria-live="polite">Connexion…</strong></p>
+<div class="sooperlooper-sync">
+<label for="sooperlooper-sync-source">Source de synchronisation</label>
+<select id="sooperlooper-sync-source">
+<option value="-3">Interne</option>
+<option value="-2">MIDI</option>
+<option value="-1">JACK transport</option>
+<option value="0">Aucune</option>
+</select>
+</div>
 <div class="looper-grid">
 {"".join(f'''<article class="looper-track" data-loop="{index}">
 <h3>Loop {index + 1}</h3>
+<div class="looper-sync-controls">
+<label><input id="loop-{index}-sync" type="checkbox" data-loop-sync> Synchronisée</label>
+<label><input id="loop-{index}-playback-sync" type="checkbox" data-loop-playback-sync> Playback sync</label>
+<label for="loop-{index}-quantize">Quantize</label>
+<select id="loop-{index}-quantize" data-loop-quantize>
+<option value="0">Off</option>
+<option value="1">Cycle</option>
+<option value="2">8th</option>
+<option value="3">Loop</option>
+</select>
+</div>
 <p class="track-state" id="loop-{index}-state" aria-live="polite">Connexion…</p>
 <progress id="loop-{index}-progress" max="1" value="0" aria-label="Progression de la loop {index + 1}"></progress>
 <small id="loop-{index}-position">État en attente</small>
@@ -1636,7 +1656,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js"></script>
+<script src="/static/sooperlooper.js?v=3"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 

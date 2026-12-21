@@ -57,9 +57,13 @@ JACK n'est pas prêt), puis connecte les ports communs à la capture et à la le
 système. La page affiche leur état OSC, permet Rec, Play/reprise, Overdub,
 Mute et Effacer, et règle le volume et le panoramique par loop. Play reprend
 une loop muette en lecture continue; Effacer utilise `undo_all`, la commande
-SooperLooper disponible. Cette interface ne démarre, n'arrête ni ne synchronise
-le transport JACK. Le service, les connexions audio et les réponses OSC restent
-à vérifier sur le Pi.
+SooperLooper disponible. Le runner sélectionne JACK comme source de
+synchronisation globale et active la synchronisation des quatre loops. La page
+permet de changer la source, `sync`, `playback_sync` et quantize par loop
+(off/cycle/8th/loop). Les commandes restent indépendantes de la commande Play/
+Stop du transport; elles peuvent suivre les positions JACK selon les réglages
+SooperLooper. Le service, les connexions audio et les réponses OSC restent à
+vérifier sur le Pi.
 
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés
