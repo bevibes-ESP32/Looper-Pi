@@ -51,48 +51,67 @@ def reconcile_pending_phrase(factory) -> None:
         transition = PENDING_TRANSITION
         if transition is None:
             return
+        transition = dict(transition)
+    try:
+        status = factory().status()
+    except (SooperLooperError, OSError):
+        return
+    with PENDING_TRANSITION_LOCK:
+        current = PENDING_TRANSITION
+    if (
+        current is None
+        or current["target"] != transition["target"]
+        or current["source"] != transition["source"]
+    ):
+        return
+    loops = status.get("loops", [])
+    target = int(transition["target"])
+    source = int(transition["source"])
+    target_loop = next((loop for loop in loops if loop["index"] == target), None)
+    source_loop = next((loop for loop in loops if loop["index"] == source), None)
+    if target_loop is None or not target_loop["has_loop"]:
+        with PENDING_TRANSITION_LOCK:
+            if PENDING_TRANSITION is not None:
+                PENDING_TRANSITION = None
+        return
+    if source_loop is None:
+        with PENDING_TRANSITION_LOCK:
+            if PENDING_TRANSITION is not None:
+                PENDING_TRANSITION = None
+        return
+    if not transition["sent"]:
+        cycle_len = float(source_loop.get("cycle_len", 0.0))
+        position = float(source_loop["loop_position"])
+        last_position = float(transition["last_position"])
+        boundary_reached = (
+            cycle_len > 0 and position >= cycle_len
+        ) or (
+            cycle_len > 0
+            and last_position >= cycle_len * 0.5
+            and last_position > position
+            and position <= 0.02
+        )
+        transition["last_position"] = position
+        if not boundary_reached:
+            with PENDING_TRANSITION_LOCK:
+                if PENDING_TRANSITION is not None:
+                    PENDING_TRANSITION["last_position"] = position
+            return
         try:
-            status = factory().status()
+            client = factory()
+            client.hit(source, "mute_on")
+            client.hit(target, "mute_off")
         except (SooperLooperError, OSError):
             return
-        loops = status.get("loops", [])
-        target = int(transition["target"])
-        source = int(transition["source"])
-        target_loop = next((loop for loop in loops if loop["index"] == target), None)
-        source_loop = next((loop for loop in loops if loop["index"] == source), None)
-        if target_loop is None or not target_loop["has_loop"]:
-            PENDING_TRANSITION = None
-            return
-        if source_loop is None:
-            PENDING_TRANSITION = None
-            return
-        if not transition["sent"]:
-            cycle_len = float(source_loop.get("cycle_len", 0.0))
-            position = float(source_loop["loop_position"])
-            last_position = float(transition["last_position"])
-            boundary_reached = (
-                cycle_len > 0 and position >= cycle_len
-            ) or (
-                cycle_len > 0
-                and last_position >= cycle_len * 0.5
-                and last_position > position
-                and position <= 0.02
-            )
-            transition["last_position"] = position
-            if not boundary_reached:
-                return
-            try:
-                client = factory()
-                client.hit(source, "mute_on")
-                client.hit(target, "mute_off")
-            except (SooperLooperError, OSError):
-                return
-            transition["sent"] = True
-            return
-        if (
-            int(target_loop["state"]) in (4, 5, 6, 7, 8, 12)
-            and int(source_loop["state"]) in (10, 20, 0)
-        ):
+        with PENDING_TRANSITION_LOCK:
+            if PENDING_TRANSITION is not None:
+                PENDING_TRANSITION["sent"] = True
+        return
+    if (
+        int(target_loop["state"]) in (4, 5, 6, 7, 8, 12)
+        and int(source_loop["state"]) in (10, 20, 0)
+    ):
+        with PENDING_TRANSITION_LOCK:
             PENDING_TRANSITION = None
 
 
@@ -174,7 +193,31 @@ def handle_post(
                         for loop_index, sync in enumerate(before):
                             client.set_sync(loop_index, sync)
                         settings["loop_sync_before"] = None
-                save_sooperlooper_settings(settings)
+                try:
+                    try:
+                        save_sooperlooper_settings(settings)
+                    except OSError as exc:
+                        handler.send_json(
+                            200,
+                            {
+                                "status": "runtime_applied",
+                                "persisted": False,
+                                "observed": True,
+                                "error": f"Réglage appliqué mais persistance impossible: {exc}",
+                            },
+                        )
+                        return True
+                except OSError as exc:
+                    handler.send_json(
+                        200,
+                        {
+                            "status": "runtime_applied",
+                            "persisted": False,
+                            "observed": True,
+                            "error": f"Réglage appliqué mais persistance impossible: {exc}",
+                        },
+                    )
+                    return True
         except (UnicodeDecodeError, ValueError) as exc:
             handler.send_json(400, {"error": str(exc)})
             return True
@@ -210,7 +253,19 @@ def handle_post(
         if confirmed:
             settings = load_sooperlooper_settings()
             settings["sync_source"] = sync_source
-            save_sooperlooper_settings(settings)
+            try:
+                save_sooperlooper_settings(settings)
+            except OSError as exc:
+                handler.send_json(
+                    200,
+                    {
+                        "status": "runtime_applied",
+                        "persisted": False,
+                        "observed": True,
+                        "error": f"Source appliquée mais persistance impossible: {exc}",
+                    },
+                )
+                return True
         else:
             try:
                 sooperlooper_factory().status()
@@ -293,7 +348,19 @@ def handle_post(
                 loop_settings["relative_sync"] = value != 0
             else:
                 loop_settings["quantize"] = int(value)
-            save_sooperlooper_settings(settings)
+            try:
+                save_sooperlooper_settings(settings)
+            except OSError as exc:
+                handler.send_json(
+                    200,
+                    {
+                        "status": "runtime_applied",
+                        "persisted": False,
+                        "observed": True,
+                        "error": f"Réglage appliqué mais persistance impossible: {exc}",
+                    },
+                )
+                return True
         handler.send_json(
             200,
             {
@@ -309,7 +376,7 @@ def handle_post(
         return True
 
     match = re.fullmatch(
-        r"/sooperlooper/(\d+)/(record|play|overdub|mute|clear|volume|pan|select)",
+        r"/sooperlooper/(\d+)/(record|play|overdub|mute|clear|stop|volume|pan|select)",
         path,
     )
     if not match:
@@ -341,7 +408,7 @@ def handle_post(
                     },
                 )
                 return True
-            if action in {"record", "overdub", "play"} and settings["play_mode"] == "single":
+            if action in {"record", "overdub", "play", "stop"} and settings["play_mode"] == "single":
                 status = client.status()
                 available = [loop for loop in status["loops"] if loop["index"] == loop_index]
                 if not available:
@@ -381,13 +448,14 @@ def handle_post(
                 for loop in status["loops"]:
                     if loop["index"] != loop_index:
                         client.hit(loop["index"], "mute_on")
-            if action in {"record", "overdub", "mute", "clear", "play"}:
+            if action in {"record", "overdub", "mute", "clear", "play", "stop"}:
                 command = {
                     "record": "record",
                     "play": "mute_off",
                     "overdub": "overdub",
                     "mute": "mute",
                     "clear": "undo_all",
+                    "stop": "pause",
                 }[action]
                 client.hit(loop_index, command)
                 expected_states = {
@@ -395,6 +463,7 @@ def handle_post(
                     "mute_off": (4,),
                     "overdub": (5,),
                     "mute": (10,),
+                    "pause": (14,),
                 }
                 observed = action != "clear" and confirm_status(
                     loop_index,

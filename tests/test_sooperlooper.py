@@ -262,10 +262,17 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('id="sooperlooper-sync-source"', page)
         self.assertIn('data-loop-sync', page)
         self.assertIn('data-loop-quantize', page)
+        self.assertIn('aria-label="À propos de Sync"', page)
+        self.assertIn('aria-label="À propos de Playback Sync"', page)
+        self.assertIn('aria-label="À propos de Round"', page)
+        self.assertIn('aria-label="À propos de Relative Sync"', page)
+        self.assertIn('data-loop-round', page)
+        self.assertIn('data-loop-relative-sync', page)
+        self.assertIn('data-action="select"', page)
         self.assertIn('data-action="select"', page)
         self.assertIn('name="looper-play-mode"', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=8"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=12"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
         with mock.patch.object(web.SooperLooperClient, "hit") as hit:
@@ -420,6 +427,23 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertNotIn(mock.call(0, "mute_on"), hit.call_args_list)
         self.assertIn(mock.call(2, "mute_off"), hit.call_args_list)
 
+    def test_stop_action_routes_to_supported_pause_hit(self):
+        with mock.patch.object(web.SooperLooperClient, "hit") as hit:
+            with urlopen(self.post("/sooperlooper/1/stop", {}), timeout=2) as response:
+                json.load(response)
+        hit.assert_called_with(1, "pause")
+
+    def test_static_script_does_not_disable_all_loop_controls(self):
+        script_path = ROOT / "web" / "static" / "sooperlooper.js"
+        script = script_path.read_text(encoding="utf-8")
+        self.assertIn("if (control) control.disabled = true;", script)
+        self.assertNotIn(
+            "loops.forEach(card =>",
+            script,
+        )
+        self.assertIn("sync.disabled = false;", script)
+        self.assertIn("relativeSync.disabled = false;", script)
+
     def test_loop_sync_route_preserves_and_restores_individual_sync_values(self):
         status = {
             "loops": [
@@ -499,6 +523,16 @@ class SooperLooperWebTests(unittest.TestCase):
         sooperlooper_routes.reconcile_pending_phrase(lambda: client)
         client.hit.assert_any_call(0, "mute_on")
         client.hit.assert_any_call(1, "mute_off")
+
+    def test_quantize_rejects_fractional_and_out_of_range_values(self):
+        for value in ("1.8", "4", "-1"):
+            with self.subTest(value=value):
+                with self.assertRaises(HTTPError) as raised:
+                    urlopen(
+                        self.post("/sooperlooper/0/quantize", {"value": value}),
+                        timeout=2,
+                    )
+                self.assertEqual(raised.exception.code, 400)
 
     def test_volume_and_pan_routes_validate_and_forward_values(self):
         with (

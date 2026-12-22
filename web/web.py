@@ -1581,6 +1581,7 @@ def render_page(
 <option value="loop_end">Loop End</option>
 </select>
 <label><input id="loop-sync" type="checkbox" checked> Loop Sync</label>
+<button id="phrase-cancel" type="button" class="secondary">Annuler le changement en attente</button>
 </fieldset>
 <div class="sooperlooper-sync">
 <label for="sooperlooper-sync-source">Source de synchronisation</label>
@@ -1595,18 +1596,17 @@ def render_page(
 {"".join(f'''<article class="looper-track" data-loop="{index}">
 <h3>Loop {index + 1}</h3>
 <div class="looper-sync-controls">
-<label><input id="loop-{index}-sync" type="checkbox" data-loop-sync> Synchronisée</label>
-<label><input id="loop-{index}-playback-sync" type="checkbox" data-loop-playback-sync> Playback sync</label>
-<label><input id="loop-{index}-round" type="checkbox" data-loop-round> Round</label>
-<label><input id="loop-{index}-relative-sync" type="checkbox" data-loop-relative-sync> Relative sync</label>
-<label for="loop-{index}-quantize">Quantize <span class="sync-help" tabindex="0" data-help="Définit les points de synchronisation utilisés pour démarrer et terminer les opérations sur cette piste.">ⓘ</span></label>
+<label><input id="loop-{index}-sync" type="checkbox" data-loop-sync> Synchronisée <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Sync" data-help="Active la quantification des opérations selon la source et Quantize.">ⓘ</span></label>
+<label><input id="loop-{index}-playback-sync" type="checkbox" data-loop-playback-sync> Playback sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Playback Sync" data-help="Réaligne automatiquement la lecture de cette boucle sur la source de synchronisation.">ⓘ</span></label>
+<label><input id="loop-{index}-round" type="checkbox" data-loop-round> Round <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Round" data-help="Prolonge l’enregistrement jusqu’au prochain point de synchronisation après la demande d’arrêt.">ⓘ</span></label>
+<label><input id="loop-{index}-relative-sync" type="checkbox" data-loop-relative-sync> Relative sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Relative Sync" data-help="Permet de commencer immédiatement tout en conservant une durée de boucle alignée sur la source.">ⓘ</span></label>
+<label for="loop-{index}-quantize">Quantize <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Quantize" data-help="Définit les points de synchronisation utilisés pour démarrer et terminer les opérations sur cette piste.">ⓘ</span></label>
 <select id="loop-{index}-quantize" data-loop-quantize>
 <option value="0">Off</option>
 <option value="1">Cycle</option>
 <option value="2">8th</option>
 <option value="3">Loop</option>
 </select>
-<small>Round <span class="sync-help" tabindex="0" data-help="Prolonge l’enregistrement jusqu’au prochain point de synchronisation après la demande d’arrêt.">ⓘ</span> · Relative sync <span class="sync-help" tabindex="0" data-help="Permet de commencer immédiatement tout en conservant une durée de boucle alignée sur la source.">ⓘ</span> · Playback sync <span class="sync-help" tabindex="0" data-help="Réalignement automatique de la lecture sur la source de synchronisation.">ⓘ</span> · Sync <span class="sync-help" tabindex="0" data-help="Active la quantification des opérations selon la source et Quantize.">ⓘ</span></small>
 </div>
 <p class="track-state" id="loop-{index}-state" aria-live="polite">Connexion…</p>
 <progress id="loop-{index}-progress" max="1" value="0" aria-label="Progression de la loop {index + 1}"></progress>
@@ -1616,6 +1616,7 @@ def render_page(
 <button type="button" data-action="play" disabled>Play</button>
 <button type="button" data-action="overdub" disabled>Overdub</button>
 <button type="button" data-action="mute" disabled>Mute</button>
+<button type="button" data-action="stop" disabled>Stop</button>
 <button type="button" data-action="clear" disabled>Annuler</button>
 <button type="button" data-action="select">Sélectionner</button>
 </div>
@@ -1671,7 +1672,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=8"></script>
+<script src="/static/sooperlooper.js?v=12"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 
@@ -1942,11 +1943,28 @@ def main() -> int:
         return 1
     print(f"Looper Pi audio configurator listening on http://{host}/", flush=True)
     XRUN_COUNTER.start()
+    phrase_stop = threading.Event()
+
+    def reconcile_phrases() -> None:
+        from routes.sooperlooper_routes import reconcile_pending_phrase
+
+        while not phrase_stop.is_set():
+            reconcile_pending_phrase(SooperLooperClient)
+            phrase_stop.wait(0.05)
+
+    phrase_thread = threading.Thread(
+        target=reconcile_phrases,
+        name="looper-pi-phrase-transition",
+        daemon=True,
+    )
+    phrase_thread.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        phrase_stop.set()
+        phrase_thread.join(timeout=1)
         server.server_close()
         XRUN_COUNTER.stop()
     return 0

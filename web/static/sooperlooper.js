@@ -44,9 +44,20 @@
     }
 
     for (const help of document.querySelectorAll(".sync-help")) {
-        help.addEventListener("click", () => {
+        const activate = () => {
+            document.querySelectorAll(".sync-help.active").forEach(other => {
+                if (other !== help) other.classList.remove("active");
+            });
             help.classList.toggle("active");
+        };
+        help.addEventListener("click", activate);
+        help.addEventListener("keydown", event => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                activate();
+            }
         });
+        help.addEventListener("blur", () => help.classList.remove("active"));
     }
 
     async function updateStatus() {
@@ -145,6 +156,11 @@
                 if (quantize && loop.quantize !== undefined) {
                     quantize.value = String(loop.quantize);
                 }
+                if (sync) sync.disabled = false;
+                if (playbackSync) playbackSync.disabled = false;
+                if (round) round.disabled = false;
+                if (relativeSync) relativeSync.disabled = false;
+                if (quantize) quantize.disabled = false;
                 card.querySelectorAll("button").forEach(button => {
                     button.disabled = button.dataset.action !== "record" && !hasLoop;
                 });
@@ -172,11 +188,7 @@
     async function sendCommand(path, values = {}, control = null) {
         if (busy) return;
         busy = true;
-        loops.forEach(card => {
-            card.querySelectorAll("button, input").forEach(item => {
-                item.disabled = true;
-            });
-        });
+        if (control) control.disabled = true;
         message.className = "warning";
         message.textContent = "Commande SooperLooper en cours…";
         try {
@@ -309,6 +321,14 @@
             "/sooperlooper/loop_sync",
             {value: loopSync.checked ? "1" : "0"},
             loopSync
+        ));
+    }
+    const phraseCancel = document.getElementById("phrase-cancel");
+    if (phraseCancel) {
+        phraseCancel.addEventListener("click", () => sendCommand(
+            "/sooperlooper/phrase_cancel",
+            {},
+            phraseCancel
         ));
     }
 
