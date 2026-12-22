@@ -71,6 +71,11 @@ un changement de phrase à la fin de la loop courante. Loop Sync est distinct de
 Sync Source: il pilote la politique Looper Pi de synchronisation commune des
 pistes, tandis que Sync Source choisit JACK, MIDI, le tempo interne ou une autre
 loop.
+La sélection d'une piste mute les autres pistes en Single et conserve les contenus
+en place. En Multi, les pistes peuvent rester actives ensemble. Les transitions
+Loop End utilisent la position/cycle réelle de SooperLooper et sont protégées
+contre les demandes concurrentes; les réglages sont persistés dans
+`~/.config/looper-pi/sooperlooper.json`.
 
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés

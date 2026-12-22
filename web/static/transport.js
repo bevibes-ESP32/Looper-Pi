@@ -62,7 +62,10 @@
                 message.className = "warning";
                 message.textContent =
                     `Changement prévu au début de la mesure ${result.pending.target_bar}.`;
-            } else if (message.className !== "error") {
+            } else if (
+                message.className !== "error"
+                && message.className !== "success"
+            ) {
                 message.className = "";
                 message.textContent = "";
             }
@@ -114,6 +117,12 @@
             if (!response.ok) throw new Error(result.error || "Commande transport impossible.");
             message.className = "success";
             message.textContent = result.message || "Commande appliquée.";
+            window.setTimeout(() => {
+                if (message.className === "success") {
+                    message.className = "";
+                    message.textContent = "";
+                }
+            }, 5000);
             await updateStatus();
         } catch (error) {
             message.className = "error";

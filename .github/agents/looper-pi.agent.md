@@ -82,3 +82,6 @@ and a local-network web interface.
 - Prefer explicit errors and diagnostics to silent fallback behavior.
 - Do not restore features that are absent from the new requirements merely
   because they existed in the old implementation.
+
+## Testing, debug and validation
+- Use SSH to connect Lopper-Pi at `looperpi.local` or its IP address. Logon as `pi` with the password `pi`. Use `sudo` for commands that require root privileges.

@@ -18,10 +18,21 @@ def handle_status_get(
         return True
     if path == "/sooperlooper/status":
         try:
-            from routes.sooperlooper_routes import reconcile_pending_phrase
+            from routes.sooperlooper_routes import (
+                PENDING_TRANSITION,
+                PENDING_TRANSITION_LOCK,
+                reconcile_pending_phrase,
+            )
 
             reconcile_pending_phrase(sooperlooper_factory)
-            handler.send_json(200, sooperlooper_factory().status())
+            status = sooperlooper_factory().status()
+            with PENDING_TRANSITION_LOCK:
+                status["pending_phrase"] = (
+                    dict(PENDING_TRANSITION)
+                    if PENDING_TRANSITION is not None
+                    else None
+                )
+            handler.send_json(200, status)
         except (SooperLooperError, AttributeError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})
         return True

@@ -925,6 +925,8 @@ Toutes les suggestions opérationnelles ne sont pas encore réalisées :
   `web/routes/transport_routes.py` et `web/routes/sooperlooper_routes.py` ;
 * les routes audio/configuration/JACK/XRUN sont dispatchées depuis
   `web/routes/audio_routes.py` ;
+* les modes Single/Multi, Phrase Change, Loop Sync et la sélection de piste
+  sont persistés et protégés contre les transitions concurrentes ;
 * l'indicateur P3 de synchronisation est affiché dans l'état global ;
 * les modes Single/Multi, Phrase Change Immediate/Loop End et Loop Sync sont
   intégrés à la configuration persistante et aux commandes Web ;

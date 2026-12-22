@@ -171,8 +171,15 @@ main() {
         -s "$TEMP_DIR/sooperlooper_routes.py" && -s "$TEMP_DIR/transport_routes.py" &&
         -s "$TEMP_DIR/audio_routes.py" ]] ||
         fail "One or more downloaded web runtime files are empty."
-    python3 -m py_compile "$TEMP_DIR/web.py" "$TEMP_DIR/sooperlooper_control.py" ||
-        fail "The downloaded web or SooperLooper control runtime did not pass syntax validation."
+    python3 -m py_compile \
+        "$TEMP_DIR/web.py" \
+        "$TEMP_DIR/sooperlooper_control.py" \
+        "$TEMP_DIR/routes-init.py" \
+        "$TEMP_DIR/status_routes.py" \
+        "$TEMP_DIR/sooperlooper_routes.py" \
+        "$TEMP_DIR/transport_routes.py" \
+        "$TEMP_DIR/audio_routes.py" ||
+        fail "The downloaded web runtime or route modules did not pass syntax validation."
     as_root install -d -o "$user" -g "$user_group" -m 0755 \
         "$app_dir" "$app_dir/web" "$app_dir/web/static" "$app_dir/web/routes" "$app_dir/audio"
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"

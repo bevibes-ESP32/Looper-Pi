@@ -132,8 +132,17 @@ def verify_osc_service() -> None:
         )
     settings = load_sooperlooper_settings()
     client.set_global("sync_source", float(settings["sync_source"]))
+    loop_sync_before = settings.get("loop_sync_before")
+    if bool(settings["loop_sync"]):
+        for loop_index in range(4):
+            client.set_sync(loop_index, True)
+    elif isinstance(loop_sync_before, list) and len(loop_sync_before) == 4:
+        for loop_index, sync in enumerate(loop_sync_before):
+            client.set_sync(loop_index, bool(sync))
     for loop_index, loop_settings in enumerate(settings["loops"]):
-        client.set_sync(loop_index, bool(loop_settings["sync"]))
+        if not bool(settings["loop_sync"]):
+            if not isinstance(loop_sync_before, list):
+                client.set_sync(loop_index, bool(loop_settings["sync"]))
         client.set_playback_sync(
             loop_index,
             bool(loop_settings["playback_sync"]),

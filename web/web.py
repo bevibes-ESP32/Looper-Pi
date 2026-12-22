@@ -1617,6 +1617,7 @@ def render_page(
 <button type="button" data-action="overdub" disabled>Overdub</button>
 <button type="button" data-action="mute" disabled>Mute</button>
 <button type="button" data-action="clear" disabled>Annuler</button>
+<button type="button" data-action="select">Sélectionner</button>
 </div>
 <label for="loop-{index}-volume">Volume <output id="loop-{index}-volume-value">100%</output></label>
 <input id="loop-{index}-volume" type="range" min="0" max="1" step="0.01" value="1" data-control="volume" aria-label="Volume de la loop {index + 1}" disabled>
@@ -1670,7 +1671,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=5"></script>
+<script src="/static/sooperlooper.js?v=8"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 

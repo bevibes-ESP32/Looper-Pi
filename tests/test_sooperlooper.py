@@ -1,6 +1,8 @@
 import json
+import os
 import socket
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -98,6 +100,7 @@ class FakeSooperLooper:
                 "waiting": 0.0,
                 "loop_len": 2.5 if loop_index == 0 else 0.0,
                 "loop_pos": 1.0,
+                "cycle_len": 2.5,
                 "wet": 0.75,
                 "pan_1": 0.0,
                 "pan_2": 1.0,
@@ -148,6 +151,7 @@ class SooperLooperOSCClientTests(unittest.TestCase):
                 "waiting": False,
                 "loop_length": 2.5,
                 "loop_position": 1.0,
+                "cycle_len": 2.5,
                 "has_loop": True,
                 "volume": 0.75,
                 "pan": 0.0,
@@ -258,8 +262,10 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('id="sooperlooper-sync-source"', page)
         self.assertIn('data-loop-sync', page)
         self.assertIn('data-loop-quantize', page)
+        self.assertIn('data-action="select"', page)
+        self.assertIn('name="looper-play-mode"', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=5"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=8"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
         with mock.patch.object(web.SooperLooperClient, "hit") as hit:
@@ -276,6 +282,223 @@ class SooperLooperWebTests(unittest.TestCase):
             hit.call_args_list,
             [mock.call(2, "mute_off"), mock.call(0, "undo_all")],
         )
+
+    def test_play_mode_route_rejects_mode_change_during_overdub(self):
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "multi",
+            "phrase_change": "immediate",
+            "loop_sync": True,
+            "loop_sync_before": None,
+            "loops": [
+                {"sync": True, "playback_sync": False, "quantize": 0,
+                 "round": False, "relative_sync": False}
+                for _ in range(4)
+            ],
+        }
+        status = {
+            "loops": [
+                {"index": index, "state": 5 if index == 0 else 0}
+                for index in range(4)
+            ]
+        }
+        import routes.sooperlooper_routes as sooperlooper_routes
+        with (
+            mock.patch.object(sooperlooper_routes, "load_sooperlooper_settings", return_value=settings),
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.post("/sooperlooper/play_mode", {"value": "single"}),
+                    timeout=2,
+                )
+        self.assertEqual(raised.exception.code, 409)
+
+    def test_settings_persistence_is_atomic_and_uses_restrictive_permissions(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = temporary_directory
+            try:
+                settings = sooperlooper_control.default_sooperlooper_settings()
+                settings["play_mode"] = "single"
+                settings["phrase_change"] = "loop_end"
+                path = sooperlooper_control.save_sooperlooper_settings(settings)
+                loaded = sooperlooper_control.load_sooperlooper_settings()
+                self.assertEqual(loaded["play_mode"], "single")
+                self.assertEqual(loaded["phrase_change"], "loop_end")
+                if os.name != "nt":
+                    self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_invalid_settings_json_is_preserved_and_safe_defaults_are_loaded(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = temporary_directory
+            try:
+                path = sooperlooper_control.sooperlooper_settings_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{invalid", encoding="utf-8")
+                loaded = sooperlooper_control.load_sooperlooper_settings()
+                self.assertEqual(loaded["play_mode"], "multi")
+                self.assertEqual(path.read_text(encoding="utf-8"), "{invalid")
+                self.assertTrue(sooperlooper_control.SOOPERLOOPER_SETTINGS_WARNING)
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_single_select_mutes_other_loops_and_keeps_selected_loop(self):
+        status = {
+            "loops": [
+                {"index": index, "has_loop": True}
+                for index in range(4)
+            ]
+        }
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "single",
+            "phrase_change": "immediate",
+            "loop_sync": True,
+            "loop_sync_before": None,
+            "loops": [
+                {"sync": True, "playback_sync": False, "quantize": 0,
+                 "round": False, "relative_sync": False}
+                for _ in range(4)
+            ],
+        }
+        import routes.sooperlooper_routes as sooperlooper_routes
+        with (
+            mock.patch.object(sooperlooper_routes, "load_sooperlooper_settings", return_value=settings),
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+            mock.patch.object(web.SooperLooperClient, "hit") as hit,
+        ):
+            with urlopen(
+                self.post("/sooperlooper/2/select", {}),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["status"], "observed")
+        self.assertIn(mock.call(0, "mute_on"), hit.call_args_list)
+        self.assertIn(mock.call(1, "mute_on"), hit.call_args_list)
+        self.assertIn(mock.call(3, "mute_on"), hit.call_args_list)
+        self.assertIn(mock.call(2, "mute_off"), hit.call_args_list)
+
+    def test_multi_select_does_not_mute_other_loops(self):
+        status = {
+            "loops": [
+                {"index": index, "has_loop": True}
+                for index in range(4)
+            ]
+        }
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "multi",
+            "phrase_change": "immediate",
+            "loop_sync": True,
+            "loop_sync_before": None,
+            "loops": [
+                {"sync": True, "playback_sync": False, "quantize": 0,
+                 "round": False, "relative_sync": False}
+                for _ in range(4)
+            ],
+        }
+        import routes.sooperlooper_routes as sooperlooper_routes
+        with (
+            mock.patch.object(sooperlooper_routes, "load_sooperlooper_settings", return_value=settings),
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+            mock.patch.object(web.SooperLooperClient, "hit") as hit,
+        ):
+            with urlopen(
+                self.post("/sooperlooper/2/select", {}),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["status"], "observed")
+        self.assertNotIn(mock.call(0, "mute_on"), hit.call_args_list)
+        self.assertIn(mock.call(2, "mute_off"), hit.call_args_list)
+
+    def test_loop_sync_route_preserves_and_restores_individual_sync_values(self):
+        status = {
+            "loops": [
+                {"index": index, "sync": index != 1}
+                for index in range(4)
+            ]
+        }
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "multi",
+            "phrase_change": "immediate",
+            "loop_sync": False,
+            "loop_sync_before": None,
+            "loops": [
+                {"sync": index != 1, "playback_sync": False, "quantize": 0,
+                 "round": False, "relative_sync": False}
+                for index in range(4)
+            ],
+        }
+        import routes.sooperlooper_routes as sooperlooper_routes
+        with (
+            mock.patch.object(sooperlooper_routes, "load_sooperlooper_settings", return_value=settings),
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+            mock.patch.object(web.SooperLooperClient, "set_sync") as set_sync,
+            mock.patch.object(sooperlooper_routes, "save_sooperlooper_settings"),
+        ):
+            with urlopen(
+                self.post("/sooperlooper/loop_sync", {"value": "1"}),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["status"], "observed")
+            self.assertEqual(
+                [call.args[1] for call in set_sync.call_args_list],
+                [True, True, True, True],
+            )
+            with urlopen(
+                self.post("/sooperlooper/loop_sync", {"value": "0"}),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["status"], "observed")
+
+    def test_loop_end_pending_requires_real_cycle_boundary_and_replaces_only_same_target(self):
+        import routes.sooperlooper_routes as sooperlooper_routes
+
+        sooperlooper_routes.PENDING_TRANSITION = None
+        sooperlooper_routes.PENDING_TRANSITION = {
+            "target": 1,
+            "source": 0,
+            "last_position": 1.0,
+            "sent": False,
+        }
+        status = {
+            "loops": [
+                {
+                    "index": 0,
+                    "has_loop": True,
+                    "loop_position": 0.0,
+                    "cycle_len": 2.5,
+                    "state": 4,
+                },
+                {
+                    "index": 1,
+                    "has_loop": True,
+                    "loop_position": 0.0,
+                    "cycle_len": 2.5,
+                    "state": 0,
+                },
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        sooperlooper_routes.reconcile_pending_phrase(lambda: client)
+        client.hit.assert_not_called()
+
+        sooperlooper_routes.PENDING_TRANSITION["last_position"] = 2.4
+        status["loops"][0]["loop_position"] = 0.0
+        sooperlooper_routes.reconcile_pending_phrase(lambda: client)
+        client.hit.assert_any_call(0, "mute_on")
+        client.hit.assert_any_call(1, "mute_off")
 
     def test_volume_and_pan_routes_validate_and_forward_values(self):
         with (

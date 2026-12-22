@@ -8,6 +8,8 @@ import os
 import socket
 import struct
 import time
+import threading
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +19,15 @@ SOOPERLOOPER_PORT = 9951
 MAX_WEB_LOOPS = 4
 OSC_REPLY_PATH = "/looper-pi/reply"
 OSC_TIMEOUT = 0.6
+SOOPERLOOPER_SETTINGS_LOCK = threading.RLock()
+SOOPERLOOPER_SETTINGS_WARNING = ""
 LOOP_CONTROLS = (
     "state",
     "next_state",
     "waiting",
     "loop_len",
     "loop_pos",
+    "cycle_len",
     "wet",
     "pan_1",
     "pan_2",
@@ -71,74 +76,108 @@ def default_sooperlooper_settings() -> dict[str, object]:
 
 
 def load_sooperlooper_settings() -> dict[str, object]:
+    global SOOPERLOOPER_SETTINGS_WARNING
     path = sooperlooper_settings_path()
     defaults = default_sooperlooper_settings()
-    if not path.exists():
-        return defaults
-    try:
-        settings = json.loads(path.read_text(encoding="utf-8"))
-        sync_source = float(settings["sync_source"])
-        loops = settings["loops"]
-        if sync_source not in SUPPORTED_SYNC_SOURCES:
-            raise ValueError
-        play_mode = settings.get("play_mode", "multi")
-        phrase_change = settings.get("phrase_change", "immediate")
-        loop_sync = settings.get("loop_sync", True)
-        if play_mode not in ("single", "multi"):
-            raise ValueError
-        if phrase_change not in ("immediate", "loop_end"):
-            raise ValueError
-        if loop_sync not in (True, False):
-            raise ValueError
-        if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
-            raise ValueError
-        normalized = []
-        for loop in loops:
-            sync = loop["sync"]
-            playback_sync = loop["playback_sync"]
-            quantize = loop["quantize"]
-            round_enabled = loop.get("round", False)
-            relative_sync = loop.get("relative_sync", False)
-            if (
-                sync not in (True, False)
-                or playback_sync not in (True, False)
-                or round_enabled not in (True, False)
-                or relative_sync not in (True, False)
-            ):
+    with SOOPERLOOPER_SETTINGS_LOCK:
+        if not path.exists():
+            SOOPERLOOPER_SETTINGS_WARNING = ""
+            return defaults
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            sync_source = float(settings["sync_source"])
+            loops = settings["loops"]
+            if sync_source not in SUPPORTED_SYNC_SOURCES:
                 raise ValueError
-            if quantize not in (0, 1, 2, 3):
+            play_mode = settings.get("play_mode", "multi")
+            phrase_change = settings.get("phrase_change", "immediate")
+            loop_sync = settings.get("loop_sync", True)
+            loop_sync_before = settings.get("loop_sync_before")
+            if play_mode not in ("single", "multi"):
                 raise ValueError
-            normalized.append(
-                {
-                    "sync": bool(sync),
-                    "playback_sync": bool(playback_sync),
-                    "quantize": int(quantize),
-                    "round": bool(round_enabled),
-                    "relative_sync": bool(relative_sync),
-                }
+            if phrase_change not in ("immediate", "loop_end"):
+                raise ValueError
+            if loop_sync not in (True, False):
+                raise ValueError
+            if loop_sync_before is not None:
+                if (
+                    not isinstance(loop_sync_before, list)
+                    or len(loop_sync_before) != MAX_WEB_LOOPS
+                    or any(value not in (True, False) for value in loop_sync_before)
+                ):
+                    raise ValueError
+            if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
+                raise ValueError
+            normalized = []
+            for loop in loops:
+                sync = loop["sync"]
+                playback_sync = loop["playback_sync"]
+                quantize = loop["quantize"]
+                round_enabled = loop.get("round", False)
+                relative_sync = loop.get("relative_sync", False)
+                if (
+                    sync not in (True, False)
+                    or playback_sync not in (True, False)
+                    or round_enabled not in (True, False)
+                    or relative_sync not in (True, False)
+                ):
+                    raise ValueError
+                if quantize not in (0, 1, 2, 3):
+                    raise ValueError
+                normalized.append(
+                    {
+                        "sync": bool(sync),
+                        "playback_sync": bool(playback_sync),
+                        "quantize": int(quantize),
+                        "round": bool(round_enabled),
+                        "relative_sync": bool(relative_sync),
+                    }
+                )
+            SOOPERLOOPER_SETTINGS_WARNING = ""
+            return {
+                "sync_source": sync_source,
+                "play_mode": play_mode,
+                "phrase_change": phrase_change,
+                "loop_sync": bool(loop_sync),
+                "loop_sync_before": (
+                    [bool(value) for value in loop_sync_before]
+                    if loop_sync_before is not None
+                    else None
+                ),
+                "loops": normalized,
+            }
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            SOOPERLOOPER_SETTINGS_WARNING = (
+                f"Configuration SooperLooper invalide conservée dans {path}: {exc}"
             )
-        return {
-            "sync_source": sync_source,
-            "play_mode": play_mode,
-            "phrase_change": phrase_change,
-            "loop_sync": bool(loop_sync),
-            "loops": normalized,
-        }
-    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
-        return defaults
+            print(f"looper: {SOOPERLOOPER_SETTINGS_WARNING}", flush=True)
+            return defaults
 
 
 def save_sooperlooper_settings(settings: dict[str, object]) -> Path:
-    path = sooperlooper_settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(settings, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
-    return path
+    with SOOPERLOOPER_SETTINGS_LOCK:
+        path = sooperlooper_settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as temporary:
+                json.dump(settings, temporary, indent=2, sort_keys=True)
+                temporary.write("\n")
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.chmod(temporary_name, 0o600)
+            os.replace(temporary_name, path)
+        except Exception:
+            try:
+                os.unlink(temporary_name)
+            except OSError:
+                pass
+            raise
+        return path
 
 
 def validate_control_value(
@@ -273,6 +312,9 @@ class SooperLooperClient:
             next_state = self._integer_control(controls["next_state"], "next_state")
             length = self._finite_control(controls["loop_len"], "loop_len")
             position = self._finite_control(controls["loop_pos"], "loop_pos")
+            cycle_len = self._finite_control(
+                controls["cycle_len"], "cycle_len"
+            )
             volume = self._finite_control(controls["wet"], "wet")
             pan_left = self._finite_control(controls["pan_1"], "pan_1")
             pan_right = self._finite_control(controls["pan_2"], "pan_2")
@@ -284,6 +326,7 @@ class SooperLooperClient:
                     "waiting": self._finite_control(controls["waiting"], "waiting") > 0.5,
                     "loop_length": max(0.0, length),
                     "loop_position": max(0.0, position),
+                    "cycle_len": max(0.0, cycle_len),
                     "has_loop": length > 0.0,
                     "volume": min(1.0, max(0.0, volume)),
                     "pan": min(1.0, max(-1.0, pan_left + pan_right - 1.0)),
@@ -307,9 +350,10 @@ class SooperLooperClient:
             "version": server_version,
             "loop_count": loop_count,
             "sync_source": sync_source,
-            "play_mode": load_sooperlooper_settings()["play_mode"],
-            "phrase_change": load_sooperlooper_settings()["phrase_change"],
-            "loop_sync": load_sooperlooper_settings()["loop_sync"],
+            "play_mode": (settings := load_sooperlooper_settings())["play_mode"],
+            "phrase_change": settings["phrase_change"],
+            "loop_sync": settings["loop_sync"],
+            "settings_warning": SOOPERLOOPER_SETTINGS_WARNING,
             "loops": loops,
         }
 

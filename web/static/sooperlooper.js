@@ -43,6 +43,12 @@
         return `${Math.round(Math.abs(value) * 100)}% à ${direction}`;
     }
 
+    for (const help of document.querySelectorAll(".sync-help")) {
+        help.addEventListener("click", () => {
+            help.classList.toggle("active");
+        });
+    }
+
     async function updateStatus() {
         if (polling || busy || document.hidden) return;
         polling = true;
@@ -72,7 +78,10 @@
                 message.className = "warning";
                 message.textContent =
                     `Le service expose ${count} loop(s), mais l’interface en prévoit ${loops.length}.`;
-            } else if (message.className !== "error") {
+            } else if (
+                message.className !== "error"
+                && message.className !== "success"
+            ) {
                 message.className = "";
                 message.textContent = "";
             }
@@ -181,6 +190,12 @@
             if (!response.ok) throw new Error(result.error || "Commande SooperLooper impossible.");
             message.className = "success";
             message.textContent = result.message || "Commande envoyée.";
+            window.setTimeout(() => {
+                if (message.className === "success") {
+                    message.className = "";
+                    message.textContent = "";
+                }
+            }, 5000);
         } catch (error) {
             message.className = "error";
             message.textContent = error.message;
