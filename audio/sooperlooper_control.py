@@ -40,7 +40,33 @@ LOOP_CONTROLS = (
 GLOBAL_SYNC_SOURCE_JACK = -1.0
 SUPPORTED_SYNC_SOURCES = frozenset({-3.0, -2.0, -1.0, 0.0})
 SUPPORTED_HIT_COMMANDS = frozenset(
-    {"record", "overdub", "mute", "mute_on", "mute_off", "undo_all"}
+    {
+        "record",
+        "overdub",
+        "multiply",
+        "insert",
+        "replace",
+        "reverse",
+        "mute",
+        "undo",
+        "redo",
+        "oneshot",
+        "trigger",
+        "substitute",
+        "undo_all",
+        "redo_all",
+        "mute_on",
+        "mute_off",
+        "solo",
+        "pause",
+        "solo_next",
+        "solo_prev",
+        "record_solo",
+        "record_solo_next",
+        "record_solo_prev",
+        "set_sync_pos",
+        "reset_sync_pos",
+    }
 )
 
 

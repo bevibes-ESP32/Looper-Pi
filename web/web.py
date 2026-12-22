@@ -1672,7 +1672,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=12"></script>
+<script src="/static/sooperlooper.js?v=14"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 

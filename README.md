@@ -77,6 +77,10 @@ Loop End utilisent la position/cycle réelle de SooperLooper et sont protégées
 contre les demandes concurrentes; les réglages sont persistés dans
 `~/.config/looper-pi/sooperlooper.json`.
 
+Le Stop de piste utilise la commande OSC SooperLooper `pause`, distincte de
+Mute. Le gestionnaire `looper_mode_manager.py` centralise les transitions
+Single/Multi et la sélection afin d'éviter les requêtes HTTP concurrentes.
+
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés
 avant vérification sur l'appareil cible.

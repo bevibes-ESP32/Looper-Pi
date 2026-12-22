@@ -4,6 +4,7 @@ import re
 import threading
 import time
 from typing import Callable
+from looper_mode_manager import LooperModeManager
 
 from sooperlooper_control import (
     SooperLooperClient,
@@ -146,25 +147,16 @@ def handle_post(
                     value = _strict_choice(
                         _field(form, "value"), {"single", "multi"}, "Play mode"
                     )
-                    if any(loop["state"] in (1, 2, 3, 5) for loop in status["loops"]):
-                        handler.send_json(
-                            409,
-                            {"error": "Le mode ne peut pas être changé pendant un enregistrement ou overdub."},
+                    try:
+                        manager = LooperModeManager(
+                            load_settings=load_sooperlooper_settings,
+                            save_settings=save_sooperlooper_settings,
+                            factory=sooperlooper_factory,
                         )
+                        manager.set_play_mode(value)
+                    except RuntimeError as exc:
+                        handler.send_json(409, {"error": str(exc)})
                         return True
-                    if value == "single":
-                        playing = [
-                            loop for loop in status["loops"]
-                            if loop["state"] in (4, 5, 6, 7, 8, 12)
-                        ]
-                        keep = min(
-                            (loop["index"] for loop in playing),
-                            default=None,
-                        )
-                        client = sooperlooper_factory()
-                        for loop in status["loops"]:
-                            if keep is not None and loop["index"] != keep:
-                                client.hit(loop["index"], "mute_on")
                     settings["play_mode"] = value
                 elif path == "/sooperlooper/phrase_change":
                     value = _strict_choice(
@@ -389,21 +381,21 @@ def handle_post(
             client = sooperlooper_factory()
             settings = load_sooperlooper_settings()
             if action == "select":
-                status = client.status()
-                available = [loop for loop in status["loops"] if loop["index"] == loop_index]
-                if not available:
-                    handler.send_json(400, {"error": "Piste SooperLooper indisponible."})
+                manager = LooperModeManager(
+                    load_settings=load_sooperlooper_settings,
+                    save_settings=save_sooperlooper_settings,
+                    factory=sooperlooper_factory,
+                )
+                try:
+                    result = manager.select(loop_index)
+                except ValueError as exc:
+                    handler.send_json(400, {"error": str(exc)})
                     return True
-                if settings["play_mode"] == "single":
-                    for loop in status["loops"]:
-                        if loop["index"] != loop_index:
-                            client.hit(loop["index"], "mute_on")
-                client.hit(loop_index, "mute_off")
                 handler.send_json(
                     200,
                     {
                         "status": "observed",
-                        "observed": True,
+                        "observed": result["confirmed"],
                         "message": "Piste sélectionnée.",
                     },
                 )

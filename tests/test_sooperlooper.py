@@ -188,6 +188,11 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         with self.assertRaises(sooperlooper_control.SooperLooperValidationError):
             self.client.set_pan(0, float("nan"))
 
+    def test_pause_hit_is_supported_and_recorded_in_fake_osc(self):
+        self.client.hit(0, "pause")
+        self.assertTrue(self.server.wait_for_commands(1))
+        self.assertIn((0, "hit", ("pause",)), self.server.commands)
+
     def test_missing_osc_service_reports_unavailable(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as unused_socket:
             unused_socket.bind(("127.0.0.1", 0))
@@ -272,7 +277,7 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('data-action="select"', page)
         self.assertIn('name="looper-play-mode"', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=12"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=14"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
         with mock.patch.object(web.SooperLooperClient, "hit") as hit:

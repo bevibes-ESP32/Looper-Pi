@@ -69,6 +69,10 @@
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "SooperLooper indisponible.");
             const count = Number(result.loop_count);
+            if (result.settings_warning) {
+                message.className = "warning";
+                message.textContent = result.settings_warning;
+            }
             const playMode = document.querySelector(
                 `input[name="looper-play-mode"][value="${result.play_mode || "multi"}"]`
             );
@@ -80,6 +84,11 @@
             const loopSync = document.getElementById("loop-sync");
             if (loopSync && result.loop_sync !== undefined) {
                 loopSync.checked = Boolean(result.loop_sync);
+            }
+            if (result.pending_phrase) {
+                message.className = "warning";
+                message.textContent =
+                    `Transition Loop End en attente vers la loop ${Number(result.pending_phrase.target) + 1}.`;
             }
             setServiceStatus(
                 `Actif · ${count} loop(s) · SooperLooper ${result.version}`,
