@@ -1594,6 +1594,7 @@ def render_page(
 <option value="loop_end">Loop End</option>
 </select>
 <label><input id="loop-sync" type="checkbox" checked> Loop Sync</label>
+<small id="loop-sync-status" class="loop-sync-status" aria-live="polite">État Loop Sync en attente.</small>
 <button id="phrase-cancel" type="button" class="secondary">Annuler le changement en attente</button>
 </fieldset>
 <div class="sooperlooper-sync">

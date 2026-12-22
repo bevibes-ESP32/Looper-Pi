@@ -66,14 +66,25 @@ SooperLooper. Le service, les connexions audio et les réponses OSC restent à
 vérifier sur le Pi.
 
 La page propose les modes Single/Multi, Phrase Change Immediate/Loop End et
-Loop Sync. Single maintient une seule loop active en lecture; Loop End reporte
+Loop Sync. Single garantit au plus une sortie de loop audible; Loop End reporte
 un changement de phrase à la fin de la loop courante. Loop Sync est distinct de
 Sync Source: il pilote la politique Looper Pi de synchronisation commune des
 pistes, tandis que Sync Source choisit JACK, MIDI, le tempo interne ou une autre
 loop.
-En Single, une seule piste peut être active : les autres sont confirmées muettes
-avant Play, Rec ou Overdub; le passage en Single conserve la piste active
-sélectionnée et mute les autres. Sélectionner une piste ne la démarre pas;
+En Single, les autres pistes audibles sont confirmées muettes avant Play, Rec ou
+Overdub; le passage en Single conserve la piste active sélectionnée et mute les
+autres. SooperLooper peut continuer à faire tourner une loop après son mute :
+`playing` et `audible` sont donc distincts. Le statut OSC expose aussi `muted`
+et `pending`; un mute ou un unmute en attente est traité comme potentiellement
+audible pour préserver l'invariant, et un changement de mode n'est confirmé
+qu'après lecture de l'état effectif. Les états OSC inconnus restent signalés
+comme une audibilité indéterminée et bloquent une confirmation Single.
+Le contrôle Loop Sync reflète la demande persistée; son indicateur séparé
+confirme si les quatre valeurs Sync effectives correspondent à cette demande
+ou aux préférences individuelles. Une transition en attente reçoit HTTP 202,
+un conflit d'exécution HTTP 409 et un état nécessitant une récupération HTTP 503;
+dans chaque cas, la réponse JSON conserve le statut détaillé.
+Sélectionner une piste ne la démarre pas;
 utiliser Play pour lancer sa lecture. En Multi, les pistes peuvent rester
 actives ensemble et passer en Multi ne coupe pas les boucles. Les transitions
 Loop End utilisent la position/cycle réelle de SooperLooper et sont protégées

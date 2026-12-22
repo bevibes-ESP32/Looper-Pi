@@ -11,8 +11,12 @@ from typing import Callable
 from sooperlooper_control import MAX_WEB_LOOPS, SooperLooperError
 
 
-PLAYING_STATES = frozenset({4, 5, 6, 7, 8, 12})
+PLAYING_STATES = frozenset({4, 5, 6, 7, 8, 9, 11, 12, 13})
 RECORDING_STATES = frozenset({1, 2, 3, 5})
+MUTED_STATES = frozenset({10, 20})
+RUNNING_STATES = PLAYING_STATES | frozenset({10})
+SILENT_STATES = frozenset({0, 10, 14, 20})
+KNOWN_AUDIBILITY_STATES = frozenset(range(15)) | frozenset({20})
 
 
 class LooperModeManager:
@@ -103,11 +107,61 @@ class LooperModeManager:
         )
 
     @staticmethod
-    def _is_audible(loop: dict[str, object]) -> bool:
-        return int(loop.get("state", -1)) in (PLAYING_STATES | RECORDING_STATES) or (
+    def _is_pending(loop: dict[str, object]) -> bool:
+        return (
             bool(loop.get("waiting", False))
-            and int(loop.get("next_state", -1)) in (PLAYING_STATES | RECORDING_STATES)
+            or int(loop.get("state", -1)) in {1, 3}
         )
+
+    @staticmethod
+    def _is_playing(loop: dict[str, object]) -> bool:
+        state = int(loop.get("state", -1))
+        next_state = int(loop.get("next_state", -1))
+        return state in RUNNING_STATES or (
+            bool(loop.get("waiting", False)) and next_state in RUNNING_STATES
+        )
+
+    @staticmethod
+    def _is_muted(loop: dict[str, object]) -> bool:
+        state = int(loop.get("state", -1))
+        return state in MUTED_STATES and not (
+            bool(loop.get("waiting", False))
+            and int(loop.get("next_state", -1)) not in SILENT_STATES
+        )
+
+    @staticmethod
+    def _is_audible(loop: dict[str, object]) -> bool:
+        state = int(loop.get("state", -1))
+        return state not in SILENT_STATES or (
+            bool(loop.get("waiting", False))
+            and int(loop.get("next_state", -1)) not in SILENT_STATES
+        )
+
+    @classmethod
+    def loop_runtime_state(cls, loop: dict[str, object]) -> dict[str, bool]:
+        state = int(loop.get("state", -1))
+        next_state = int(loop.get("next_state", -1))
+        waiting = bool(loop.get("waiting", False))
+        return {
+            "playing": cls._is_playing(loop),
+            "muted": cls._is_muted(loop),
+            "audible": cls._is_audible(loop),
+            "pending": cls._is_pending(loop),
+            "audibility_known": (
+                state in KNOWN_AUDIBILITY_STATES
+                and (not waiting or next_state in KNOWN_AUDIBILITY_STATES)
+            ),
+        }
+
+    @classmethod
+    def annotate_loop_runtime(
+        cls,
+        loops: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        return [
+            {**loop, **cls.loop_runtime_state(loop)}
+            for loop in loops
+        ]
 
     def _single_invariant_target(
         self,
@@ -145,10 +199,16 @@ class LooperModeManager:
         ]
         if conflicts:
             return {
-                "status": "partial_failure",
+                "status": "recovery_required",
                 "confirmed": False,
-                "observed": False,
+                "observed": True,
                 "failed_tracks": conflicts,
+                "audible_tracks": [
+                    int(loop["index"])
+                    for loop in status["loops"]
+                    if self._is_audible(loop)
+                ],
+                "observed_loops": status["loops"],
                 "error": "Another loop is recording or has a pending recording operation.",
             }
 
@@ -157,25 +217,37 @@ class LooperModeManager:
             if loop_index == target_loop or not self._is_audible(loop):
                 continue
             command_error = None
-            try:
-                client.hit(loop_index, "mute_on")
-            except (OSError, RuntimeError) as exc:
-                command_error = str(exc)
+            pending_mute = (
+                bool(loop.get("waiting", False))
+                and int(loop.get("next_state", -1)) in MUTED_STATES
+            )
+            if not pending_mute:
+                try:
+                    client.hit(loop_index, "mute_on")
+                except (OSError, RuntimeError) as exc:
+                    command_error = str(exc)
             confirmation = self._wait_for_loop(
                 client,
                 loop_index,
                 lambda current: not self._is_audible(current),
             )
             if not confirmation["observed"]:
+                observed_loops = status["loops"]
+                try:
+                    observed_loops = self._client_status(client)["loops"]
+                except (OSError, RuntimeError):
+                    pass
                 return {
-                    "status": (
-                        "recovery_required"
-                        if confirmation["status"] == "unavailable"
-                        else "partial_failure"
-                    ),
+                    "status": "recovery_required",
                     "confirmed": False,
-                    "observed": False,
+                    "observed": confirmation["loop"] is not None,
                     "failed_tracks": [loop_index],
+                    "audible_tracks": [
+                        int(loop["index"])
+                        for loop in observed_loops
+                        if self._is_audible(loop)
+                    ],
+                    "observed_loops": observed_loops,
                     "error": (
                         confirmation.get("error")
                         or (
@@ -194,6 +266,12 @@ class LooperModeManager:
                 "status": "recovery_required",
                 "confirmed": False,
                 "observed": False,
+                "audible_tracks": [
+                    int(loop["index"])
+                    for loop in status["loops"]
+                    if self._is_audible(loop)
+                ],
+                "observed_loops": status["loops"],
                 "error": f"Single mode could not verify all other loops: {exc}",
             }
         active = [
@@ -203,10 +281,19 @@ class LooperModeManager:
         ]
         if active:
             return {
-                "status": "partial_failure",
+                "status": "recovery_required",
                 "confirmed": False,
-                "observed": False,
+                "observed": True,
                 "failed_tracks": active,
+                "audible_tracks": active + (
+                    [target_loop]
+                    if any(
+                        int(loop["index"]) == target_loop and self._is_audible(loop)
+                        for loop in final_status["loops"]
+                    )
+                    else []
+                ),
+                "observed_loops": final_status["loops"],
                 "error": "Other loops remain audible or have pending playback.",
             }
         return {
@@ -214,6 +301,54 @@ class LooperModeManager:
             "confirmed": True,
             "observed": True,
             "loops": final_status["loops"],
+            "observed_loops": final_status["loops"],
+            "audible_tracks": [
+                int(loop["index"])
+                for loop in final_status["loops"]
+                if self._is_audible(loop)
+            ],
+        }
+
+    def _verify_single_playback(
+        self,
+        client,
+        preferred_loop: int,
+    ) -> dict[str, object]:
+        try:
+            status = self._client_status(client)
+        except (OSError, RuntimeError) as exc:
+            return {
+                "status": "recovery_required",
+                "confirmed": False,
+                "observed": False,
+                "audible_tracks": None,
+                "observed_loops": None,
+                "error": f"Single mode could not read back loop state: {exc}",
+            }
+        target_loop = self._single_invariant_target(status, preferred_loop)
+        return self._enforce_single_playback(client, status, target_loop)
+
+    def _with_single_verification(
+        self,
+        client,
+        play_mode: str,
+        preferred_loop: int,
+        result: dict[str, object],
+    ) -> dict[str, object]:
+        if play_mode != "single":
+            return result
+        verification = self._verify_single_playback(client, preferred_loop)
+        if not verification["confirmed"]:
+            return {
+                **result,
+                **verification,
+                "status": "recovery_required",
+                "confirmed": False,
+            }
+        return {
+            **result,
+            "audible_tracks": verification["audible_tracks"],
+            "observed_loops": verification["observed_loops"],
         }
 
     def playing_loop_indices(self, loops: list[dict[str, object]]) -> list[int]:
@@ -259,17 +394,12 @@ class LooperModeManager:
     def set_loop_sync(self, enabled: bool) -> dict[str, object]:
         with self._lock:
             client = self._factory()
-            settings = self._load_settings()
-            preferences = [
-                bool(loop_settings["sync"])
-                for loop_settings in settings["loops"]
-            ]
-            previous_loop_sync = bool(settings["loop_sync"])
             try:
                 _, previous_state = self._read_sync_state(client)
             except (SooperLooperError, OSError):
                 raise
             except RuntimeError as exc:
+                previous_loop_sync = bool(self._load_settings()["loop_sync"])
                 return self._sync_result(
                     "failed",
                     False,
@@ -278,26 +408,21 @@ class LooperModeManager:
                     previous_loop_sync,
                     error=str(exc),
                 )
+            settings = self._load_settings()
+            preferences = [
+                bool(loop_settings["sync"])
+                for loop_settings in settings["loops"]
+            ]
+            previous_loop_sync = bool(settings["loop_sync"])
             desired_state = {
                 loop_index: (True if enabled else preferences[loop_index])
                 for loop_index in range(MAX_WEB_LOOPS)
             }
-            try:
-                self._update_settings(
-                    lambda current: self._set_loop_sync_setting(current, enabled)
-                )
-            except (OSError, ValueError, RuntimeError) as exc:
-                return self._sync_result(
-                    "failed",
-                    False,
-                    False,
-                    previous_state,
-                    previous_loop_sync,
-                    error=str(exc),
-                )
 
             command_failures: list[int] = []
             for loop_index in range(MAX_WEB_LOOPS):
+                if previous_state[loop_index] == desired_state[loop_index]:
+                    continue
                 try:
                     client.set_sync(loop_index, desired_state[loop_index])
                 except (OSError, RuntimeError):
@@ -311,13 +436,30 @@ class LooperModeManager:
                     index for index in range(MAX_WEB_LOOPS)
                     if previous_state[index] != observed_state[index]
                 ]
+                persisted = previous_loop_sync == enabled
+                persistence_error = ""
+                if not persisted:
+                    try:
+                        self._update_settings(
+                            lambda current: self._set_loop_sync_setting(
+                                current,
+                                enabled,
+                            )
+                        )
+                        persisted = True
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        persistence_error = str(exc)
                 return self._sync_result(
                     "runtime_applied",
                     True,
-                    True,
+                    persisted,
                     observed_state,
                     enabled,
                     changed_tracks=changed_tracks,
+                    stored_loop_sync=(
+                        enabled if persisted else previous_loop_sync
+                    ),
+                    error=persistence_error or None,
                 )
 
             changed_tracks = (
@@ -330,6 +472,11 @@ class LooperModeManager:
             )
             rollback_failures: list[int] = []
             for loop_index in range(MAX_WEB_LOOPS):
+                if (
+                    observed_state is not None
+                    and observed_state[loop_index] == previous_state[loop_index]
+                ):
+                    continue
                 try:
                     client.set_sync(loop_index, previous_state[loop_index])
                 except (OSError, RuntimeError):
@@ -346,21 +493,17 @@ class LooperModeManager:
                 if rollback_state is not None
                 else list(range(MAX_WEB_LOOPS))
             )
-            settings_restored = True
-            rollback_error = ""
-            try:
-                self._update_settings(
-                    lambda current: self._set_loop_sync_setting(
-                        current,
-                        previous_loop_sync,
-                    )
-                )
-            except (OSError, ValueError, RuntimeError) as exc:
-                settings_restored = False
-                rollback_error = str(exc)
-
-            recovery_required = not rollback_confirmed or not settings_restored
+            recovery_required = not rollback_confirmed
             result_state = rollback_state if rollback_state is not None else observed_state
+            prior_expected_state = {
+                loop_index: (
+                    True if previous_loop_sync else preferences[loop_index]
+                )
+                for loop_index in range(MAX_WEB_LOOPS)
+            }
+            loop_sync_confirmed = bool(
+                rollback_confirmed and rollback_state == prior_expected_state
+            )
             errors = []
             if command_failures:
                 errors.append(
@@ -379,14 +522,13 @@ class LooperModeManager:
                 errors.append(
                     "rollback command returned errors, but runtime readback matched the prior state"
                 )
-            if rollback_error:
-                errors.append(f"settings rollback failed: {rollback_error}")
             return self._sync_result(
                 "recovery_required" if recovery_required else "failed",
                 False,
                 False,
                 result_state,
-                previous_loop_sync if settings_restored else enabled,
+                previous_loop_sync,
+                loop_sync_confirmed=loop_sync_confirmed,
                 changed_tracks=changed_tracks,
                 uncertain_tracks=(
                     list(range(MAX_WEB_LOOPS))
@@ -465,6 +607,7 @@ class LooperModeManager:
         persisted: bool,
         state: dict[int, bool] | None,
         loop_sync_requested: bool,
+        loop_sync_confirmed: bool | None = None,
         **extra: object,
     ) -> dict[str, object]:
         effective_state = (
@@ -483,7 +626,13 @@ class LooperModeManager:
             "confirmed": confirmed,
             "persisted": persisted,
             "loop_sync": loop_sync_effective,
+            "loop_sync_effective": loop_sync_effective,
             "loop_sync_requested": loop_sync_requested,
+            "loop_sync_confirmed": (
+                confirmed
+                if loop_sync_confirmed is None
+                else loop_sync_confirmed
+            ),
             "effective_sync_state": effective_state,
             **extra,
         }
@@ -569,32 +718,65 @@ class LooperModeManager:
             self._validate_loop(status, loop_index)
             settings = self._load_settings()
             if control == "sync" and bool(settings["loop_sync"]):
-                try:
-                    self._update_settings(
-                        lambda current: self._set_individual_sync_preference(
-                            current,
-                            loop_index,
-                            bool(normalized_value),
+                preference = bool(normalized_value)
+                persisted_preference = (
+                    bool(settings["loops"][loop_index]["sync"]) == preference
+                )
+                if not persisted_preference:
+                    try:
+                        self._update_settings(
+                            lambda current: self._set_individual_sync_preference(
+                                current,
+                                loop_index,
+                                preference,
+                            )
                         )
-                    )
-                except (OSError, ValueError, RuntimeError) as exc:
+                        persisted_preference = True
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        return {
+                            "status": "failed",
+                            "observed": True,
+                            "confirmed": False,
+                            "persisted": False,
+                            "individual_sync_preference": bool(
+                                settings["loops"][loop_index]["sync"]
+                            ),
+                            "effective_sync_state": [
+                                bool(item["sync"])
+                                for item in status["loops"]
+                            ],
+                            "error": str(exc),
+                        }
+                try:
+                    _, effective_state = self._read_sync_state(client)
+                except (SooperLooperError, OSError):
+                    raise
+                except RuntimeError as exc:
                     return {
-                        "status": "failed",
+                        "status": "recovery_required",
                         "observed": False,
                         "confirmed": False,
-                        "persisted": False,
-                        "individual_sync_preference": bool(
-                            settings["loops"][loop_index]["sync"]
-                        ),
-                        "effective_sync_state": [
-                            bool(item["sync"])
-                            for item in status["loops"]
-                        ],
+                        "persisted": persisted_preference,
+                        "individual_sync_preference": preference,
+                        "persisted_preference": persisted_preference,
+                        "loop_sync_requested": True,
+                        "effective_sync_state": None,
                         "error": str(exc),
                     }
+                if all(effective_state.values()):
+                    return self._sync_result(
+                        "runtime_applied",
+                        True,
+                        persisted_preference,
+                        effective_state,
+                        True,
+                        individual_sync_preference=preference,
+                        persisted_preference=persisted_preference,
+                    )
                 result = self.set_loop_sync(True)
                 result["individual_sync_preference"] = bool(normalized_value)
-                result["persisted_preference"] = True
+                result["persisted_preference"] = persisted_preference
+                result["persisted"] = persisted_preference
                 return result
 
             if control == "sync":
@@ -700,6 +882,7 @@ class LooperModeManager:
                     "The mode cannot be changed during recording or overdub."
                 )
             keep = None
+            single_result = None
             if mode == "single":
                 playing = [
                     loop
@@ -712,13 +895,13 @@ class LooperModeManager:
                     (loop["index"] for loop in playing),
                     default=None,
                 )
-                result = self._enforce_single_playback(
+                single_result = self._enforce_single_playback(
                     client,
                     status,
                     keep if keep is not None else -1,
                 )
-                if not result["confirmed"]:
-                    return {"play_mode": mode, **result}
+                if not single_result["confirmed"]:
+                    return {"play_mode": mode, **single_result}
             persisted = True
             persistence_error = ""
             try:
@@ -728,7 +911,7 @@ class LooperModeManager:
                 persistence_error = str(exc)
             if mode == "single" and keep is not None:
                 self._selected_loop = keep
-            return {
+            result = {
                 "play_mode": mode,
                 "confirmed": True,
                 "status": "runtime_applied",
@@ -736,6 +919,14 @@ class LooperModeManager:
                 "persisted": persisted,
                 "error": persistence_error or None,
             }
+            if single_result is not None:
+                result.update(
+                    {
+                        "audible_tracks": single_result["audible_tracks"],
+                        "observed_loops": single_result["observed_loops"],
+                    }
+                )
+            return result
 
     def select(self, loop_index: int) -> dict[str, object]:
         with self._lock:
@@ -748,11 +939,30 @@ class LooperModeManager:
                 if not result["confirmed"]:
                     return {"selected": loop_index, **result}
             self._selected_loop = loop_index
+            observed_loop = next(
+                (
+                    item for item in (
+                        result["loops"]
+                        if settings["play_mode"] == "single"
+                        else status["loops"]
+                    )
+                    if int(item["index"]) == loop_index
+                ),
+                loop,
+            )
             return {
                 "selected": loop_index,
                 "confirmed": True,
                 "status": "runtime_applied",
-                "audible": self._is_confirmed_playing(loop),
+                **self.loop_runtime_state(observed_loop),
+                **(
+                    {
+                        "audible_tracks": result["audible_tracks"],
+                        "observed_loops": result["observed_loops"],
+                    }
+                    if settings["play_mode"] == "single"
+                    else {}
+                ),
             }
 
     def play(self, loop_index: int) -> dict[str, object]:
@@ -777,19 +987,25 @@ class LooperModeManager:
             )
             if confirmation["observed"]:
                 self._selected_loop = loop_index
-                return {
+                result = {
                     "playing": loop_index,
                     "confirmed": True,
                     "observed": True,
                     "status": "runtime_applied",
                 }
+                return self._with_single_verification(
+                    client,
+                    str(settings["play_mode"]),
+                    loop_index,
+                    result,
+                )
             pending = confirmation["loop"]
             is_pending = (
                 pending is not None
                 and bool(pending.get("waiting", False))
                 and int(pending.get("next_state", -1)) in PLAYING_STATES
             )
-            return {
+            result = {
                 "playing": loop_index,
                 "confirmed": False,
                 "observed": pending is not None,
@@ -805,6 +1021,12 @@ class LooperModeManager:
                     else None
                 ),
             }
+            return self._with_single_verification(
+                client,
+                str(settings["play_mode"]),
+                loop_index,
+                result,
+            )
 
     def record(self, loop_index: int) -> dict[str, object]:
         with self._lock:
@@ -818,36 +1040,53 @@ class LooperModeManager:
                 result = self._enforce_single_playback(client, status, loop_index)
                 if not result["confirmed"]:
                     return {"recording": loop_index, **result}
-            client.hit(loop_index, "record")
+            command_error = None
+            try:
+                client.hit(loop_index, "record")
+            except (OSError, RuntimeError) as exc:
+                command_error = str(exc)
             confirmation = self._confirm_loop_playback(
                 client, loop_index, frozenset({2})
             )
             if confirmation["observed"]:
                 self._selected_loop = loop_index
-                return {
+                result = {
                     "recording": loop_index,
                     "confirmed": True,
                     "observed": True,
                     "status": "runtime_applied",
+                    "error": command_error,
                 }
+                return self._with_single_verification(
+                    client,
+                    str(settings["play_mode"]),
+                    loop_index,
+                    result,
+                )
             pending = confirmation["loop"]
             is_pending = (
                 pending is not None
                 and bool(pending.get("waiting", False))
                 and int(pending.get("next_state", -1)) == 2
             )
-            return {
+            result = {
                 "recording": loop_index,
                 "confirmed": False,
                 "observed": pending is not None,
                 "status": (
                     "recovery_required"
-                    if confirmation["status"] == "unavailable"
+                    if confirmation["status"] == "unavailable" or command_error
                     else "pending" if is_pending else "failed"
                 ),
                 "pending": is_pending,
-                "error": confirmation.get("error"),
+                "error": confirmation.get("error") or command_error,
             }
+            return self._with_single_verification(
+                client,
+                str(settings["play_mode"]),
+                loop_index,
+                result,
+            )
 
     def overdub(self, loop_index: int) -> dict[str, object]:
         with self._lock:
@@ -863,52 +1102,74 @@ class LooperModeManager:
                 result = self._enforce_single_playback(client, status, loop_index)
                 if not result["confirmed"]:
                     return {"overdubbing": loop_index, **result}
-            client.hit(loop_index, "overdub")
+            command_error = None
+            try:
+                client.hit(loop_index, "overdub")
+            except (OSError, RuntimeError) as exc:
+                command_error = str(exc)
             confirmation = self._confirm_loop_playback(
                 client, loop_index, frozenset({5})
             )
             if confirmation["observed"]:
                 self._selected_loop = loop_index
-                return {
+                result = {
                     "overdubbing": loop_index,
                     "confirmed": True,
                     "observed": True,
                     "status": "runtime_applied",
+                    "error": command_error,
                 }
+                return self._with_single_verification(
+                    client,
+                    str(settings["play_mode"]),
+                    loop_index,
+                    result,
+                )
             pending = confirmation["loop"]
             is_pending = (
                 pending is not None
                 and bool(pending.get("waiting", False))
                 and int(pending.get("next_state", -1)) == 5
             )
-            return {
+            result = {
                 "overdubbing": loop_index,
                 "confirmed": False,
                 "observed": pending is not None,
                 "status": (
                     "recovery_required"
-                    if confirmation["status"] == "unavailable"
+                    if confirmation["status"] == "unavailable" or command_error
                     else "pending" if is_pending else "failed"
                 ),
                 "pending": is_pending,
-                "error": confirmation.get("error"),
+                "error": confirmation.get("error") or command_error,
             }
+            return self._with_single_verification(
+                client,
+                str(settings["play_mode"]),
+                loop_index,
+                result,
+            )
 
     def stop(self, loop_index: int) -> dict[str, object]:
         with self._lock:
             client = self._factory()
             status = self._client_status(client)
             self._validate_loop(status, loop_index)
-            if self._load_settings()["play_mode"] == "single":
+            play_mode = str(self._load_settings()["play_mode"])
+            if play_mode == "single":
                 focus = self._single_invariant_target(status, loop_index)
                 result = self._enforce_single_playback(client, status, focus)
                 if not result["confirmed"]:
                     return {"stopped": loop_index, **result}
-            client.hit(loop_index, "pause")
+            command_error = None
+            try:
+                client.hit(loop_index, "pause")
+            except (OSError, RuntimeError) as exc:
+                command_error = str(exc)
             confirmation = self._confirm_loop_playback(
                 client, loop_index, frozenset({14})
             )
-            return {
+            result = {
                 "stopped": loop_index,
                 "confirmed": confirmation["observed"],
                 "observed": confirmation["loop"] is not None,
@@ -916,59 +1177,84 @@ class LooperModeManager:
                     "runtime_applied"
                     if confirmation["observed"]
                     else "recovery_required"
-                    if confirmation["status"] == "unavailable"
+                    if confirmation["status"] == "unavailable" or command_error
                     else "failed"
                 ),
-                "error": confirmation.get("error"),
+                "error": confirmation.get("error") or command_error,
             }
+            return self._with_single_verification(
+                client, play_mode, loop_index, result
+            )
 
     def mute(self, loop_index: int) -> dict[str, object]:
         with self._lock:
             client = self._factory()
             status = self._client_status(client)
             self._validate_loop(status, loop_index)
-            if self._load_settings()["play_mode"] == "single":
+            play_mode = str(self._load_settings()["play_mode"])
+            if play_mode == "single":
                 focus = self._single_invariant_target(status, loop_index)
                 result = self._enforce_single_playback(client, status, focus)
                 if not result["confirmed"]:
                     return {"muted": loop_index, **result}
-            client.hit(loop_index, "mute_on")
+            command_error = None
+            try:
+                client.hit(loop_index, "mute_on")
+            except (OSError, RuntimeError) as exc:
+                command_error = str(exc)
             confirmation = self._wait_for_loop(
                 client,
                 loop_index,
                 self._is_muted,
             )
-            return {
+            loop_state = confirmation["loop"]
+            pending_mute = (
+                loop_state is not None
+                and bool(loop_state.get("waiting", False))
+                and int(loop_state.get("next_state", -1)) in MUTED_STATES
+            )
+            result = {
                 "muted": loop_index,
                 "confirmed": confirmation["observed"],
                 "observed": confirmation["loop"] is not None,
                 "status": (
                     "runtime_applied"
                     if confirmation["observed"]
+                    else "pending"
+                    if pending_mute and not command_error
                     else "recovery_required"
-                    if confirmation["status"] == "unavailable"
+                    if confirmation["status"] == "unavailable" or command_error
                     else "failed"
                 ),
-                "error": confirmation.get("error"),
+                "pending": pending_mute,
+                "error": confirmation.get("error") or command_error,
             }
+            return self._with_single_verification(
+                client, play_mode, loop_index, result
+            )
 
     def clear(self, loop_index: int) -> dict[str, object]:
         with self._lock:
             client = self._factory()
             status = self._client_status(client)
             self._validate_loop(status, loop_index)
-            if self._load_settings()["play_mode"] == "single":
+            play_mode = str(self._load_settings()["play_mode"])
+            if play_mode == "single":
                 focus = self._single_invariant_target(status, loop_index)
                 result = self._enforce_single_playback(client, status, focus)
                 if not result["confirmed"]:
                     return {"cleared": loop_index, **result}
-            client.hit(loop_index, "undo_all")
+            command_error = None
+            try:
+                client.hit(loop_index, "undo_all")
+            except (OSError, RuntimeError) as exc:
+                command_error = str(exc)
             confirmation = self._wait_for_loop(
                 client,
                 loop_index,
                 lambda loop: not bool(loop.get("has_loop")),
             )
-            return {
+            result = {
                 "cleared": loop_index,
                 "confirmed": confirmation["observed"],
                 "observed": confirmation["loop"] is not None,
@@ -976,14 +1262,31 @@ class LooperModeManager:
                     "runtime_applied"
                     if confirmation["observed"]
                     else "recovery_required"
-                    if confirmation["status"] == "unavailable"
+                    if confirmation["status"] == "unavailable" or command_error
                     else "failed"
                 ),
-                "error": confirmation.get("error"),
+                "error": confirmation.get("error") or command_error,
             }
+            return self._with_single_verification(
+                client, play_mode, loop_index, result
+            )
 
     def request_phrase_change(self, source_loop: int, target_loop: int) -> dict[str, object]:
         with self._lock:
+            if self._pending_phrase is not None:
+                if (
+                    int(self._pending_phrase["source"]) == source_loop
+                    and int(self._pending_phrase["target"]) == target_loop
+                ):
+                    return {
+                        "status": "pending",
+                        "observed": False,
+                        "pending": True,
+                        "phase": self._pending_phrase["phase"],
+                    }
+                raise RuntimeError("Une transition de phrase est déjà en attente.")
+            if source_loop == target_loop:
+                raise ValueError("Source and target loops must be different.")
             try:
                 status = self._client_status(self._factory())
             except (OSError, RuntimeError) as exc:
@@ -1002,6 +1305,8 @@ class LooperModeManager:
                 raise ValueError("Source loop is not currently playing.")
             if target is None:
                 raise ValueError("Target loop is unavailable.")
+            if self._is_pending(target):
+                raise ValueError("Target loop already has a pending operation.")
             if not bool(target["has_loop"]):
                 raise ValueError("Target loop has no recorded loop.")
             cycle_len = float(source.get("cycle_len", 0.0))
@@ -1012,14 +1317,7 @@ class LooperModeManager:
             remaining = cycle_len - (position % cycle_len)
             if remaining <= 0.001:
                 remaining = cycle_len
-            grace = max(2.0, cycle_len * 0.1)
-            if self._pending_phrase is not None:
-                if (
-                    int(self._pending_phrase["source"]) == source_loop
-                    and int(self._pending_phrase["target"]) == target_loop
-                ):
-                    return {"status": "pending", "observed": False, "pending": True}
-                raise RuntimeError("Une transition de phrase est déjà en attente.")
+            grace = self._boundary_grace(cycle_len)
             self._pending_phrase = {
                 "source": source_loop,
                 "target": target_loop,
@@ -1117,7 +1415,7 @@ class LooperModeManager:
                     remaining = cycle_len - (position % cycle_len)
                     if remaining <= 0.001:
                         remaining = cycle_len
-                    grace = max(2.0, cycle_len * 0.1)
+                    grace = self._boundary_grace(cycle_len)
                     transition["cycle_len"] = cycle_len
                     transition["last_position"] = position
                     transition["last_sample_at"] = now
@@ -1135,7 +1433,7 @@ class LooperModeManager:
                 remaining = cycle_len - (position % cycle_len)
                 if remaining <= 0.001:
                     remaining = cycle_len
-                grace = max(2.0, cycle_len * 0.1)
+                grace = self._boundary_grace(cycle_len)
                 transition["cycle_len"] = cycle_len
                 transition["last_position"] = position
                 transition["last_sample_at"] = now
@@ -1176,7 +1474,7 @@ class LooperModeManager:
                         remaining = cycle_len - (position % cycle_len)
                         if remaining <= 0.001:
                             remaining = cycle_len
-                        grace = max(2.0, cycle_len * 0.1)
+                        grace = self._boundary_grace(cycle_len)
                         transition["last_position"] = position
                         transition["last_sample_at"] = now
                         transition["timeout_at"] = now + remaining + grace
@@ -1218,7 +1516,7 @@ class LooperModeManager:
                     remaining = cycle_len - (position % cycle_len)
                     if remaining <= 0.001:
                         remaining = cycle_len
-                    grace = max(2.0, cycle_len * 0.1)
+                    grace = self._boundary_grace(cycle_len)
                     transition["last_position"] = position
                     transition["last_sample_at"] = now
                     transition["timeout_at"] = now + remaining + grace
@@ -1246,12 +1544,28 @@ class LooperModeManager:
                 except (OSError, RuntimeError):
                     transition["execution_status"] = "source_mute_uncertain"
                     transition["state"] = "recovery_required"
-                    return {"status": "recovery_required", "observed": False, "reason": "source_mute_outcome_uncertain"}
+                    self._last_phrase_result = {
+                        "status": "recovery_required",
+                        "observed": True,
+                        "confirmed": False,
+                        "reason": "source_mute_outcome_uncertain",
+                    }
+                    return {
+                        **self._last_phrase_result,
+                        "pending": True,
+                        "phase": transition["phase"],
+                        "observed_loops": loops,
+                        "audible_tracks": [
+                            int(loop["index"])
+                            for loop in loops
+                            if self._is_audible(loop)
+                        ],
+                    }
                 return {"status": "pending", "observed": False, "reason": "source_mute_sent"}
 
             phase = transition["phase"]
             source_muted = self._is_muted(source_loop)
-            target_playing = self._is_playing(target_loop)
+            target_playing = self._is_audible(target_loop)
             target_confirmed = self._is_confirmed_playing(target_loop)
             if phase == "source_mute_sent":
                 if source_muted:
@@ -1288,22 +1602,50 @@ class LooperModeManager:
                 ):
                     if bool(source_loop.get("waiting", False)):
                         transition["state"] = "recovery_required"
+                        transition["execution_status"] = "source_mute_wait_expired"
                         return {
                             "status": "recovery_required",
-                            "observed": False,
+                            "observed": True,
                             "reason": "source_mute_wait_expired",
+                            "pending": True,
+                            "phase": transition["phase"],
+                            "observed_loops": loops,
                         }
                     if any(
-                        loop["index"] not in {source, target} and self._is_playing(loop)
+                        loop["index"] not in {source, target} and self._is_audible(loop)
                         for loop in loops
                     ):
                         transition["state"] = "recovery_required"
+                        transition["execution_status"] = (
+                            "source_mute_not_confirmed_with_other_playback"
+                        )
                         return {
                             "status": "recovery_required",
-                            "observed": False,
+                            "observed": True,
                             "reason": "source_mute_not_confirmed_with_other_playback",
+                            "pending": True,
+                            "phase": transition["phase"],
+                            "observed_loops": loops,
                         }
-                    return self._finish_phrase_failure("source_mute_not_observed")
+                    transition["state"] = "recovery_required"
+                    transition["execution_status"] = "source_mute_not_observed"
+                    self._last_phrase_result = {
+                        "status": "recovery_required",
+                        "observed": True,
+                        "confirmed": False,
+                        "reason": "source_mute_not_observed",
+                    }
+                    return {
+                        **self._last_phrase_result,
+                        "pending": True,
+                        "phase": transition["phase"],
+                        "observed_loops": loops,
+                        "audible_tracks": [
+                            int(loop["index"])
+                            for loop in loops
+                            if self._is_audible(loop)
+                        ],
+                    }
                 else:
                     return {
                         "status": (
@@ -1318,7 +1660,7 @@ class LooperModeManager:
             if phase == "source_mute_confirmed":
                 other_audible = [
                     loop for loop in loops
-                    if loop["index"] not in {source, target} and self._is_playing(loop)
+                    if loop["index"] not in {source, target} and self._is_audible(loop)
                 ]
                 sent_mutes = set(transition.get("other_mute_sent", []))
                 unconfirmed_others = []
@@ -1544,7 +1886,7 @@ class LooperModeManager:
                     }
                 other_audible = [
                     loop for loop in loops
-                    if loop["index"] not in {source, target} and self._is_playing(loop)
+                    if loop["index"] not in {source, target} and self._is_audible(loop)
                 ]
                 if other_audible:
                     transition["phase"] = "source_mute_confirmed"
@@ -1559,21 +1901,6 @@ class LooperModeManager:
                     return self._finish_phrase_success()
 
             return {"status": "pending", "observed": False, "reason": transition["phase"]}
-
-    @staticmethod
-    def _is_muted(loop: dict[str, object]) -> bool:
-        state = int(loop.get("state", -1))
-        next_state = int(loop.get("next_state", -1))
-        waiting = bool(loop.get("waiting", False))
-        return state in {10, 20} and not (waiting and next_state in PLAYING_STATES)
-
-    @staticmethod
-    def _is_playing(loop: dict[str, object]) -> bool:
-        state = int(loop.get("state", -1))
-        next_state = int(loop.get("next_state", -1))
-        return state in PLAYING_STATES or (
-            bool(loop.get("waiting", False)) and next_state in PLAYING_STATES
-        )
 
     @staticmethod
     def _is_confirmed_playing(loop: dict[str, object]) -> bool:
@@ -1599,8 +1926,12 @@ class LooperModeManager:
     @staticmethod
     def _will_remain_playing(loop: dict[str, object]) -> bool:
         if bool(loop.get("waiting", False)):
-            return int(loop.get("next_state", -1)) in PLAYING_STATES
-        return int(loop.get("state", -1)) in PLAYING_STATES
+            return int(loop.get("next_state", -1)) in RUNNING_STATES
+        return int(loop.get("state", -1)) in RUNNING_STATES
+
+    @staticmethod
+    def _boundary_grace(cycle_len: float) -> float:
+        return cycle_len * 0.1
 
     def _finish_phrase_success(self) -> dict[str, object]:
         self._pending_phrase = None

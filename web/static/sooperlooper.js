@@ -11,6 +11,8 @@
     const controlsInFlight = new Set();
     let statusRevision = 0;
     let commandMessageUntil = 0;
+    let commandsInFlight = 0;
+    let lastTransitionStatusSeen = null;
 
     const stateLabels = {
         0: "Arrêté",
@@ -39,6 +41,16 @@
     function setServiceStatus(text, className) {
         serviceStatus.textContent = text;
         serviceStatus.className = className;
+    }
+
+    function clearLoopRuntimeClasses(card) {
+        card.classList.remove(
+            "is-playing",
+            "is-muted",
+            "is-audible",
+            "is-pending",
+            "is-audibility-unknown"
+        );
     }
 
     function panLabel(value) {
@@ -75,67 +87,98 @@
             if (revisionAtStart !== statusRevision) return;
             if (!response.ok) throw new Error(result.error || "SooperLooper indisponible.");
             const count = Number(result.loop_count);
-            if (result.settings_warning) {
-                message.className = "warning";
-                message.textContent = result.settings_warning;
-            }
             const playMode = document.querySelector(
                 `input[name="looper-play-mode"][value="${result.play_mode || "multi"}"]`
             );
-            if (playMode) playMode.checked = true;
+            if (playMode && !controlsInFlight.has(playMode)) playMode.checked = true;
             const phraseChange = document.getElementById("phrase-change");
-            if (phraseChange && result.phrase_change) {
+            if (
+                phraseChange
+                && result.phrase_change
+                && !controlsInFlight.has(phraseChange)
+            ) {
                 phraseChange.value = result.phrase_change;
             }
             const loopSync = document.getElementById("loop-sync");
-            if (loopSync && result.loop_sync !== undefined) {
-                loopSync.checked = Boolean(result.loop_sync);
+            if (loopSync && !controlsInFlight.has(loopSync)) {
+                loopSync.checked = Boolean(
+                    result.loop_sync_requested ?? result.loop_sync
+                );
             }
-            if (Date.now() >= commandMessageUntil && !result.settings_warning) {
-                if (result.pending_phrase) {
-                    message.className = "warning";
-                    message.textContent =
-                        `Transition Loop End en attente vers la loop ${Number(result.pending_phrase.target) + 1}.`;
-                } else if (result.phrase_transition_last) {
-                    if (result.phrase_transition_last.status === "runtime_applied") {
-                        message.className = "success";
-                        message.textContent = "Transition Loop End appliquée et confirmée.";
-                    } else if (
-                        result.phrase_transition_last.status === "partial_failure"
-                        || result.phrase_transition_last.status === "recovery_required"
-                    ) {
-                        message.className = "error";
-                        message.textContent =
-                            "Transition Loop End incomplète; vérifiez l’état des pistes.";
-                    } else if (result.phrase_transition_last.status === "failed") {
-                        message.className = "error";
-                        message.textContent = "Transition Loop End échouée ou expirée.";
-                    }
-                } else if (
-                    message.className !== "error"
-                    && message.className !== "success"
-                ) {
-                    message.className = "";
-                    message.textContent = "";
+            const loopSyncStatus = document.getElementById("loop-sync-status");
+            if (loopSyncStatus && result.loop_sync_confirmed !== undefined) {
+                if (!result.loop_sync_confirmed) {
+                    loopSyncStatus.className = "warning";
+                    loopSyncStatus.textContent =
+                        "État effectif différent du réglage demandé; vérifiez les pistes.";
+                } else if (result.loop_sync_requested) {
+                    loopSyncStatus.className = "success";
+                    loopSyncStatus.textContent =
+                        "Loop Sync actif et confirmé sur les quatre pistes.";
+                } else {
+                    loopSyncStatus.className = "success";
+                    loopSyncStatus.textContent =
+                        "Loop Sync désactivé; préférences individuelles confirmées.";
                 }
+            }
+            const transitionStatus = result.phrase_transition_last
+                && result.phrase_transition_last.status;
+            const transitionStatusChanged =
+                transitionStatus !== lastTransitionStatusSeen;
+            lastTransitionStatusSeen = transitionStatus;
+            const transitionNeedsRecovery = [
+                "failed",
+                "partial_failure",
+                "recovery_required"
+            ].includes(transitionStatus);
+            const unknownAudibility = Array.isArray(
+                result.audibility_unknown_loop_indices
+            ) && result.audibility_unknown_loop_indices.length > 0;
+            const serviceMismatch = count !== loops.length;
+            const persistentEngineIssue = Boolean(
+                result.settings_warning
+                || transitionNeedsRecovery
+                || unknownAudibility
+                || result.loop_sync_confirmed === false
+                || serviceMismatch
+            );
+            if (persistentEngineIssue) {
+                message.className = transitionNeedsRecovery || unknownAudibility
+                    ? "error"
+                    : "warning";
+                message.textContent = result.settings_warning
+                    || (
+                        transitionNeedsRecovery
+                            ? "Transition Loop End en échec ou en récupération; vérifiez les pistes."
+                            : unknownAudibility
+                                ? "Audibilité inconnue sur une ou plusieurs pistes; vérifiez l’état moteur."
+                                : serviceMismatch
+                                    ? `Le service expose ${count} loop(s), mais l’interface en prévoit ${loops.length}.`
+                                    : "Loop Sync demandé, mais l’état effectif diffère des réglages."
+                    );
+            } else if (commandsInFlight === 0 && result.pending_phrase) {
+                message.className = "warning";
+                message.textContent =
+                    `Transition Loop End en attente vers la loop ${Number(result.pending_phrase.target) + 1}.`;
+            } else if (
+                commandsInFlight === 0
+                && transitionStatusChanged
+                && transitionStatus === "runtime_applied"
+            ) {
+                message.className = "success";
+                message.textContent = "Transition Loop End appliquée et confirmée.";
+                commandMessageUntil = Date.now() + 5000;
+            } else if (
+                commandsInFlight === 0
+                && Date.now() >= commandMessageUntil
+            ) {
+                message.className = "";
+                message.textContent = "";
             }
             setServiceStatus(
                 `Actif · ${count} loop(s) · SooperLooper ${result.version}`,
                 count === loops.length ? "success" : "warning"
             );
-            if (count !== loops.length) {
-                message.className = "warning";
-                message.textContent =
-                    `Le service expose ${count} loop(s), mais l’interface en prévoit ${loops.length}.`;
-            } else if (
-                Date.now() >= commandMessageUntil
-                && !result.settings_warning
-                && message.className !== "error"
-                && message.className !== "success"
-            ) {
-                message.className = "";
-                message.textContent = "";
-            }
             const syncSource = document.getElementById("sooperlooper-sync-source");
             if (syncSource && result.sync_source !== undefined && !controlsInFlight.has(syncSource)) {
                 syncSource.value = String(Number(result.sync_source));
@@ -164,6 +207,7 @@
                 if (selectButton) selectButton.setAttribute("aria-pressed", String(selected));
 
                 if (!loop) {
+                    clearLoopRuntimeClasses(card);
                     state.textContent = "Indisponible";
                     card.querySelectorAll("button, input").forEach(control => {
                         control.disabled = true;
@@ -171,12 +215,34 @@
                     continue;
                 }
 
-                state.textContent = stateLabels[loop.state] || `État ${loop.state}`;
+                card.classList.toggle("is-playing", Boolean(loop.playing));
+                card.classList.toggle("is-muted", Boolean(loop.muted));
+                card.classList.toggle("is-audible", Boolean(loop.audible));
+                card.classList.toggle("is-pending", Boolean(loop.pending));
+                card.classList.toggle(
+                    "is-audibility-unknown",
+                    loop.audibility_known === false
+                );
+                const playbackStatus = [
+                    loop.playing ? "moteur en lecture" : "moteur arrêté",
+                    loop.audibility_known === false
+                        ? "audibilité inconnue"
+                        : loop.muted
+                            ? "mute confirmé"
+                            : loop.audible
+                                ? loop.pending
+                                    ? "sortie potentiellement audible"
+                                    : "sortie audible"
+                                : "sortie silencieuse",
+                    loop.pending ? "commande en attente" : ""
+                ].filter(Boolean);
+                state.textContent =
+                    `${stateLabels[loop.state] || `État ${loop.state}`} · ${playbackStatus.join(" · ")}`;
                 if (loop.waiting && loop.next_state >= 0) {
                     state.textContent += ` · en attente de ${stateLabels[loop.next_state] || "la suite"}`;
                 }
-                const pendingOperation =
-                    (Boolean(loop.waiting) && Number(loop.next_state) >= 0)
+                const pendingOperation = Boolean(loop.pending)
+                    || (Boolean(loop.waiting) && Number(loop.next_state) >= 0)
                     || [1, 3].includes(Number(loop.state));
                 const recordingOperation = [1, 2, 3, 5].includes(Number(loop.state));
                 const length = Number(loop.loop_length);
@@ -201,12 +267,14 @@
                     sync.checked = Boolean(syncPreference);
                 }
                 if (syncEffective && loop.sync !== undefined) {
-                    syncEffective.textContent = `Sync effective : ${loop.sync ? "active" : "inactive"}`
-                        + (
-                            result.loop_sync_requested && !syncPreference
-                                ? " (imposée par Loop Sync)"
-                                : ""
-                        );
+                    let syncStatus =
+                        `Sync effective : ${loop.sync ? "active" : "inactive"}`;
+                    if (result.loop_sync_requested) {
+                        syncStatus += loop.sync
+                            ? (syncPreference ? "" : " (imposée par Loop Sync)")
+                            : " (Loop Sync demandé, non confirmé)";
+                    }
+                    syncEffective.textContent = syncStatus;
                 }
                 if (playbackSync && loop.playback_sync !== undefined && !controlsInFlight.has(playbackSync)) {
                     playbackSync.checked = Boolean(loop.playback_sync);
@@ -241,12 +309,21 @@
             setServiceStatus("Indisponible", "error");
             message.className = "error";
             message.textContent = error.message;
+            const loopSyncStatus = document.getElementById("loop-sync-status");
+            if (loopSyncStatus) {
+                loopSyncStatus.className = "error";
+                loopSyncStatus.textContent = "État Loop Sync inconnu; SooperLooper est indisponible.";
+            }
             for (const card of loops) {
+                clearLoopRuntimeClasses(card);
                 card.querySelectorAll("button, input").forEach(control => {
                     control.disabled = true;
                 });
                 document.getElementById(`loop-${card.dataset.loop}-state`).textContent =
                     "État inconnu";
+                document.getElementById(
+                    `loop-${card.dataset.loop}-sync-effective`
+                ).textContent = "Sync effective : état inconnu";
             }
         } finally {
             polling = false;
@@ -257,7 +334,11 @@
 
     async function sendCommand(path, values = {}, control = null) {
         statusRevision += 1;
-        if (control) control.disabled = true;
+        commandsInFlight += 1;
+        if (control) {
+            controlsInFlight.add(control);
+            control.disabled = true;
+        }
         const key = control ? control.id || control.dataset.action || path : path;
         const isPlaybackCommand =
             /^\/sooperlooper\/(?:\d+\/(?:record|play|overdub|mute|clear|stop|select)|(?:play_mode|phrase_change|loop_sync|phrase_cancel))$/.test(path);
@@ -266,7 +347,6 @@
             : (commandQueues.get(key) || Promise.resolve());
         const next = queued.then(async () => {
             if (control) {
-                controlsInFlight.add(control);
                 control.disabled = true;
             }
             message.className = "warning";
@@ -319,6 +399,7 @@
                 message.className = "error";
                 message.textContent = error.message;
             } finally {
+                commandsInFlight = Math.max(0, commandsInFlight - 1);
                 if (control) {
                     controlsInFlight.delete(control);
                     control.disabled = false;

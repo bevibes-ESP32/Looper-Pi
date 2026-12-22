@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import math
+import copy
 import json
+import math
 import os
 import socket
 import struct
@@ -205,10 +206,12 @@ def update_sooperlooper_settings(
             raise SooperLooperError(
                 f"Invalid SooperLooper configuration is preserved at {path}; no settings were overwritten."
             )
+        original = copy.deepcopy(settings)
         updated = mutator(settings)
         if not isinstance(updated, dict):
             raise ValueError("Settings mutator must return a settings dictionary.")
-        save_sooperlooper_settings(updated)
+        if updated != original:
+            save_sooperlooper_settings(updated)
         return updated
 
 
@@ -386,6 +389,19 @@ class SooperLooperClient:
             and len(effective_sync_state) == MAX_WEB_LOOPS
             and all(effective_sync_state)
         )
+        individual_sync_preferences = [
+            bool(loop_settings["sync"])
+            for loop_settings in settings["loops"]
+        ]
+        loop_sync_confirmed = bool(
+            loop_count == MAX_WEB_LOOPS
+            and len(effective_sync_state) == MAX_WEB_LOOPS
+            and (
+                all(effective_sync_state)
+                if loop_sync_requested
+                else effective_sync_state == individual_sync_preferences
+            )
+        )
         return {
             "status": "active",
             "version": server_version,
@@ -394,11 +410,10 @@ class SooperLooperClient:
             "play_mode": settings["play_mode"],
             "phrase_change": settings["phrase_change"],
             "loop_sync": loop_sync_effective,
+            "loop_sync_effective": loop_sync_effective,
             "loop_sync_requested": loop_sync_requested,
-            "individual_sync_preferences": [
-                bool(loop_settings["sync"])
-                for loop_settings in settings["loops"]
-            ],
+            "loop_sync_confirmed": loop_sync_confirmed,
+            "individual_sync_preferences": individual_sync_preferences,
             "effective_sync_state": effective_sync_state,
             "settings_warning": SOOPERLOOPER_SETTINGS_WARNING,
             "loops": loops,

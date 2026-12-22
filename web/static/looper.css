@@ -13,6 +13,10 @@ input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;ba
 .looper-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
 .looper-track{border:1px solid #4b5563;border-radius:8px;padding:.8rem;min-width:0}
 .looper-track.selected{border-color:#38bdf8;box-shadow:0 0 0 2px #38bdf833}
+.looper-track.is-audible:not(.selected){border-color:#4ade80}
+.looper-track.is-muted:not(.selected){border-color:#64748b}
+.looper-track.is-audibility-unknown:not(.selected){border-color:#fbbf24}
+.looper-track.is-pending{border-style:dashed}
 .looper-track h3{margin:.1rem 0 .4rem}.looper-actions{display:flex;flex-wrap:wrap;gap:.4rem}
 .looper-actions button{padding:.5rem .7rem}.looper-actions button[data-action="clear"]{background:#b91c1c}
 .looper-track input[type=range]{width:100%}.looper-track progress{width:100%;height:.8rem}
@@ -21,6 +25,7 @@ input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;ba
 .looper-mode{display:grid;grid-template-columns:auto auto 1fr 1fr;gap:.6rem;align-items:center}
 .looper-mode label{display:inline-block}
 .looper-mode input{width:auto}
+.loop-sync-status{grid-column:1/-1}
 .looper-sync-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem;margin:.35rem 0}
 .looper-sync-controls label{margin:.15rem 0}
 .sync-effective{grid-column:1/-1;font-size:.82rem;color:#cbd5e1}

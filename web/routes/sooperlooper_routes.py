@@ -10,6 +10,7 @@ from sooperlooper_control import (
     SooperLooperError,
     load_sooperlooper_settings,
     save_sooperlooper_settings,
+    update_sooperlooper_settings,
     validate_control_value,
 )
 
@@ -40,6 +41,23 @@ def _confirm_global(factory, predicate) -> bool:
     return False
 
 
+def _send_result(handler: object, result: dict[str, object], message: str) -> None:
+    status = result.get("status")
+    http_status = (
+        503
+        if status == "recovery_required"
+        else 202
+        if status == "pending"
+        else 409
+        if status in {"failed", "partial_failure", "sent"}
+        else 200
+    )
+    payload = {**result, "message": message}
+    if http_status in {409, 503}:
+        payload["error"] = result.get("error") or message
+    handler.send_json(http_status, payload)
+
+
 def handle_post(
     handler: object,
     path: str,
@@ -52,6 +70,7 @@ def handle_post(
             load_settings=load_sooperlooper_settings,
             save_settings=save_sooperlooper_settings,
             factory=sooperlooper_factory,
+            update_settings=update_sooperlooper_settings,
         )
     if path in {
         "/sooperlooper/play_mode",
@@ -64,16 +83,14 @@ def handle_post(
             with looper_manager.operation_lock():
                 if path == "/sooperlooper/phrase_cancel":
                     result = looper_manager.cancel_phrase_change()
-                    handler.send_json(
-                        200,
-                        {
-                            **result,
-                            "message": (
-                                "Transition annulée."
-                                if result["status"] == "cancelled"
-                                else "Transition déjà commencée; récupération en cours."
-                            ),
-                        },
+                    _send_result(
+                        handler,
+                        result,
+                        (
+                            "Transition annulée."
+                            if result["status"] == "cancelled"
+                            else "Transition déjà commencée; récupération en cours."
+                        ),
                     )
                     return True
                 if path == "/sooperlooper/play_mode":
@@ -83,8 +100,13 @@ def handle_post(
                     try:
                         result = looper_manager.set_play_mode(value)
                         if not result["confirmed"]:
+                            status_code = (
+                                503
+                                if result["status"] == "recovery_required"
+                                else 409
+                            )
                             handler.send_json(
-                                409,
+                                status_code,
                                 {
                                     **result,
                                     "error": result.get(
@@ -119,35 +141,31 @@ def handle_post(
                         "Phrase change",
                     )
                     result = looper_manager.set_phrase_change(value)
-                    handler.send_json(
-                        200,
-                        {
-                            **result,
-                            "message": (
-                                "Phrase Change persisté."
-                                if result["persisted"]
-                                else "Phrase Change non persisté."
-                            ),
-                        },
+                    _send_result(
+                        handler,
+                        result,
+                        (
+                            "Phrase Change persisté."
+                            if result["persisted"]
+                            else "Phrase Change non persisté."
+                        ),
                     )
                     return True
                 else:
                     value = _strict_choice(_field(form, "value"), {"0", "1"}, "Loop sync")
                     enabled = value == "1"
                     result = looper_manager.set_loop_sync(enabled)
-                    handler.send_json(
-                        200,
-                        {
-                            **result,
-                            "message": (
-                                "Loop Sync appliqué et confirmé sur les quatre pistes."
-                                if result["confirmed"]
-                                else result.get(
-                                    "error",
-                                    "Loop Sync incomplet; vérifiez les états effectifs.",
-                                )
-                            ),
-                        },
+                    _send_result(
+                        handler,
+                        result,
+                        (
+                            "Loop Sync appliqué et confirmé sur les quatre pistes."
+                            if result["confirmed"]
+                            else result.get(
+                                "error",
+                                "Loop Sync incomplet; vérifiez les états effectifs.",
+                            )
+                        ),
                     )
                     return True
         except (UnicodeDecodeError, ValueError) as exc:
@@ -181,24 +199,23 @@ def handle_post(
         except RuntimeError as exc:
             handler.send_json(400, {"error": str(exc)})
             return True
-        handler.send_json(
-            200,
-            {
-                **result,
-                "message": (
-                    result.get("error", "État de la source incertain; vérifiez SooperLooper.")
-                    if result["status"] == "recovery_required"
+        _send_result(
+            handler,
+            result,
+            (
+                    result.get("error")
+                    or "État de la source incertain; vérifiez SooperLooper."
+                if result["status"] == "recovery_required"
+                else (
+                    "Source de synchronisation confirmée."
+                    if result["confirmed"] and result["persisted"]
                     else (
-                        "Source de synchronisation confirmée."
-                        if result["confirmed"] and result["persisted"]
-                        else (
-                            "Source appliquée mais non persistée."
-                            if result["observed"] and not result["persisted"]
-                            else "Source envoyée; confirmation OSC indisponible."
-                        )
+                        "Source appliquée mais non persistée."
+                        if result["observed"] and not result["persisted"]
+                        else "Source envoyée; confirmation OSC indisponible."
                     )
-                ),
-            },
+                )
+            ),
         )
         return True
 
@@ -237,24 +254,23 @@ def handle_post(
         except RuntimeError as exc:
             handler.send_json(409, {"error": str(exc)})
             return True
-        handler.send_json(
-            200,
-            {
-                **result,
-                "message": (
-                    result.get("error", "État du réglage incertain; vérifiez SooperLooper.")
-                    if result["status"] == "recovery_required"
+        _send_result(
+            handler,
+            result,
+            (
+                result.get("error")
+                or "État du réglage incertain; vérifiez SooperLooper."
+                if result["status"] == "recovery_required"
+                else (
+                    "Réglage SooperLooper confirmé."
+                    if result["confirmed"] and result["persisted"]
                     else (
-                        "Réglage SooperLooper confirmé."
-                        if result["confirmed"] and result["persisted"]
-                        else (
-                            "Réglage appliqué mais non persisté."
-                            if result["observed"] and not result["persisted"]
-                            else "Réglage envoyé; confirmation OSC indisponible."
-                        )
+                        "Réglage appliqué mais non persisté."
+                        if result["observed"] and not result["persisted"]
+                        else "Réglage envoyé; confirmation OSC indisponible."
                     )
-                ),
-            },
+                )
+            ),
         )
         return True
 
@@ -277,18 +293,18 @@ def handle_post(
                 except ValueError as exc:
                     handler.send_json(400, {"error": str(exc)})
                     return True
-                handler.send_json(
-                    200,
+                _send_result(
+                    handler,
                     {
                         **result,
                         "status": result["status"],
                         "observed": result["confirmed"],
-                        "message": (
-                            "Piste sélectionnée."
-                            if result["confirmed"]
-                            else result.get("error", "Sélection non confirmée.")
-                        ),
                     },
+                    (
+                        "Piste sélectionnée."
+                        if result["confirmed"]
+                        else result.get("error", "Sélection non confirmée.")
+                    ),
                 )
                 return True
             if action in {"record", "overdub", "play", "stop"} and settings["play_mode"] == "single":
@@ -331,9 +347,15 @@ def handle_post(
                         except (RuntimeError, ValueError) as exc:
                             handler.send_json(409, {"error": str(exc)})
                             return True
-                        handler.send_json(
-                            200,
-                            {"status": "pending", "observed": False, "message": "Changement prévu à la fin de la boucle.", "pending": True},
+                        _send_result(
+                            handler,
+                            {
+                                "status": "pending",
+                                "observed": False,
+                                "confirmed": False,
+                                "pending": True,
+                            },
+                            "Changement prévu à la fin de la boucle.",
                         )
                         return True
             if action in {"record", "overdub", "mute", "clear", "play", "stop"}:
@@ -394,8 +416,10 @@ def handle_post(
                     lambda loop: abs(float(loop["volume"]) - value) <= 0.02,
                 )
                 result = {
-                    "status": "observed" if observed else "sent",
+                    "status": "runtime_applied" if observed else "sent",
                     "observed": observed,
+                    "confirmed": observed,
+                    "persisted": None,
                     "message": (
                         "Volume modifié et confirmé par SooperLooper."
                         if observed
@@ -412,8 +436,10 @@ def handle_post(
                     lambda loop: abs(float(loop["pan"]) - value) <= 0.02,
                 )
                 result = {
-                    "status": "observed" if observed else "sent",
+                    "status": "runtime_applied" if observed else "sent",
                     "observed": observed,
+                    "confirmed": observed,
+                    "persisted": None,
                     "message": (
                         "Panoramique modifié et confirmé par SooperLooper."
                         if observed
@@ -432,5 +458,5 @@ def handle_post(
     except RuntimeError as exc:
         handler.send_json(400, {"error": str(exc)})
         return True
-    handler.send_json(200, result)
+    _send_result(handler, result, result["message"])
     return True

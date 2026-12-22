@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import subprocess
+from contextlib import nullcontext
 
+from looper_mode_manager import LooperModeManager
 from sooperlooper_control import SooperLooperClient, SooperLooperError
 from transport_client import TransportClientError, request_transport
 
@@ -19,22 +21,49 @@ def handle_status_get(
         return True
     if path == "/sooperlooper/status":
         try:
-            status = sooperlooper_factory().status()
-            status["pending_phrase"] = (
-                looper_manager.pending_phrase()
+            operation_lock = (
+                looper_manager.operation_lock()
                 if looper_manager is not None
-                else None
+                else nullcontext()
             )
-            status["phrase_transition_last"] = (
-                looper_manager.last_phrase_result()
-                if looper_manager is not None
-                else None
-            )
-            status["selected_loop"] = (
-                looper_manager.selected_loop()
-                if looper_manager is not None
-                else None
-            )
+            with operation_lock:
+                status = sooperlooper_factory().status()
+                loops = LooperModeManager.annotate_loop_runtime(
+                    status.get("loops", [])
+                )
+                status["loops"] = loops
+                status["playing_loop_indices"] = [
+                    int(loop["index"]) for loop in loops if loop["playing"]
+                ]
+                status["muted_loop_indices"] = [
+                    int(loop["index"]) for loop in loops if loop["muted"]
+                ]
+                status["audible_loop_indices"] = [
+                    int(loop["index"]) for loop in loops if loop["audible"]
+                ]
+                status["pending_loop_indices"] = [
+                    int(loop["index"]) for loop in loops if loop["pending"]
+                ]
+                status["audibility_unknown_loop_indices"] = [
+                    int(loop["index"])
+                    for loop in loops
+                    if not loop["audibility_known"]
+                ]
+                status["pending_phrase"] = (
+                    looper_manager.pending_phrase()
+                    if looper_manager is not None
+                    else None
+                )
+                status["phrase_transition_last"] = (
+                    looper_manager.last_phrase_result()
+                    if looper_manager is not None
+                    else None
+                )
+                status["selected_loop"] = (
+                    looper_manager.selected_loop()
+                    if looper_manager is not None
+                    else None
+                )
             handler.send_json(200, status)
         except (SooperLooperError, AttributeError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})

@@ -144,6 +144,8 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.assertEqual(len(result["loops"]), 4)
         self.assertTrue(result["loop_sync"])
         self.assertTrue(result["loop_sync_requested"])
+        self.assertTrue(result["loop_sync_effective"])
+        self.assertTrue(result["loop_sync_confirmed"])
         self.assertEqual(result["effective_sync_state"], [True, True, True, True])
         self.assertEqual(result["individual_sync_preferences"], [True, True, True, True])
         self.assertEqual(
@@ -167,6 +169,26 @@ class SooperLooperOSCClientTests(unittest.TestCase):
             },
         )
         self.assertFalse(result["loops"][1]["has_loop"])
+
+    def test_status_distinguishes_requested_loop_sync_from_effective_state(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        settings["loop_sync"] = False
+        settings["loops"][0]["sync"] = False
+        with mock.patch.object(
+            sooperlooper_control,
+            "load_sooperlooper_settings",
+            return_value=settings,
+        ):
+            result = self.client.status()
+
+        self.assertFalse(result["loop_sync_requested"])
+        self.assertFalse(result["loop_sync_effective"])
+        self.assertFalse(result["loop_sync_confirmed"])
+        self.assertEqual(result["effective_sync_state"], [True, True, True, True])
+        self.assertEqual(
+            result["individual_sync_preferences"],
+            [False, True, True, True],
+        )
 
     def test_commands_and_track_controls_use_the_verified_osc_paths(self):
         self.client.hit(2, "record")
@@ -358,13 +380,37 @@ class SooperLooperWebTests(unittest.TestCase):
         ):
             with urlopen(self.post("/sooperlooper/1/play", {}), timeout=2) as response:
                 pending = json.load(response)
+                self.assertEqual(response.status, 202)
                 self.assertEqual(pending["status"], "pending")
                 self.assertTrue(pending["pending"])
                 self.assertFalse(pending["confirmed"])
-            with urlopen(self.post("/sooperlooper/1/play", {}), timeout=2) as response:
-                recovery = json.load(response)
-                self.assertEqual(recovery["status"], "recovery_required")
-                self.assertEqual(recovery["error"], "OSC readback unavailable")
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(self.post("/sooperlooper/1/play", {}), timeout=2)
+            self.assertEqual(raised.exception.code, 503)
+            recovery = json.load(raised.exception)
+            self.assertEqual(recovery["status"], "recovery_required")
+            self.assertEqual(recovery["error"], "OSC readback unavailable")
+
+    def test_loop_sync_unconfirmed_runtime_returns_conflict_response(self):
+        with mock.patch.object(
+            web.LOOPER_MODE_MANAGER,
+            "set_loop_sync",
+            return_value={
+                "status": "failed",
+                "confirmed": False,
+                "persisted": False,
+                "error": "Sync readback did not match.",
+            },
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.post("/sooperlooper/loop_sync", {"value": "1"}),
+                    timeout=2,
+                )
+        self.assertEqual(raised.exception.code, 409)
+        result = json.load(raised.exception)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "Sync readback did not match.")
 
     def test_action_route_maps_sooperlooper_unavailability_to_http_503(self):
         settings = {
@@ -463,6 +509,146 @@ class SooperLooperWebTests(unittest.TestCase):
                     os.environ.pop("XDG_CONFIG_HOME", None)
                 else:
                     os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_concurrent_settings_transactions_preserve_independent_updates(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = temporary_directory
+            try:
+                sooperlooper_control.save_sooperlooper_settings(
+                    sooperlooper_control.default_sooperlooper_settings()
+                )
+                barrier = threading.Barrier(5)
+                failures = []
+
+                def update_loop(index):
+                    try:
+                        barrier.wait(timeout=2)
+                        for _ in range(10):
+                            def mutate(settings):
+                                settings["loops"][index]["sync"] = False
+                                settings["loops"][index]["quantize"] = index
+                                return settings
+
+                            sooperlooper_control.update_sooperlooper_settings(mutate)
+                    except Exception as exc:
+                        failures.append(exc)
+
+                threads = [
+                    threading.Thread(target=update_loop, args=(index,))
+                    for index in range(4)
+                ]
+                for thread in threads:
+                    thread.start()
+                barrier.wait(timeout=2)
+                for thread in threads:
+                    thread.join(timeout=5)
+
+                self.assertTrue(all(not thread.is_alive() for thread in threads))
+                self.assertEqual(failures, [])
+                loaded = sooperlooper_control.load_sooperlooper_settings()
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+        self.assertEqual(
+            [loop["sync"] for loop in loaded["loops"]],
+            [False, False, False, False],
+        )
+        self.assertEqual(
+            [loop["quantize"] for loop in loaded["loops"]],
+            [0, 1, 2, 3],
+        )
+
+    def test_settings_transaction_skips_unchanged_file_replacement(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = temporary_directory
+            try:
+                with mock.patch.object(
+                    sooperlooper_control,
+                    "save_sooperlooper_settings",
+                    wraps=sooperlooper_control.save_sooperlooper_settings,
+                ) as save:
+                    sooperlooper_control.update_sooperlooper_settings(
+                        lambda settings: settings
+                    )
+                    save.assert_not_called()
+                    sooperlooper_control.update_sooperlooper_settings(
+                        lambda settings: {**settings, "play_mode": "single"}
+                    )
+                    save.assert_called_once()
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+    def test_settings_transactions_serialize_read_modify_write_updates(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = temporary_directory
+            try:
+                sooperlooper_control.save_sooperlooper_settings(
+                    sooperlooper_control.default_sooperlooper_settings()
+                )
+                first_mutator_entered = threading.Event()
+                release_first_mutator = threading.Event()
+                second_mutator_entered = threading.Event()
+                failures = []
+
+                def update_play_mode():
+                    try:
+                        def mutate(settings):
+                            first_mutator_entered.set()
+                            if not release_first_mutator.wait(timeout=2):
+                                raise TimeoutError("First settings update was not released.")
+                            settings["play_mode"] = "single"
+                            return settings
+
+                        sooperlooper_control.update_sooperlooper_settings(mutate)
+                    except Exception as exc:
+                        failures.append(exc)
+
+                def update_phrase_change():
+                    try:
+                        def mutate(settings):
+                            second_mutator_entered.set()
+                            settings["phrase_change"] = "loop_end"
+                            return settings
+
+                        sooperlooper_control.update_sooperlooper_settings(mutate)
+                    except Exception as exc:
+                        failures.append(exc)
+
+                first = threading.Thread(target=update_play_mode)
+                second = threading.Thread(target=update_phrase_change)
+                first.start()
+                self.assertTrue(first_mutator_entered.wait(timeout=2))
+                second.start()
+                try:
+                    self.assertFalse(second_mutator_entered.wait(timeout=0.05))
+                finally:
+                    release_first_mutator.set()
+                first.join(timeout=3)
+                second.join(timeout=3)
+
+                self.assertFalse(first.is_alive())
+                self.assertFalse(second.is_alive())
+                self.assertTrue(second_mutator_entered.is_set())
+                self.assertEqual(failures, [])
+                settings = sooperlooper_control.load_sooperlooper_settings()
+            finally:
+                release_first_mutator.set()
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+        self.assertEqual(settings["play_mode"], "single")
+        self.assertEqual(settings["phrase_change"], "loop_end")
 
     def test_invalid_settings_json_is_preserved_and_safe_defaults_are_loaded(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -576,13 +762,24 @@ class SooperLooperWebTests(unittest.TestCase):
     def test_static_script_does_not_disable_all_loop_controls(self):
         script_path = ROOT / "web" / "static" / "sooperlooper.js"
         script = script_path.read_text(encoding="utf-8")
-        self.assertIn("if (control) control.disabled = true;", script)
+        self.assertIn("control.disabled = true;", script)
         self.assertNotIn(
             "loops.forEach(card =>",
             script,
         )
         self.assertIn("sync.disabled = false;", script)
         self.assertIn("relativeSync.disabled = false;", script)
+        self.assertIn(
+            "result.loop_sync_requested ?? result.loop_sync",
+            script,
+        )
+        self.assertIn("commandsInFlight === 0", script)
+        self.assertIn("transitionNeedsRecovery", script)
+        self.assertIn("controlsInFlight.add(control);", script)
+        self.assertIn(
+            'id="loop-sync-status"',
+            (ROOT / "web" / "web.py").read_text(encoding="utf-8"),
+        )
 
     def test_loop_sync_route_preserves_and_restores_individual_sync_values(self):
         status = {
@@ -626,7 +823,7 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.assertTrue(result["loop_sync"])
             self.assertEqual(
                 [call.args[1] for call in set_sync.call_args_list],
-                [True, True, True, True],
+                [True],
             )
             with urlopen(
                 self.post("/sooperlooper/loop_sync", {"value": "0"}),
@@ -714,6 +911,11 @@ class SooperLooperWebTests(unittest.TestCase):
         with (
             mock.patch.object(web.SooperLooperClient, "set_volume") as set_volume,
             mock.patch.object(web.SooperLooperClient, "set_pan") as set_pan,
+            mock.patch.object(
+                web,
+                "confirm_sooperlooper_status",
+                return_value=True,
+            ),
         ):
             with urlopen(
                 self.post("/sooperlooper/1/volume", {"value": "0.35"}),
@@ -761,6 +963,60 @@ class SooperLooperWebTests(unittest.TestCase):
                 result = json.load(response)
 
         self.assertEqual(result["selected_loop"], 2)
+
+    def test_status_endpoint_reports_playing_muted_audible_and_pending_tracks(self):
+        status = {
+            "loop_count": 4,
+            "version": "1.7.8",
+            "loops": [
+                {
+                    "index": 0,
+                    "state": 4,
+                    "next_state": -1,
+                    "waiting": False,
+                },
+                {
+                    "index": 1,
+                    "state": 10,
+                    "next_state": 4,
+                    "waiting": True,
+                },
+                {
+                    "index": 2,
+                    "state": 10,
+                    "next_state": -1,
+                    "waiting": False,
+                },
+                {
+                    "index": 3,
+                    "state": -1,
+                    "next_state": -1,
+                    "waiting": False,
+                },
+            ],
+        }
+        with mock.patch.object(web.SooperLooperClient, "status", return_value=status):
+            with urlopen(f"{self.base_url}/sooperlooper/status", timeout=2) as response:
+                result = json.load(response)
+
+        self.assertEqual(result["playing_loop_indices"], [0, 1, 2])
+        self.assertEqual(result["muted_loop_indices"], [2])
+        self.assertEqual(result["audible_loop_indices"], [0, 1, 3])
+        self.assertEqual(result["pending_loop_indices"], [1])
+        self.assertEqual(result["audibility_unknown_loop_indices"], [3])
+        self.assertEqual(
+            [
+                (loop["playing"], loop["muted"], loop["audible"], loop["pending"])
+                for loop in result["loops"]
+            ],
+            [
+                (True, False, True, False),
+                (True, False, True, True),
+                (True, True, False, False),
+                (False, False, True, False),
+            ],
+        )
+        self.assertFalse(result["loops"][3]["audibility_known"])
 
 
 class SooperLooperRunnerTests(unittest.TestCase):

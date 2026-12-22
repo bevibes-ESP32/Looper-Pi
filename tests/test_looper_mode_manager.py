@@ -117,6 +117,7 @@ class LooperModeManagerTests(unittest.TestCase):
         )
         result = manager.record(2)
         self.assertTrue(result["confirmed"])
+        self.assertEqual(result["audible_tracks"], [2])
         mute_positions = [call for call in client.hit.call_args_list if call.args[1] == "mute_on"]
         record_position = client.hit.call_args_list.index(mock.call(2, "record"))
         self.assertGreaterEqual(record_position, len(mute_positions))
@@ -141,7 +142,7 @@ class LooperModeManagerTests(unittest.TestCase):
         )
         result = manager.record(2)
         self.assertFalse(result["confirmed"])
-        self.assertEqual(result["status"], "partial_failure")
+        self.assertEqual(result["status"], "recovery_required")
         self.assertNotIn(mock.call(2, "record"), client.hit.call_args_list)
 
     def test_overdub_confirms_other_track_mutes_before_overdub(self):
@@ -169,6 +170,7 @@ class LooperModeManagerTests(unittest.TestCase):
         )
         result = manager.overdub(2)
         self.assertTrue(result["confirmed"])
+        self.assertEqual(result["audible_tracks"], [2])
         overdub_position = client.hit.call_args_list.index(mock.call(2, "overdub"))
         self.assertLess(
             client.hit.call_args_list.index(mock.call(0, "mute_on")),
@@ -201,6 +203,7 @@ class LooperModeManagerTests(unittest.TestCase):
         result = manager.play(2)
 
         self.assertTrue(result["confirmed"])
+        self.assertEqual(result["audible_tracks"], [2])
         self.assertLess(
             client.hit.call_args_list.index(mock.call(0, "mute_on")),
             client.hit.call_args_list.index(mock.call(2, "mute_off")),
@@ -232,7 +235,7 @@ class LooperModeManagerTests(unittest.TestCase):
         result = manager.play(2)
 
         self.assertFalse(result["confirmed"])
-        self.assertEqual(result["status"], "partial_failure")
+        self.assertEqual(result["status"], "recovery_required")
         self.assertEqual(result["failed_tracks"], [0])
         self.assertNotIn(mock.call(2, "mute_off"), client.hit.call_args_list)
 
@@ -256,7 +259,7 @@ class LooperModeManagerTests(unittest.TestCase):
 
         result = manager.record(2)
 
-        self.assertEqual(result["status"], "partial_failure")
+        self.assertEqual(result["status"], "recovery_required")
         self.assertEqual(result["failed_tracks"], [0])
         self.assertNotIn(mock.call(2, "record"), client.hit.call_args_list)
 
@@ -282,6 +285,10 @@ class LooperModeManagerTests(unittest.TestCase):
 
         self.assertTrue(result["confirmed"])
         self.assertEqual(settings["play_mode"], "multi")
+        self.assertEqual(
+            [loop["index"] for loop in status["loops"] if manager._is_audible(loop)],
+            [0],
+        )
         client.hit.assert_not_called()
 
     def test_stopping_an_inactive_single_loop_preserves_active_playback(self):
@@ -478,7 +485,7 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertTrue(manager.set_sync_control(0, "quantize", 2)["persisted"])
         self.assertTrue(manager.set_loop_sync(True)["persisted"])
 
-        self.assertGreaterEqual(len(updates), 5)
+        self.assertEqual(len(updates), 4)
         self.assertEqual(settings["play_mode"], "single")
         self.assertEqual(settings["phrase_change"], "loop_end")
         self.assertEqual(settings["sync_source"], -2.0)
@@ -588,6 +595,10 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertEqual(manager.reconcile_pending_phrase()["reason"], "target_unmute_sent")
         result = manager.reconcile_pending_phrase()
         self.assertEqual(result["status"], "runtime_applied")
+        self.assertEqual(
+            [loop["index"] for loop in status["loops"] if manager._is_audible(loop)],
+            [1],
+        )
         self.assertEqual(manager.reconcile_pending_phrase()["status"], "idle")
         self.assertEqual(
             sum(call.args == (0, "mute_on") for call in client.hit.call_args_list),
@@ -597,6 +608,102 @@ class LooperModeManagerTests(unittest.TestCase):
             sum(call.args == (1, "mute_off") for call in client.hit.call_args_list),
             1,
         )
+
+    def test_loop_end_boundary_detection_scales_across_loop_durations(self):
+        for cycle_len in (2.0, 8.0, 30.0, 60.0):
+            with self.subTest(cycle_len=cycle_len):
+                now = [0.0]
+                source_position = cycle_len * 0.9
+                status = {
+                    "sync_source": 0.0,
+                    "loops": [
+                        {
+                            "index": 0,
+                            "state": 4,
+                            "loop_position": source_position,
+                            "cycle_len": cycle_len,
+                            "has_loop": True,
+                        },
+                        {
+                            "index": 1,
+                            "state": 0,
+                            "loop_position": 0.0,
+                            "cycle_len": cycle_len,
+                            "has_loop": True,
+                        },
+                    ],
+                }
+                client = mock.Mock()
+                client.status.return_value = status
+                manager = self.make_phrase_manager(now, status, client)
+                manager.request_phrase_change(0, 1)
+
+                elapsed = cycle_len * 0.11
+                now[0] = elapsed
+                status["loops"][0]["loop_position"] = cycle_len * 0.01
+
+                result = manager.reconcile_pending_phrase()
+
+                self.assertEqual(result["reason"], "source_mute_sent")
+                client.hit.assert_called_once_with(0, "mute_on")
+
+    def test_duplicate_loop_end_request_does_not_resend_transition_commands(self):
+        now = [0.0]
+        status = {
+            "sync_source": 0.0,
+            "loops": [
+                {"index": 0, "state": 4, "loop_position": 0.9,
+                 "cycle_len": 1.0, "has_loop": True},
+                {"index": 1, "state": 0, "loop_position": 0.0,
+                 "cycle_len": 1.0, "has_loop": True},
+            ],
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+
+        def hit(index, command):
+            if command == "mute_on":
+                status["loops"][index]["state"] = 10
+
+        client.hit.side_effect = hit
+        manager = self.make_phrase_manager(now, status, client)
+        manager.request_phrase_change(0, 1)
+        now[0] = 0.2
+        status["loops"][0]["loop_position"] = 0.1
+        self.assertEqual(
+            manager.reconcile_pending_phrase()["reason"],
+            "source_mute_sent",
+        )
+
+        duplicate = manager.request_phrase_change(0, 1)
+
+        self.assertEqual(duplicate["status"], "pending")
+        self.assertEqual(duplicate["phase"], "source_mute_sent")
+        self.assertEqual(client.hit.call_count, 1)
+
+    def test_loop_end_is_cancelled_when_source_stops_before_boundary(self):
+        now = [0.0]
+        status = {
+            "sync_source": 0.0,
+            "loops": [
+                {"index": 0, "state": 4, "loop_position": 1.0,
+                 "cycle_len": 10.0, "has_loop": True},
+                {"index": 1, "state": 0, "loop_position": 0.0,
+                 "cycle_len": 10.0, "has_loop": True},
+            ],
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        manager = self.make_phrase_manager(now, status, client)
+        manager.request_phrase_change(0, 1)
+        status["loops"][0]["state"] = 14
+
+        result = manager.reconcile_pending_phrase()
+
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["reason"], "source_stopped")
+        self.assertIsNone(manager.pending_phrase())
+        client.hit.assert_not_called()
 
     def test_loop_end_long_cycle_does_not_use_eight_second_timeout(self):
         now = [0.0]
@@ -771,15 +878,10 @@ class LooperModeManagerTests(unittest.TestCase):
         now[0] = 1.1
         manager.reconcile_pending_phrase()
         now[0] = 1.7
-        manager.reconcile_pending_phrase()
-        now[0] = 2.3
-        manager.reconcile_pending_phrase()
-        now[0] = 2.9
-        manager.reconcile_pending_phrase()
-        now[0] = 3.1
         result = manager.reconcile_pending_phrase()
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["reason"], "boundary_timeout")
+        self.assertIsNone(manager.pending_phrase())
         client.hit.assert_not_called()
 
     def test_loop_end_waits_through_transport_stop_and_rebases_on_restart(self):
@@ -927,8 +1029,14 @@ class LooperModeManagerTests(unittest.TestCase):
         )
         now[0] = 1.2
         result = manager.reconcile_pending_phrase()
-        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["status"], "recovery_required")
         self.assertEqual(result["reason"], "source_mute_not_observed")
+        self.assertTrue(result["pending"])
+        self.assertIsNotNone(manager.pending_phrase())
+        self.assertEqual(
+            manager.reconcile_pending_phrase()["reason"],
+            "source_mute_not_observed",
+        )
         self.assertEqual(client.hit.call_count, 1)
 
     def test_loop_end_confirms_target_after_uncertain_unmute_execution(self):
@@ -1100,13 +1208,14 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertFalse(disabled["loop_sync"])
         self.assertEqual(runtime, preferences)
         self.assertEqual(
-            [call.args[1] for call in client.set_sync.call_args_list[-4:]],
-            preferences,
+            [call.args for call in client.set_sync.call_args_list],
+            [(index, True) for index in range(4)]
+            + [(0, False), (2, False)],
         )
 
     def test_individual_sync_changes_are_saved_without_disabling_loop_sync(self):
         preferences = [True, True, False, True]
-        manager, settings, runtime, _ = self.make_sync_manager(
+        manager, settings, runtime, client = self.make_sync_manager(
             preferences,
             True,
             [True, True, True, True],
@@ -1119,6 +1228,7 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertFalse(first["individual_sync_preference"])
         self.assertFalse(second["individual_sync_preference"])
         self.assertTrue(settings["loop_sync"])
+        client.set_sync.assert_not_called()
         self.assertEqual(
             [loop["sync"] for loop in settings["loops"]],
             [False, False, False, True],
@@ -1161,6 +1271,7 @@ class LooperModeManagerTests(unittest.TestCase):
 
                 self.assertEqual(result["status"], "failed")
                 self.assertTrue(result["rollback_confirmed"])
+                self.assertTrue(result["loop_sync_confirmed"])
                 self.assertFalse(settings["loop_sync"])
                 self.assertEqual(runtime, [False, False, False, False])
 
@@ -1183,6 +1294,40 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertFalse(result["rollback_confirmed"])
         self.assertFalse(settings["loop_sync"])
         self.assertTrue(result["effective_sync_state"][1])
+
+    def test_loop_sync_readback_failure_rolls_back_and_confirms_prior_state(self):
+        manager, settings, runtime, client = self.make_sync_manager(
+            [False, False, False, False],
+            False,
+            [False, False, False, False],
+        )
+        status_reads = [0]
+
+        def status():
+            status_reads[0] += 1
+            if 2 <= status_reads[0] <= 7:
+                raise OSError("OSC readback temporarily unavailable")
+            return {
+                "loops": [
+                    {"index": index, "sync": runtime[index]}
+                    for index in range(4)
+                ]
+            }
+
+        client.status.side_effect = status
+        client.set_sync.side_effect = lambda index, enabled: runtime.__setitem__(
+            index,
+            enabled,
+        )
+
+        result = manager.set_loop_sync(True)
+
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["confirmed"])
+        self.assertTrue(result["rollback_confirmed"])
+        self.assertEqual(result["effective_sync_state"], [False] * 4)
+        self.assertEqual(runtime, [False] * 4)
+        self.assertFalse(settings["loop_sync"])
 
     def test_sync_preference_survives_settings_reload(self):
         import os
@@ -1223,6 +1368,79 @@ class LooperModeManagerTests(unittest.TestCase):
         )
         self.assertTrue(reloaded["loop_sync"])
 
+    def test_loop_sync_readback_validation_failure_is_reported_without_name_error(self):
+        manager, settings, runtime, client = self.make_sync_manager(
+            [True, True, True, True],
+            True,
+            [True, True, True],
+        )
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["confirmed"])
+        self.assertFalse(result["observed"])
+        self.assertTrue(result["loop_sync_requested"])
+        self.assertEqual(settings["loop_sync"], True)
+        client.set_sync.assert_not_called()
+
+    def test_loop_sync_noop_skips_osc_and_settings_writes(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        settings["loop_sync"] = True
+        save_settings = mock.Mock()
+        client = mock.Mock()
+        client.status.return_value = {
+            "loops": [{"index": index, "sync": True} for index in range(4)]
+        }
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=save_settings,
+            factory=lambda: client,
+        )
+
+        result = manager.set_loop_sync(True)
+
+        self.assertTrue(result["confirmed"])
+        self.assertTrue(result["persisted"])
+        self.assertTrue(result["loop_sync_effective"])
+        self.assertTrue(result["loop_sync_confirmed"])
+        client.set_sync.assert_not_called()
+        save_settings.assert_not_called()
+
+    def test_loop_sync_reports_runtime_success_when_persistence_fails(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        settings["loop_sync"] = False
+        runtime = [False, False, False, False]
+        client = mock.Mock()
+        client.status.side_effect = lambda: {
+            "loops": [
+                {"index": index, "sync": runtime[index]}
+                for index in range(4)
+            ]
+        }
+        client.set_sync.side_effect = lambda index, enabled: runtime.__setitem__(
+            index,
+            enabled,
+        )
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+            update_settings=lambda mutator: (_ for _ in ()).throw(
+                OSError("settings are read-only")
+            ),
+        )
+
+        result = manager.set_loop_sync(True)
+
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertTrue(result["confirmed"])
+        self.assertFalse(result["persisted"])
+        self.assertTrue(result["loop_sync_effective"])
+        self.assertTrue(result["loop_sync_confirmed"])
+        self.assertEqual(runtime, [True, True, True, True])
+        self.assertFalse(settings["loop_sync"])
+
     def test_stop_pause_and_mute_use_distinct_commands_and_states(self):
         status = {
             "loops": [
@@ -1250,6 +1468,201 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertTrue(mute_result["confirmed"])
         client.hit.assert_any_call(0, "pause")
         client.hit.assert_any_call(1, "mute_on")
+
+
+class SingleAudibilityReliabilityTests(unittest.TestCase):
+    @staticmethod
+    def make_loops(states):
+        return [
+            {
+                "index": index,
+                "state": state,
+                "next_state": -1,
+                "waiting": False,
+                "has_loop": True,
+            }
+            for index, state in enumerate(states)
+        ]
+
+    def make_manager(self, loops, hit=None):
+        status = {"loop_count": 4, "loops": loops}
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        settings["play_mode"] = "single"
+        client = mock.Mock()
+        client.status.return_value = status
+        client.hit.side_effect = hit or self.update_loop_state(status)
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: settings.update(value),
+            factory=lambda: client,
+        )
+        return manager, settings, status, client
+
+    @staticmethod
+    def update_loop_state(status):
+        def hit(index, command):
+            loop = status["loops"][index]
+            if command == "mute_on":
+                loop.update(state=10, next_state=-1, waiting=False)
+            elif command == "mute_off":
+                loop.update(state=4, next_state=-1, waiting=False)
+            elif command == "pause":
+                loop.update(state=14, next_state=-1, waiting=False)
+            elif command == "record":
+                loop.update(state=2, next_state=-1, waiting=False)
+            elif command == "overdub":
+                loop.update(state=5, next_state=-1, waiting=False)
+            elif command == "undo_all":
+                loop.update(state=0, next_state=-1, waiting=False, has_loop=False)
+        return hit
+
+    @staticmethod
+    def audible_indices(manager, loops):
+        return [
+            int(loop["index"])
+            for loop in loops
+            if manager._is_audible(loop)
+        ]
+
+    def test_runtime_state_distinguishes_muted_playback_from_audibility(self):
+        manager, _, status, _ = self.make_manager(self.make_loops([4, 10, 0, 14]))
+
+        runtime = [
+            manager.loop_runtime_state(loop)
+            for loop in status["loops"]
+        ]
+
+        self.assertTrue(runtime[0]["playing"])
+        self.assertFalse(runtime[0]["muted"])
+        self.assertTrue(runtime[0]["audible"])
+        self.assertTrue(runtime[1]["playing"])
+        self.assertTrue(runtime[1]["muted"])
+        self.assertFalse(runtime[1]["audible"])
+        self.assertEqual(self.audible_indices(manager, status["loops"]), [0])
+
+    def test_documented_playback_modes_and_unknown_states_are_not_assumed_silent(self):
+        manager, _, _, _ = self.make_manager(self.make_loops([9, 11, 13, -1]))
+
+        runtime = [
+            manager.loop_runtime_state(loop)
+            for loop in self.make_loops([9, 11, 13, -1])
+        ]
+
+        for state in runtime[:3]:
+            self.assertTrue(state["playing"])
+            self.assertTrue(state["audible"])
+            self.assertTrue(state["audibility_known"])
+        self.assertFalse(runtime[3]["playing"])
+        self.assertTrue(runtime[3]["audible"])
+        self.assertFalse(runtime[3]["audibility_known"])
+
+    def test_multi_to_single_confirms_only_one_audible_track(self):
+        manager, _, status, _ = self.make_manager(self.make_loops([4, 4, 0, 0]))
+
+        result = manager.set_play_mode("single")
+
+        self.assertTrue(result["confirmed"])
+        self.assertEqual(result["audible_tracks"], [0])
+        self.assertEqual(self.audible_indices(manager, status["loops"]), [0])
+
+    def test_pending_unmute_is_counted_as_audible_and_blocks_new_play(self):
+        loops = self.make_loops([10, 4, 0, 0])
+        loops[0].update(next_state=4, waiting=True)
+        manager, _, status, client = self.make_manager(loops, lambda index, command: None)
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.play(2)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertEqual(result["audible_tracks"], [0, 1])
+        self.assertNotIn(mock.call(2, "mute_off"), client.hit.call_args_list)
+        self.assertEqual(self.audible_indices(manager, status["loops"]), [0, 1])
+
+    def test_pending_mute_is_not_accepted_as_a_confirmed_mute(self):
+        loops = self.make_loops([4, 0, 0, 0])
+        loops[0].update(next_state=10, waiting=True)
+        manager, _, status, client = self.make_manager(loops, lambda index, command: None)
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.play(2)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertEqual(result["audible_tracks"], [0])
+        self.assertNotIn(mock.call(2, "mute_off"), client.hit.call_args_list)
+        self.assertEqual(self.audible_indices(manager, status["loops"]), [0])
+
+    def test_mute_timeout_before_effect_exposes_unsafe_observed_state(self):
+        loops = self.make_loops([4, 0, 0, 0])
+
+        def timeout_before_effect(index, command):
+            if command == "mute_on":
+                raise OSError("OSC timed out")
+
+        manager, _, _, client = self.make_manager(loops, timeout_before_effect)
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.play(1)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertEqual(result["audible_tracks"], [0])
+        self.assertTrue(result["observed_loops"])
+        self.assertNotIn(mock.call(1, "mute_off"), client.hit.call_args_list)
+
+    def test_mute_timeout_after_effect_is_confirmed_by_readback(self):
+        loops = self.make_loops([4, 0, 0, 0])
+        status = {"loop_count": 4, "loops": loops}
+
+        def timeout_after_effect(index, command):
+            if command == "mute_on":
+                loops[index].update(state=10, next_state=-1, waiting=False)
+                raise OSError("OSC reply lost after execution")
+            self.update_loop_state(status)(index, command)
+
+        manager, _, status, client = self.make_manager(loops, timeout_after_effect)
+
+        result = manager.play(1)
+
+        self.assertTrue(result["confirmed"])
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertEqual(result["audible_tracks"], [1])
+        self.assertEqual(self.audible_indices(manager, status["loops"]), [1])
+
+    def test_uncertain_mute_recovers_on_next_readback_without_duplicate_hit(self):
+        loops = self.make_loops([4, 0, 0, 0])
+
+        def timeout_before_effect(index, command):
+            if command == "mute_on":
+                raise OSError("OSC timed out")
+            self.update_loop_state(status)(index, command)
+
+        manager, _, status, client = self.make_manager(loops, timeout_before_effect)
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            first = manager.play(1)
+        self.assertEqual(first["status"], "recovery_required")
+
+        loops[0].update(state=10, next_state=-1, waiting=False)
+        second = manager.play(1)
+
+        self.assertTrue(second["confirmed"])
+        self.assertEqual(second["audible_tracks"], [1])
+        self.assertEqual(
+            sum(call.args == (0, "mute_on") for call in client.hit.call_args_list),
+            1,
+        )
+        self.assertEqual(self.audible_indices(manager, status["loops"]), [1])
+
+    def test_select_stop_mute_and_clear_preserve_single_audibility(self):
+        for action in ("select", "stop", "mute", "clear"):
+            with self.subTest(action=action):
+                loops = self.make_loops([4, 0, 0, 0])
+                manager, _, status, _ = self.make_manager(loops)
+                result = getattr(manager, action)(1)
+                self.assertTrue(result["confirmed"])
+                self.assertLessEqual(
+                    len(self.audible_indices(manager, status["loops"])),
+                    1,
+                )
 
 
 if __name__ == "__main__":
