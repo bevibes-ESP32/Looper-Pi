@@ -12,26 +12,19 @@ def handle_status_get(
     xrun_counter: object,
     sooperlooper_factory,
     transport_request,
+    looper_manager=None,
 ) -> bool:
     if path.startswith("/static/"):
         handler.send_static(path.removeprefix("/static/"))
         return True
     if path == "/sooperlooper/status":
         try:
-            from routes.sooperlooper_routes import (
-                PENDING_TRANSITION,
-                PENDING_TRANSITION_LOCK,
-                reconcile_pending_phrase,
-            )
-
-            reconcile_pending_phrase(sooperlooper_factory)
             status = sooperlooper_factory().status()
-            with PENDING_TRANSITION_LOCK:
-                status["pending_phrase"] = (
-                    dict(PENDING_TRANSITION)
-                    if PENDING_TRANSITION is not None
-                    else None
-                )
+            status["pending_phrase"] = (
+                looper_manager.pending_phrase()
+                if looper_manager is not None
+                else None
+            )
             handler.send_json(200, status)
         except (SooperLooperError, AttributeError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})

@@ -5,8 +5,10 @@
     const message = document.getElementById("sooperlooper-message");
     const loops = Array.from(document.querySelectorAll(".looper-track"));
     let polling = false;
-    let busy = false;
     let timer = 0;
+    const commandQueues = new Map();
+    const controlsInFlight = new Set();
+    let statusRevision = 0;
 
     const stateLabels = {
         0: "Arrêté",
@@ -61,12 +63,14 @@
     }
 
     async function updateStatus() {
-        if (polling || busy || document.hidden) return;
+        if (polling || document.hidden) return;
         polling = true;
+        const revisionAtStart = statusRevision;
         let nextDelay = 1200;
         try {
             const response = await fetch("/sooperlooper/status", {cache: "no-store"});
             const result = await response.json();
+            if (revisionAtStart !== statusRevision) return;
             if (!response.ok) throw new Error(result.error || "SooperLooper indisponible.");
             const count = Number(result.loop_count);
             if (result.settings_warning) {
@@ -106,7 +110,7 @@
                 message.textContent = "";
             }
             const syncSource = document.getElementById("sooperlooper-sync-source");
-            if (syncSource && result.sync_source !== undefined) {
+            if (syncSource && result.sync_source !== undefined && !controlsInFlight.has(syncSource)) {
                 syncSource.value = String(Number(result.sync_source));
             }
 
@@ -146,23 +150,23 @@
                     : "Aucune loop enregistrée";
                 progress.max = length > 0 ? length : 1;
                 progress.value = hasLoop ? Math.min(current, length) : 0;
-                if (document.activeElement !== volume) {
+                if (document.activeElement !== volume && !controlsInFlight.has(volume)) {
                     volume.value = String(loop.volume);
                 }
-                if (document.activeElement !== pan) {
+                if (document.activeElement !== pan && !controlsInFlight.has(pan)) {
                     pan.value = String(loop.pan);
                 }
                 volumeValue.textContent = `${Math.round(Number(volume.value) * 100)}%`;
                 panValue.textContent = panLabel(Number(pan.value));
-                if (sync && loop.sync !== undefined) sync.checked = Boolean(loop.sync);
-                if (playbackSync && loop.playback_sync !== undefined) {
+                if (sync && loop.sync !== undefined && !controlsInFlight.has(sync)) sync.checked = Boolean(loop.sync);
+                if (playbackSync && loop.playback_sync !== undefined && !controlsInFlight.has(playbackSync)) {
                     playbackSync.checked = Boolean(loop.playback_sync);
                 }
-                if (round && loop.round !== undefined) round.checked = Boolean(loop.round);
-                if (relativeSync && loop.relative_sync !== undefined) {
+                if (round && loop.round !== undefined && !controlsInFlight.has(round)) round.checked = Boolean(loop.round);
+                if (relativeSync && loop.relative_sync !== undefined && !controlsInFlight.has(relativeSync)) {
                     relativeSync.checked = Boolean(loop.relative_sync);
                 }
-                if (quantize && loop.quantize !== undefined) {
+                if (quantize && loop.quantize !== undefined && !controlsInFlight.has(quantize)) {
                     quantize.value = String(loop.quantize);
                 }
                 if (sync) sync.disabled = false;
@@ -195,35 +199,55 @@
     }
 
     async function sendCommand(path, values = {}, control = null) {
-        if (busy) return;
-        busy = true;
+        statusRevision += 1;
         if (control) control.disabled = true;
-        message.className = "warning";
-        message.textContent = "Commande SooperLooper en cours…";
-        try {
-            const body = new URLSearchParams({csrf_token: csrfToken, ...values});
-            const response = await fetch(path, {
-                method: "POST",
-                headers: {"Content-Type": "application/x-www-form-urlencoded"},
-                body
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || "Commande SooperLooper impossible.");
-            message.className = "success";
-            message.textContent = result.message || "Commande envoyée.";
-            window.setTimeout(() => {
-                if (message.className === "success") {
-                    message.className = "";
-                    message.textContent = "";
+        const key = control ? control.id || control.dataset.action || path : path;
+        const queued = commandQueues.get(key) || Promise.resolve();
+        const next = queued.then(async () => {
+            if (control) {
+                controlsInFlight.add(control);
+                control.disabled = true;
+            }
+            message.className = "warning";
+            message.textContent = "Commande SooperLooper en cours…";
+            try {
+                const body = new URLSearchParams({csrf_token: csrfToken, ...values});
+                const response = await fetch(path, {
+                    method: "POST",
+                    headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                    body
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || "Commande SooperLooper impossible.");
+                if (result.status === "observed" || result.status === "runtime_applied") {
+                    message.className = "success";
+                    message.textContent = result.message || "Commande appliquée et confirmée.";
+                } else if (result.status === "pending") {
+                    message.className = "warning";
+                    message.textContent = result.message || "Commande en attente.";
+                } else {
+                    message.className = "warning";
+                    message.textContent = result.message || "Commande envoyée, état non confirmé.";
                 }
-            }, 5000);
-        } catch (error) {
-            message.className = "error";
-            message.textContent = error.message;
-        } finally {
-            busy = false;
-            await updateStatus();
-        }
+                window.setTimeout(() => {
+                    if (message.className === "success") {
+                        message.className = "";
+                        message.textContent = "";
+                    }
+                }, 5000);
+            } catch (error) {
+                message.className = "error";
+                message.textContent = error.message;
+            } finally {
+                if (control) {
+                    controlsInFlight.delete(control);
+                    control.disabled = false;
+                }
+                await updateStatus();
+            }
+        });
+        commandQueues.set(key, next.catch(() => undefined));
+        await next;
     }
 
     for (const card of loops) {

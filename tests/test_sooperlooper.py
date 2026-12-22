@@ -280,11 +280,27 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('src="/static/sooperlooper.js?v=14"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
-        with mock.patch.object(web.SooperLooperClient, "hit") as hit:
+        status = {
+            "loops": [
+                {"index": index, "state": 0, "next_state": -1, "has_loop": True}
+                for index in range(4)
+            ]
+        }
+        def hit_side_effect(index, command):
+            loop = status["loops"][index]
+            if command == "mute_off":
+                loop["state"] = 4
+            if command == "undo_all":
+                loop["has_loop"] = False
+        with (
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+            mock.patch.object(web.SooperLooperClient, "hit") as hit,
+        ):
+            hit.side_effect = hit_side_effect
             with urlopen(self.post("/sooperlooper/2/play", {}), timeout=2) as response:
-                self.assertEqual(json.load(response)["status"], "sent")
+                self.assertEqual(json.load(response)["status"], "runtime_applied")
             with urlopen(self.post("/sooperlooper/0/clear", {}), timeout=2) as response:
-                self.assertEqual(json.load(response)["status"], "sent")
+                self.assertEqual(json.load(response)["status"], "runtime_applied")
 
             with self.assertRaises(HTTPError) as raised:
                 urlopen(self.post("/sooperlooper/0/record", {}, token="wrong"), timeout=2)
@@ -367,7 +383,7 @@ class SooperLooperWebTests(unittest.TestCase):
     def test_single_select_mutes_other_loops_and_keeps_selected_loop(self):
         status = {
             "loops": [
-                {"index": index, "has_loop": True}
+                {"index": index, "has_loop": True, "state": 0, "next_state": -1}
                 for index in range(4)
             ]
         }
@@ -384,11 +400,19 @@ class SooperLooperWebTests(unittest.TestCase):
             ],
         }
         import routes.sooperlooper_routes as sooperlooper_routes
+        def hit_side_effect(index, command):
+            loop = status["loops"][index]
+            if command == "mute_on":
+                loop["state"] = 10
+            elif command == "mute_off":
+                loop["state"] = 4
         with (
             mock.patch.object(sooperlooper_routes, "load_sooperlooper_settings", return_value=settings),
             mock.patch.object(web.SooperLooperClient, "status", return_value=status),
             mock.patch.object(web.SooperLooperClient, "hit") as hit,
+            mock.patch.object(web.LOOPER_MODE_MANAGER, "_load_settings", return_value=settings),
         ):
+            hit.side_effect = hit_side_effect
             with urlopen(
                 self.post("/sooperlooper/2/select", {}),
                 timeout=2,
@@ -433,7 +457,20 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn(mock.call(2, "mute_off"), hit.call_args_list)
 
     def test_stop_action_routes_to_supported_pause_hit(self):
-        with mock.patch.object(web.SooperLooperClient, "hit") as hit:
+        status = {
+            "loops": [
+                {"index": index, "state": 4, "next_state": -1, "has_loop": True}
+                for index in range(4)
+            ]
+        }
+        def hit_side_effect(index, command):
+            if command == "pause":
+                status["loops"][index]["state"] = 14
+        with (
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+            mock.patch.object(web.SooperLooperClient, "hit") as hit,
+        ):
+            hit.side_effect = hit_side_effect
             with urlopen(self.post("/sooperlooper/1/stop", {}), timeout=2) as response:
                 json.load(response)
         hit.assert_called_with(1, "pause")

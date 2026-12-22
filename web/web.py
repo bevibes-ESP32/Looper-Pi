@@ -56,6 +56,11 @@ from routes.status_routes import handle_status_get
 from routes.audio_routes import handle_post as handle_audio_post
 from routes.sooperlooper_routes import handle_post as handle_sooperlooper_post
 from routes.transport_routes import handle_post as handle_transport_post
+from looper_mode_manager import LooperModeManager
+from sooperlooper_control import (
+    load_sooperlooper_settings,
+    save_sooperlooper_settings,
+)
 
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
@@ -236,6 +241,11 @@ class XrunCounter:
 
 
 XRUN_COUNTER = XrunCounter()
+LOOPER_MODE_MANAGER = LooperModeManager(
+    load_settings=load_sooperlooper_settings,
+    save_settings=save_sooperlooper_settings,
+    factory=SooperLooperClient,
+)
 
 
 def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
@@ -1777,6 +1787,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             XRUN_COUNTER,
             SooperLooperClient,
             request_transport,
+            LOOPER_MODE_MANAGER,
         ):
             return
         if path != "/":
@@ -1821,6 +1832,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             path,
             confirm_sooperlooper_status,
             SooperLooperClient,
+            LOOPER_MODE_MANAGER,
         ):
             return
         if handle_transport_post(self, path, request_transport):
@@ -1946,10 +1958,8 @@ def main() -> int:
     phrase_stop = threading.Event()
 
     def reconcile_phrases() -> None:
-        from routes.sooperlooper_routes import reconcile_pending_phrase
-
         while not phrase_stop.is_set():
-            reconcile_pending_phrase(SooperLooperClient)
+            LOOPER_MODE_MANAGER.reconcile_pending_phrase()
             phrase_stop.wait(0.05)
 
     phrase_thread = threading.Thread(

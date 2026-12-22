@@ -24,6 +24,10 @@ class LooperModeManagerTests(unittest.TestCase):
         }
         client = mock.Mock()
         client.status.return_value = status
+        def mute(index, command):
+            if command == "mute_on":
+                next(loop for loop in status["loops"] if loop["index"] == index)["state"] = 10
+        client.hit.side_effect = mute
         settings = sooperlooper_control.default_sooperlooper_settings()
         with tempfile.TemporaryDirectory() as directory:
             manager = looper_mode_manager.LooperModeManager(

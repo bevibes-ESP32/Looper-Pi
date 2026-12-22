@@ -121,8 +121,15 @@ def handle_post(
     path: str,
     confirm_status: Callable[[int, Callable[[dict[str, object]], bool]], bool],
     sooperlooper_factory,
+    looper_manager: LooperModeManager | None = None,
 ) -> bool:
     global PENDING_TRANSITION
+    if looper_manager is None:
+        looper_manager = LooperModeManager(
+            load_settings=load_sooperlooper_settings,
+            save_settings=save_sooperlooper_settings,
+            factory=sooperlooper_factory,
+        )
     if path in {
         "/sooperlooper/play_mode",
         "/sooperlooper/phrase_change",
@@ -134,13 +141,8 @@ def handle_post(
             with MODE_TRANSITION_LOCK:
                 settings = load_sooperlooper_settings()
                 if path == "/sooperlooper/phrase_cancel":
-                    global PENDING_TRANSITION
-                    with PENDING_TRANSITION_LOCK:
-                        PENDING_TRANSITION = None
-                    handler.send_json(
-                        200,
-                        {"status": "observed", "observed": True, "message": "Transition annulée."},
-                    )
+                    result = looper_manager.cancel_phrase_change()
+                    handler.send_json(200, {**result, "message": "Transition annulée."})
                     return True
                 status = sooperlooper_factory().status()
                 if path == "/sooperlooper/play_mode":
@@ -148,12 +150,13 @@ def handle_post(
                         _field(form, "value"), {"single", "multi"}, "Play mode"
                     )
                     try:
-                        manager = LooperModeManager(
-                            load_settings=load_sooperlooper_settings,
-                            save_settings=save_sooperlooper_settings,
-                            factory=sooperlooper_factory,
-                        )
-                        manager.set_play_mode(value)
+                        result = looper_manager.set_play_mode(value)
+                        if not result["confirmed"]:
+                            handler.send_json(
+                                409,
+                                {"error": result.get("error", "Single mode confirmation failed.")},
+                            )
+                            return True
                     except RuntimeError as exc:
                         handler.send_json(409, {"error": str(exc)})
                         return True
@@ -171,7 +174,10 @@ def handle_post(
                     settings["loop_sync"] = enabled
                     client = sooperlooper_factory()
                     if enabled:
-                        before = [bool(loop["sync"]) for loop in status["loops"]]
+                        before = [
+                            bool(loop_settings["sync"])
+                            for loop_settings in settings["loops"]
+                        ]
                         settings["loop_sync_before"] = before
                         for loop_index in range(len(status["loops"])):
                             client.set_sync(loop_index, True)
@@ -332,6 +338,10 @@ def handle_post(
             loop_settings = settings["loops"][loop_index]
             if control == "sync":
                 loop_settings["sync"] = value != 0
+                before = settings.get("loop_sync_before")
+                if settings.get("loop_sync") and isinstance(before, list) and len(before) == MAX_WEB_LOOPS:
+                    before[loop_index] = value != 0
+                    settings["loop_sync_before"] = before
             elif control == "playback_sync":
                 loop_settings["playback_sync"] = value != 0
             elif control == "round":
@@ -381,22 +391,21 @@ def handle_post(
             client = sooperlooper_factory()
             settings = load_sooperlooper_settings()
             if action == "select":
-                manager = LooperModeManager(
-                    load_settings=load_sooperlooper_settings,
-                    save_settings=save_sooperlooper_settings,
-                    factory=sooperlooper_factory,
-                )
                 try:
-                    result = manager.select(loop_index)
+                    result = looper_manager.select(loop_index)
                 except ValueError as exc:
                     handler.send_json(400, {"error": str(exc)})
                     return True
                 handler.send_json(
                     200,
                     {
-                        "status": "observed",
+                        "status": "observed" if result["confirmed"] else "failed",
                         "observed": result["confirmed"],
-                        "message": "Piste sélectionnée.",
+                        "message": (
+                            "Piste sélectionnée."
+                            if result["confirmed"]
+                            else result.get("error", "Sélection non confirmée.")
+                        ),
                     },
                 )
                 return True
@@ -417,58 +426,37 @@ def handle_post(
                         default=None,
                     )
                     if source_loop is not None and source_loop["index"] != loop_index:
-                        with PENDING_TRANSITION_LOCK:
-                            if PENDING_TRANSITION is not None:
-                                if PENDING_TRANSITION["target"] != loop_index:
-                                    handler.send_json(
-                                        409,
-                                        {"error": "Une transition de phrase est déjà en attente."},
-                                    )
-                                    return True
-                            else:
-                                PENDING_TRANSITION = {
-                                    "target": loop_index,
-                                    "source": source_loop["index"],
-                                    "last_position": float(source_loop["loop_position"]),
-                                    "sent": False,
-                                }
+                        try:
+                            transition = looper_manager.request_phrase_change(
+                                source_loop["index"],
+                                loop_index,
+                            )
+                        except RuntimeError as exc:
+                            handler.send_json(409, {"error": str(exc)})
+                            return True
                         handler.send_json(
                             200,
-                            {"status": "pending", "observed": False, "message": "Changement prévu à la fin de la boucle."},
+                            {"status": "pending", "observed": False, "message": "Changement prévu à la fin de la boucle.", "pending": True},
                         )
                         return True
-                for loop in status["loops"]:
-                    if loop["index"] != loop_index:
-                        client.hit(loop["index"], "mute_on")
             if action in {"record", "overdub", "mute", "clear", "play", "stop"}:
-                command = {
-                    "record": "record",
-                    "play": "mute_off",
-                    "overdub": "overdub",
-                    "mute": "mute",
-                    "clear": "undo_all",
-                    "stop": "pause",
+                operation = {
+                    "record": looper_manager.record,
+                    "play": looper_manager.play,
+                    "overdub": looper_manager.overdub,
+                    "mute": looper_manager.mute,
+                    "clear": looper_manager.clear,
+                    "stop": looper_manager.stop,
                 }[action]
-                client.hit(loop_index, command)
-                expected_states = {
-                    "record": (2,),
-                    "mute_off": (4,),
-                    "overdub": (5,),
-                    "mute": (10,),
-                    "pause": (14,),
-                }
-                observed = action != "clear" and confirm_status(
-                    loop_index,
-                    lambda loop: loop["state"] in expected_states.get(command, ())
-                    or loop["next_state"] in expected_states.get(command, ())
-                )
+                manager_result = operation(loop_index)
+                observed = bool(manager_result["confirmed"])
                 result = {
-                    "status": "observed" if observed else "sent",
+                    "status": manager_result["status"] if observed else "failed",
                     "observed": observed,
                     "message": (
                         "Commande transmise et état SooperLooper confirmé."
                         if observed
-                        else "Commande envoyée; l'état attendu n'a pas pu être confirmé."
+                        else "Commande appliquée ou envoyée; l'état attendu n'a pas pu être confirmé."
                     ),
                 }
             elif action == "volume":
