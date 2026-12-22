@@ -259,7 +259,7 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('data-loop-sync', page)
         self.assertIn('data-loop-quantize', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=4"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=5"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
         with mock.patch.object(web.SooperLooperClient, "hit") as hit:

@@ -40,12 +40,88 @@ def _confirm_global(factory, predicate) -> bool:
     return False
 
 
+PENDING_PHRASE: int | None = None
+
+
+def reconcile_pending_phrase(factory) -> None:
+    global PENDING_PHRASE
+    if PENDING_PHRASE is None:
+        return
+    try:
+        status = factory().status()
+    except (SooperLooperError, OSError):
+        return
+    target = PENDING_PHRASE
+    playing = [
+        loop
+        for loop in status.get("loops", [])
+        if loop["state"] in (4, 5, 6, 7, 8, 12)
+    ]
+    should_change = not playing
+    for loop in playing:
+        length = float(loop["loop_length"])
+        position = float(loop["loop_position"])
+        if length > 0 and position / length >= 0.95:
+            should_change = True
+    if not should_change:
+        return
+    client = factory()
+    for loop in status.get("loops", []):
+        if loop["index"] != target:
+            client.hit(loop["index"], "mute_on")
+    client.hit(target, "mute_off")
+    PENDING_PHRASE = None
+
+
 def handle_post(
     handler: object,
     path: str,
     confirm_status: Callable[[int, Callable[[dict[str, object]], bool]], bool],
     sooperlooper_factory,
 ) -> bool:
+    if path in {
+        "/sooperlooper/play_mode",
+        "/sooperlooper/phrase_change",
+        "/sooperlooper/loop_sync",
+    }:
+        try:
+            form = handler.read_secure_form()
+            settings = load_sooperlooper_settings()
+            status = sooperlooper_factory().status()
+            if path == "/sooperlooper/play_mode":
+                value = _strict_choice(
+                    _field(form, "value"), {"single", "multi"}, "Play mode"
+                )
+                if any(loop["state"] in (1, 2, 3, 5) for loop in status["loops"]):
+                    handler.send_json(
+                        409,
+                        {"error": "Le mode ne peut pas être changé pendant un enregistrement ou overdub."},
+                    )
+                    return True
+                settings["play_mode"] = value
+            elif path == "/sooperlooper/phrase_change":
+                value = _strict_choice(
+                    _field(form, "value"),
+                    {"immediate", "loop_end"},
+                    "Phrase change",
+                )
+                settings["phrase_change"] = value
+            else:
+                value = _strict_choice(_field(form, "value"), {"0", "1"}, "Loop sync")
+                settings["loop_sync"] = value == "1"
+                if settings["loop_sync"]:
+                    client = sooperlooper_factory()
+                    for loop_index in range(len(status["loops"])):
+                        client.set_sync(loop_index, True)
+            save_sooperlooper_settings(settings)
+        except (UnicodeDecodeError, ValueError) as exc:
+            handler.send_json(400, {"error": str(exc)})
+            return True
+        except (SooperLooperError, OSError) as exc:
+            handler.send_json(503, {"error": str(exc)})
+            return True
+        handler.send_json(200, {"status": "observed", "observed": True, "message": "Réglage appliqué."})
+        return True
     if path == "/sooperlooper/settings":
         try:
             form = handler.read_secure_form()
@@ -198,6 +274,19 @@ def handle_post(
         action = match.group(2)
         client = sooperlooper_factory()
         if action in {"record", "overdub", "mute", "clear", "play"}:
+            settings = load_sooperlooper_settings()
+            if action == "play" and settings["play_mode"] == "single":
+                if settings["phrase_change"] == "loop_end":
+                    global PENDING_PHRASE
+                    PENDING_PHRASE = loop_index
+                    handler.send_json(
+                        200,
+                        {"status": "pending", "observed": False, "message": "Changement prévu à la fin de la boucle."},
+                    )
+                    return True
+                for loop in client.status()["loops"]:
+                    if loop["index"] != loop_index:
+                        client.hit(loop["index"], "mute_on")
             command = {
                 "record": "record",
                 "play": "mute_off",

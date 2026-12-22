@@ -52,6 +52,18 @@
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "SooperLooper indisponible.");
             const count = Number(result.loop_count);
+            const playMode = document.querySelector(
+                `input[name="looper-play-mode"][value="${result.play_mode || "multi"}"]`
+            );
+            if (playMode) playMode.checked = true;
+            const phraseChange = document.getElementById("phrase-change");
+            if (phraseChange && result.phrase_change) {
+                phraseChange.value = result.phrase_change;
+            }
+            const loopSync = document.getElementById("loop-sync");
+            if (loopSync && result.loop_sync !== undefined) {
+                loopSync.checked = Boolean(result.loop_sync);
+            }
             setServiceStatus(
                 `Actif · ${count} loop(s) · SooperLooper ${result.version}`,
                 count === loops.length ? "success" : "warning"
@@ -259,6 +271,29 @@
             "/sooperlooper/settings",
             {sync_source: syncSource.value},
             syncSource
+        ));
+    }
+    for (const playMode of document.querySelectorAll('input[name="looper-play-mode"]')) {
+        playMode.addEventListener("change", () => sendCommand(
+            "/sooperlooper/play_mode",
+            {value: playMode.value},
+            playMode
+        ));
+    }
+    const phraseChange = document.getElementById("phrase-change");
+    if (phraseChange) {
+        phraseChange.addEventListener("change", () => sendCommand(
+            "/sooperlooper/phrase_change",
+            {value: phraseChange.value},
+            phraseChange
+        ));
+    }
+    const loopSync = document.getElementById("loop-sync");
+    if (loopSync) {
+        loopSync.addEventListener("change", () => sendCommand(
+            "/sooperlooper/loop_sync",
+            {value: loopSync.checked ? "1" : "0"},
+            loopSync
         ));
     }
 

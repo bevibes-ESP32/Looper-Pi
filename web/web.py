@@ -1571,6 +1571,17 @@ def render_page(
 <section class="transport-panel" aria-labelledby="sooperlooper-heading">
 <h2 id="sooperlooper-heading">SooperLooper</h2>
 <p>État du service : <strong id="sooperlooper-status" class="warning" aria-live="polite">Connexion…</strong></p>
+<fieldset class="looper-mode">
+<legend>Play mode</legend>
+<label><input type="radio" name="looper-play-mode" value="single"> Single</label>
+<label><input type="radio" name="looper-play-mode" value="multi" checked> Multi</label>
+<label for="phrase-change">Phrase Change</label>
+<select id="phrase-change">
+<option value="immediate">Immediate</option>
+<option value="loop_end">Loop End</option>
+</select>
+<label><input id="loop-sync" type="checkbox" checked> Loop Sync</label>
+</fieldset>
 <div class="sooperlooper-sync">
 <label for="sooperlooper-sync-source">Source de synchronisation</label>
 <select id="sooperlooper-sync-source">
@@ -1659,7 +1670,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=4"></script>
+<script src="/static/sooperlooper.js?v=5"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 

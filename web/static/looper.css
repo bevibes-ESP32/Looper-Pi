@@ -17,6 +17,9 @@ input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;ba
 .looper-track input[type=range]{width:100%}.looper-track progress{width:100%;height:.8rem}
 .looper-track .track-state{font-weight:700}.looper-track label{margin:.55rem 0 .2rem}
 .sooperlooper-sync{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;align-items:end}
+.looper-mode{display:grid;grid-template-columns:auto auto 1fr 1fr;gap:.6rem;align-items:center}
+.looper-mode label{display:inline-block}
+.looper-mode input{width:auto}
 .looper-sync-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem;margin:.35rem 0}
 .looper-sync-controls label{margin:.15rem 0}
 .looper-sync-controls input[type=checkbox]{width:auto}

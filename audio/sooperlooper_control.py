@@ -54,6 +54,9 @@ def sooperlooper_settings_path() -> Path:
 def default_sooperlooper_settings() -> dict[str, object]:
     return {
         "sync_source": GLOBAL_SYNC_SOURCE_JACK,
+        "play_mode": "multi",
+        "phrase_change": "immediate",
+        "loop_sync": True,
         "loops": [
             {
                 "sync": True,
@@ -77,6 +80,15 @@ def load_sooperlooper_settings() -> dict[str, object]:
         sync_source = float(settings["sync_source"])
         loops = settings["loops"]
         if sync_source not in SUPPORTED_SYNC_SOURCES:
+            raise ValueError
+        play_mode = settings.get("play_mode", "multi")
+        phrase_change = settings.get("phrase_change", "immediate")
+        loop_sync = settings.get("loop_sync", True)
+        if play_mode not in ("single", "multi"):
+            raise ValueError
+        if phrase_change not in ("immediate", "loop_end"):
+            raise ValueError
+        if loop_sync not in (True, False):
             raise ValueError
         if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
             raise ValueError
@@ -105,7 +117,13 @@ def load_sooperlooper_settings() -> dict[str, object]:
                     "relative_sync": bool(relative_sync),
                 }
             )
-        return {"sync_source": sync_source, "loops": normalized}
+        return {
+            "sync_source": sync_source,
+            "play_mode": play_mode,
+            "phrase_change": phrase_change,
+            "loop_sync": bool(loop_sync),
+            "loops": normalized,
+        }
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
         return defaults
 
@@ -289,6 +307,9 @@ class SooperLooperClient:
             "version": server_version,
             "loop_count": loop_count,
             "sync_source": sync_source,
+            "play_mode": load_sooperlooper_settings()["play_mode"],
+            "phrase_change": load_sooperlooper_settings()["phrase_change"],
+            "loop_sync": load_sooperlooper_settings()["loop_sync"],
             "loops": loops,
         }
 

@@ -926,6 +926,8 @@ Toutes les suggestions opérationnelles ne sont pas encore réalisées :
 * les routes audio/configuration/JACK/XRUN sont dispatchées depuis
   `web/routes/audio_routes.py` ;
 * l'indicateur P3 de synchronisation est affiché dans l'état global ;
+* les modes Single/Multi, Phrase Change Immediate/Loop End et Loop Sync sont
+  intégrés à la configuration persistante et aux commandes Web ;
 * les anciens blocs POST dupliqués ont été retirés de `web/web.py` ;
 * `web/web.py` reste principalement monolithique pour la génération HTML et
   l'application des réglages `/apply` ;

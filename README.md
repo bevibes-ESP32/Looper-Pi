@@ -65,6 +65,13 @@ Stop du transport; elles peuvent suivre les positions JACK selon les réglages
 SooperLooper. Le service, les connexions audio et les réponses OSC restent à
 vérifier sur le Pi.
 
+La page propose les modes Single/Multi, Phrase Change Immediate/Loop End et
+Loop Sync. Single maintient une seule loop active en lecture; Loop End reporte
+un changement de phrase à la fin de la loop courante. Loop Sync est distinct de
+Sync Source: il pilote la politique Looper Pi de synchronisation commune des
+pistes, tandis que Sync Source choisit JACK, MIDI, le tempo interne ou une autre
+loop.
+
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés
 avant vérification sur l'appareil cible.
