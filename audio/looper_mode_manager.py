@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from typing import Callable
 
 
@@ -26,6 +27,11 @@ class LooperModeManager:
         self._selected_loop: int | None = None
         self._pending_phrase: dict[str, object] | None = None
         self._last_phrase_result: dict[str, object] | None = None
+
+    @contextmanager
+    def operation_lock(self):
+        with self._lock:
+            yield
 
     def _client_status(self, client):
         status = client.status()
@@ -74,6 +80,198 @@ class LooperModeManager:
             settings = self._load_settings()
             loops = self._factory().status()["loops"]
             return {"settings": settings, "loops": loops}
+
+    def set_phrase_change(self, value: str) -> dict[str, object]:
+        if value not in {"immediate", "loop_end"}:
+            raise ValueError("Phrase change must be immediate or loop_end.")
+        with self._lock:
+            settings = self._load_settings()
+            settings["phrase_change"] = value
+            try:
+                self._save_settings(settings)
+            except (OSError, ValueError) as exc:
+                return {
+                    "status": "runtime_applied",
+                    "persisted": False,
+                    "observed": True,
+                    "confirmed": False,
+                    "error": str(exc),
+                }
+            return {
+                "status": "persisted",
+                "persisted": True,
+                "observed": True,
+                "confirmed": True,
+            }
+
+    def set_loop_sync(self, enabled: bool) -> dict[str, object]:
+        with self._lock:
+            client = self._factory()
+            status = self._client_status(client)
+            if enabled:
+                for loop_index in range(len(status["loops"])):
+                    client.set_sync(loop_index, True)
+                predicate = lambda loop: bool(loop["sync"])
+            else:
+                settings = self._load_settings()
+                for loop_index, loop_settings in enumerate(settings["loops"]):
+                    client.set_sync(loop_index, bool(loop_settings["sync"]))
+                predicate = lambda loop: True
+            confirmed = all(
+                (
+                    bool(loop["sync"])
+                    if enabled
+                    else bool(loop["sync"]) == bool(
+                        self._load_settings()["loops"][loop["index"]]["sync"]
+                    )
+                )
+                for loop in client.status()["loops"]
+            )
+            if not confirmed:
+                confirmed_loops = []
+                for attempt in range(6):
+                    try:
+                        confirmed_loops = client.status()["loops"]
+                        if all(
+                            bool(loop["sync"]) == (
+                                True if enabled
+                                else bool(self._load_settings()["loops"][loop["index"]]["sync"])
+                            )
+                            for loop in confirmed_loops
+                        ):
+                            confirmed = True
+                            break
+                    except (OSError, RuntimeError):
+                        pass
+                    if attempt + 1 < 6:
+                        time.sleep(0.05)
+            settings = self._load_settings()
+            settings["loop_sync"] = enabled
+            settings.pop("loop_sync_before", None)
+            try:
+                self._save_settings(settings)
+                persisted = True
+            except (OSError, ValueError) as exc:
+                return {
+                    "status": "partial_failure" if confirmed else "failed",
+                    "observed": confirmed,
+                    "persisted": False,
+                    "confirmed": confirmed,
+                    "error": str(exc),
+                }
+            return {
+                "status": "runtime_applied" if confirmed else "failed",
+                "observed": confirmed,
+                "persisted": True,
+                "confirmed": confirmed,
+            }
+
+    def set_sync_source(self, value: float) -> dict[str, object]:
+        if value not in {-3.0, -2.0, -1.0, 0.0}:
+            raise ValueError("Unsupported sync source.")
+        with self._lock:
+            client = self._factory()
+            client.set_global("sync_source", value)
+            observed = False
+            for attempt in range(6):
+                try:
+                    status = client.status()
+                    if abs(float(status["sync_source"]) - value) < 0.01:
+                        observed = True
+                        break
+                except (OSError, RuntimeError):
+                    pass
+                if attempt + 1 < 6:
+                    time.sleep(0.05)
+            if not observed:
+                return {"status": "sent", "observed": False, "persisted": False, "confirmed": False}
+            settings = self._load_settings()
+            settings["sync_source"] = value
+            try:
+                self._save_settings(settings)
+                persisted = True
+            except (OSError, ValueError) as exc:
+                return {
+                    "status": "runtime_applied",
+                    "observed": True,
+                    "persisted": False,
+                    "confirmed": False,
+                    "error": str(exc),
+                }
+            return {
+                "status": "runtime_applied",
+                "observed": True,
+                "persisted": persisted,
+                "confirmed": True,
+            }
+
+    def set_sync_control(
+        self,
+        loop_index: int,
+        control: str,
+        value: object,
+    ) -> dict[str, object]:
+        if control not in {"sync", "playback_sync", "quantize", "round", "relative_sync"}:
+            raise ValueError("Unsupported SooperLooper control.")
+        with self._lock:
+            client = self._factory()
+            status = self._client_status(client)
+            loop = self._validate_loop(status, loop_index)
+            if control in {"sync", "playback_sync", "round", "relative_sync"}:
+                enabled = bool(value)
+            else:
+                enabled = None
+            if control == "sync":
+                client.set_sync(loop_index, enabled)
+            elif control == "playback_sync":
+                client.set_playback_sync(loop_index, enabled)
+            elif control == "round":
+                client.set_round(loop_index, enabled)
+            elif control == "relative_sync":
+                client.set_relative_sync(loop_index, enabled)
+            else:
+                client.set_quantize(loop_index, int(value))
+            observed = False
+            for attempt in range(6):
+                try:
+                    current_status = client.status()
+                    current = next(
+                        item for item in current_status["loops"] if item["index"] == loop_index
+                    )
+                    if control == "quantize":
+                        observed = int(current["quantize"]) == int(value)
+                    else:
+                        observed = bool(current[control]) == bool(value)
+                except (OSError, RuntimeError, KeyError, StopIteration):
+                    pass
+                if observed:
+                    break
+                if attempt + 1 < 6:
+                    time.sleep(0.05)
+            if not observed:
+                return {"status": "sent", "observed": False, "persisted": False, "confirmed": False}
+            settings = self._load_settings()
+            loop_settings = settings["loops"][loop_index]
+            loop_settings[control if control != "quantize" else "quantize"] = (
+                int(value) if control == "quantize" else bool(value)
+            )
+            try:
+                self._save_settings(settings)
+                persisted = True
+            except (OSError, ValueError) as exc:
+                return {
+                    "status": "runtime_applied",
+                    "observed": True,
+                    "persisted": False,
+                    "confirmed": False,
+                    "error": str(exc),
+                }
+            return {
+                "status": "runtime_applied",
+                "observed": True,
+                "persisted": persisted,
+                "confirmed": True,
+            }
 
     def set_play_mode(self, mode: str) -> dict[str, object]:
         if mode not in {"single", "multi"}:
@@ -309,6 +507,26 @@ class LooperModeManager:
 
     def request_phrase_change(self, source_loop: int, target_loop: int, timeout: float = 8.0) -> dict[str, object]:
         with self._lock:
+            try:
+                status = self._client_status(self._factory())
+            except (OSError, RuntimeError) as exc:
+                raise RuntimeError("SooperLooper is unavailable.") from exc
+            source = next(
+                (loop for loop in status["loops"] if loop["index"] == source_loop),
+                None,
+            )
+            target = next(
+                (loop for loop in status["loops"] if loop["index"] == target_loop),
+                None,
+            )
+            if source is None:
+                raise ValueError("Source loop is unavailable.")
+            if int(source["state"]) not in PLAYING_STATES:
+                raise ValueError("Source loop is not currently playing.")
+            if target is None:
+                raise ValueError("Target loop is unavailable.")
+            if not bool(target["has_loop"]):
+                raise ValueError("Target loop has no recorded loop.")
             if self._pending_phrase is not None:
                 if (
                     int(self._pending_phrase["source"]) == source_loop
@@ -394,10 +612,15 @@ class LooperModeManager:
             boundary_reached = False
             if not transition["sent"]:
                 if cycle_len > 0.0:
-                    boundary_reached = (
-                        last_position is not None
-                        and float(last_position) > position + 0.01
-                    )
+                    if last_position is not None:
+                        previous = float(last_position)
+                        wrap_threshold = max(0.02, cycle_len * 0.01)
+                        boundary_reached = (
+                            position < previous - wrap_threshold
+                            or position >= cycle_len
+                        )
+                    else:
+                        boundary_reached = position >= cycle_len
                 transition["last_position"] = position
                 transition["last_length"] = cycle_len
                 if not boundary_reached:
@@ -406,13 +629,40 @@ class LooperModeManager:
                     return {"status": "pending", "observed": False, "reason": "waiting_boundary"}
                 try:
                     client.hit(source, "mute_on")
-                    client.hit(target, "mute_off")
                 except (OSError, RuntimeError):
                     transition["state"] = "failed"
-                    transition["execution_status"] = "osc_failed"
+                    transition["execution_status"] = "source_osc_failed"
                     self._pending_phrase = None
-                    self._last_phrase_result = {"status": "failed", "observed": False, "reason": "osc_failed"}
-                    return {"status": "failed", "observed": False, "reason": "osc_failed"}
+                    self._last_phrase_result = {
+                        "status": "partial_failure",
+                        "observed": False,
+                        "reason": "source_mute_osc_failed",
+                    }
+                    return {
+                        "status": "partial_failure",
+                        "observed": False,
+                        "reason": "source_mute_osc_failed",
+                    }
+                try:
+                    client.hit(target, "mute_off")
+                except (OSError, RuntimeError):
+                    try:
+                        client.hit(source, "mute_off")
+                    except (OSError, RuntimeError):
+                        pass
+                    transition["state"] = "failed"
+                    transition["execution_status"] = "target_osc_failed"
+                    self._pending_phrase = None
+                    self._last_phrase_result = {
+                        "status": "partial_failure",
+                        "observed": False,
+                        "reason": "target_play_osc_failed",
+                    }
+                    return {
+                        "status": "partial_failure",
+                        "observed": False,
+                        "reason": "target_play_osc_failed",
+                    }
                 transition["sent"] = True
                 transition["execution_status"] = "sent"
             target_confirmation = self._wait_for_loop(

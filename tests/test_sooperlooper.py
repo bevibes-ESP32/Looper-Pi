@@ -511,7 +511,12 @@ class SooperLooperWebTests(unittest.TestCase):
             mock.patch.object(web.SooperLooperClient, "status", return_value=status),
             mock.patch.object(web.SooperLooperClient, "set_sync") as set_sync,
             mock.patch.object(sooperlooper_routes, "save_sooperlooper_settings"),
+            mock.patch.object(web.LOOPER_MODE_MANAGER, "_load_settings", return_value=settings),
+            mock.patch.object(web.LOOPER_MODE_MANAGER, "_save_settings"),
         ):
+            def set_sync_side_effect(index, enabled):
+                status["loops"][index]["sync"] = enabled
+            set_sync.side_effect = set_sync_side_effect
             with urlopen(
                 self.post("/sooperlooper/loop_sync", {"value": "1"}),
                 timeout=2,
@@ -528,23 +533,16 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.assertEqual(json.load(response)["status"], "observed")
 
     def test_loop_end_pending_requires_real_cycle_boundary_and_replaces_only_same_target(self):
-        import routes.sooperlooper_routes as sooperlooper_routes
-
-        sooperlooper_routes.PENDING_TRANSITION = None
-        sooperlooper_routes.PENDING_TRANSITION = {
-            "target": 1,
-            "source": 0,
-            "last_position": 1.0,
-            "sent": False,
-        }
+        import looper_mode_manager
         status = {
             "loops": [
                 {
                     "index": 0,
                     "has_loop": True,
-                    "loop_position": 0.0,
+                    "loop_position": 1.0,
                     "cycle_len": 2.5,
                     "state": 4,
+                    "next_state": -1,
                 },
                 {
                     "index": 1,
@@ -552,17 +550,29 @@ class SooperLooperWebTests(unittest.TestCase):
                     "loop_position": 0.0,
                     "cycle_len": 2.5,
                     "state": 0,
+                    "next_state": -1,
                 },
             ]
         }
         client = mock.Mock()
         client.status.return_value = status
-        sooperlooper_routes.reconcile_pending_phrase(lambda: client)
+        def hit(index, command):
+            if command == "mute_on":
+                status["loops"][0]["state"] = 10
+            elif command == "mute_off":
+                status["loops"][1]["state"] = 4
+        client.hit.side_effect = hit
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+        manager.request_phrase_change(0, 1)
+        manager.reconcile_pending_phrase()
         client.hit.assert_not_called()
 
-        sooperlooper_routes.PENDING_TRANSITION["last_position"] = 2.4
         status["loops"][0]["loop_position"] = 0.0
-        sooperlooper_routes.reconcile_pending_phrase(lambda: client)
+        manager.reconcile_pending_phrase()
         client.hit.assert_any_call(0, "mute_on")
         client.hit.assert_any_call(1, "mute_off")
 

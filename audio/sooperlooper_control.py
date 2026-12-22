@@ -118,20 +118,12 @@ def load_sooperlooper_settings() -> dict[str, object]:
             play_mode = settings.get("play_mode", "multi")
             phrase_change = settings.get("phrase_change", "immediate")
             loop_sync = settings.get("loop_sync", True)
-            loop_sync_before = settings.get("loop_sync_before")
             if play_mode not in ("single", "multi"):
                 raise ValueError
             if phrase_change not in ("immediate", "loop_end"):
                 raise ValueError
             if loop_sync not in (True, False):
                 raise ValueError
-            if loop_sync_before is not None:
-                if (
-                    not isinstance(loop_sync_before, list)
-                    or len(loop_sync_before) != MAX_WEB_LOOPS
-                    or any(value not in (True, False) for value in loop_sync_before)
-                ):
-                    raise ValueError
             if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
                 raise ValueError
             normalized = []
@@ -165,11 +157,6 @@ def load_sooperlooper_settings() -> dict[str, object]:
                 "play_mode": play_mode,
                 "phrase_change": phrase_change,
                 "loop_sync": bool(loop_sync),
-                "loop_sync_before": (
-                    [bool(value) for value in loop_sync_before]
-                    if loop_sync_before is not None
-                    else None
-                ),
                 "loops": normalized,
             }
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
@@ -398,6 +385,10 @@ class SooperLooperClient:
             "play_mode": (settings := load_sooperlooper_settings())["play_mode"],
             "phrase_change": settings["phrase_change"],
             "loop_sync": settings["loop_sync"],
+            "individual_sync_preferences": [
+                bool(loop_settings["sync"])
+                for loop_settings in settings["loops"]
+            ],
             "settings_warning": SOOPERLOOPER_SETTINGS_WARNING,
             "loops": loops,
         }

@@ -241,6 +241,9 @@
                 } else if (result.status === "pending") {
                     message.className = "warning";
                     message.textContent = result.message || "Commande en attente.";
+                } else if (result.status === "partial_failure" || result.status === "failed") {
+                    message.className = "error";
+                    message.textContent = result.error || result.message || "Commande échouée ou non confirmée.";
                 } else {
                     message.className = "warning";
                     message.textContent = result.message || "Commande envoyée, état non confirmé.";

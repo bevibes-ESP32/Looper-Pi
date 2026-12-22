@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import threading
 import time
 from typing import Callable
 from looper_mode_manager import LooperModeManager
@@ -14,11 +13,6 @@ from sooperlooper_control import (
     update_sooperlooper_settings,
     validate_control_value,
 )
-
-
-MODE_TRANSITION_LOCK = threading.RLock()
-PENDING_TRANSITION_LOCK = threading.RLock()
-PENDING_TRANSITION: dict[str, object] | None = None
 
 
 def _field(form: dict[str, list[str]], name: str) -> str:
@@ -47,76 +41,6 @@ def _confirm_global(factory, predicate) -> bool:
     return False
 
 
-def reconcile_pending_phrase(factory) -> None:
-    global PENDING_TRANSITION
-    with PENDING_TRANSITION_LOCK:
-        transition = PENDING_TRANSITION
-        if transition is None:
-            return
-        transition = dict(transition)
-    try:
-        status = factory().status()
-    except (SooperLooperError, OSError):
-        return
-    with PENDING_TRANSITION_LOCK:
-        current = PENDING_TRANSITION
-    if (
-        current is None
-        or current["target"] != transition["target"]
-        or current["source"] != transition["source"]
-    ):
-        return
-    loops = status.get("loops", [])
-    target = int(transition["target"])
-    source = int(transition["source"])
-    target_loop = next((loop for loop in loops if loop["index"] == target), None)
-    source_loop = next((loop for loop in loops if loop["index"] == source), None)
-    if target_loop is None or not target_loop["has_loop"]:
-        with PENDING_TRANSITION_LOCK:
-            if PENDING_TRANSITION is not None:
-                PENDING_TRANSITION = None
-        return
-    if source_loop is None:
-        with PENDING_TRANSITION_LOCK:
-            if PENDING_TRANSITION is not None:
-                PENDING_TRANSITION = None
-        return
-    if not transition["sent"]:
-        cycle_len = float(source_loop.get("cycle_len", 0.0))
-        position = float(source_loop["loop_position"])
-        last_position = float(transition["last_position"])
-        boundary_reached = (
-            cycle_len > 0 and position >= cycle_len
-        ) or (
-            cycle_len > 0
-            and last_position >= cycle_len * 0.5
-            and last_position > position
-            and position <= 0.02
-        )
-        transition["last_position"] = position
-        if not boundary_reached:
-            with PENDING_TRANSITION_LOCK:
-                if PENDING_TRANSITION is not None:
-                    PENDING_TRANSITION["last_position"] = position
-            return
-        try:
-            client = factory()
-            client.hit(source, "mute_on")
-            client.hit(target, "mute_off")
-        except (SooperLooperError, OSError):
-            return
-        with PENDING_TRANSITION_LOCK:
-            if PENDING_TRANSITION is not None:
-                PENDING_TRANSITION["sent"] = True
-        return
-    if (
-        int(target_loop["state"]) in (4, 5, 6, 7, 8, 12)
-        and int(source_loop["state"]) in (10, 20, 0)
-    ):
-        with PENDING_TRANSITION_LOCK:
-            PENDING_TRANSITION = None
-
-
 def handle_post(
     handler: object,
     path: str,
@@ -124,7 +48,6 @@ def handle_post(
     sooperlooper_factory,
     looper_manager: LooperModeManager | None = None,
 ) -> bool:
-    global PENDING_TRANSITION
     if looper_manager is None:
         looper_manager = LooperModeManager(
             load_settings=load_sooperlooper_settings,
@@ -139,7 +62,7 @@ def handle_post(
     }:
         try:
             form = handler.read_secure_form()
-            with MODE_TRANSITION_LOCK:
+            with looper_manager.operation_lock():
                 settings = load_sooperlooper_settings()
                 if path == "/sooperlooper/phrase_cancel":
                     result = looper_manager.cancel_phrase_change()
@@ -169,18 +92,24 @@ def handle_post(
                         "Phrase change",
                     )
                     settings["phrase_change"] = value
+                    result = looper_manager.set_phrase_change(value)
+                    if not result["persisted"]:
+                        handler.send_json(200, result)
+                        return True
                 else:
                     value = _strict_choice(_field(form, "value"), {"0", "1"}, "Loop sync")
                     enabled = value == "1"
                     settings["loop_sync"] = enabled
-                    client = sooperlooper_factory()
-                    if enabled:
-                        for loop_index in range(len(status["loops"])):
-                            client.set_sync(loop_index, True)
-                    else:
-                        for loop_index, loop_settings in enumerate(settings["loops"]):
-                            client.set_sync(loop_index, bool(loop_settings["sync"]))
-                        settings["loop_sync_before"] = None
+                    result = looper_manager.set_loop_sync(enabled)
+                    if not result["observed"]:
+                        handler.send_json(
+                            200,
+                            {
+                                **result,
+                                "message": "Loop Sync envoyé; état SooperLooper non confirmé.",
+                            },
+                        )
+                        return True
                 try:
                     try:
                         save_sooperlooper_settings(settings)
@@ -227,47 +156,20 @@ def handle_post(
                 "Sync source",
             )
             sync_source = float(sync_source_text)
-            sooperlooper_factory().set_global("sync_source", sync_source)
+            result = looper_manager.set_sync_source(sync_source)
         except (UnicodeDecodeError, ValueError) as exc:
             handler.send_json(400, {"error": str(exc)})
             return True
         except SooperLooperError as exc:
             handler.send_json(503, {"error": str(exc)})
             return True
-        confirmed = _confirm_global(
-            sooperlooper_factory,
-            lambda status: abs(float(status["sync_source"]) - sync_source) < 0.01,
-        )
-        if confirmed:
-            settings = load_sooperlooper_settings()
-            settings["sync_source"] = sync_source
-            try:
-                save_sooperlooper_settings(settings)
-            except OSError as exc:
-                handler.send_json(
-                    200,
-                    {
-                        "status": "runtime_applied",
-                        "persisted": False,
-                        "observed": True,
-                        "error": f"Source appliquée mais persistance impossible: {exc}",
-                    },
-                )
-                return True
-        else:
-            try:
-                sooperlooper_factory().status()
-            except (SooperLooperError, OSError) as exc:
-                handler.send_json(503, {"error": str(exc)})
-                return True
         handler.send_json(
             200,
             {
-                "status": "observed" if confirmed else "sent",
-                "observed": confirmed,
+                **result,
                 "message": (
                     "Source de synchronisation confirmée."
-                    if confirmed
+                    if result["observed"]
                     else "Source envoyée; confirmation OSC indisponible."
                 ),
             },
@@ -290,73 +192,25 @@ def handle_post(
             else:
                 raw_value = _strict_choice(raw_value, {"0", "1", "2", "3"}, "Quantize")
                 value = float(raw_value)
-            client = sooperlooper_factory()
-            if control == "sync":
-                client.set_sync(loop_index, value != 0)
-            elif control == "playback_sync":
-                client.set_playback_sync(loop_index, value != 0)
-            elif control == "round":
-                client.set_round(loop_index, value != 0)
-            elif control == "relative_sync":
-                client.set_relative_sync(loop_index, value != 0)
-            else:
-                client.set_quantize(loop_index, int(value))
+            setting_value = int(value) if control == "quantize" else value != 0
+            result = looper_manager.set_sync_control(
+                loop_index,
+                control,
+                setting_value,
+            )
         except (UnicodeDecodeError, ValueError) as exc:
             handler.send_json(400, {"error": str(exc)})
             return True
         except (SooperLooperError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})
             return True
-        if control == "quantize":
-            confirmed = confirm_status(loop_index, lambda loop: int(loop["quantize"]) == int(value))
-        elif control == "sync":
-            confirmed = confirm_status(loop_index, lambda loop: bool(loop["sync"]) == (value != 0))
-        elif control == "playback_sync":
-            confirmed = confirm_status(loop_index, lambda loop: bool(loop["playback_sync"]) == (value != 0))
-        elif control == "round":
-            confirmed = confirm_status(loop_index, lambda loop: bool(loop["round"]) == (value != 0))
-        else:
-            confirmed = confirm_status(loop_index, lambda loop: bool(loop["relative_sync"]) == (value != 0))
-        if not confirmed:
-            try:
-                sooperlooper_factory().status()
-            except (SooperLooperError, OSError) as exc:
-                handler.send_json(503, {"error": str(exc)})
-                return True
-        if confirmed:
-            settings = load_sooperlooper_settings()
-            loop_settings = settings["loops"][loop_index]
-            if control == "sync":
-                loop_settings["sync"] = value != 0
-            elif control == "playback_sync":
-                loop_settings["playback_sync"] = value != 0
-            elif control == "round":
-                loop_settings["round"] = value != 0
-            elif control == "relative_sync":
-                loop_settings["relative_sync"] = value != 0
-            else:
-                loop_settings["quantize"] = int(value)
-            try:
-                save_sooperlooper_settings(settings)
-            except OSError as exc:
-                handler.send_json(
-                    200,
-                    {
-                        "status": "runtime_applied",
-                        "persisted": False,
-                        "observed": True,
-                        "error": f"Réglage appliqué mais persistance impossible: {exc}",
-                    },
-                )
-                return True
         handler.send_json(
             200,
             {
-                "status": "observed" if confirmed else "sent",
-                "observed": confirmed,
+                **result,
                 "message": (
                     "Réglage SooperLooper confirmé."
-                    if confirmed
+                    if result["observed"]
                     else "Réglage envoyé; confirmation OSC indisponible."
                 ),
             },
@@ -373,7 +227,7 @@ def handle_post(
         form = handler.read_secure_form()
         loop_index = int(match.group(1))
         action = match.group(2)
-        with MODE_TRANSITION_LOCK:
+        with looper_manager.operation_lock():
             client = sooperlooper_factory()
             settings = load_sooperlooper_settings()
             if action == "select":
