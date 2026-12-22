@@ -29,6 +29,8 @@ LOOP_CONTROLS = (
     "sync",
     "playback_sync",
     "quantize",
+    "round",
+    "relative_sync",
 )
 GLOBAL_SYNC_SOURCE_JACK = -1.0
 SUPPORTED_SYNC_SOURCES = frozenset({-3.0, -2.0, -1.0, 0.0})
@@ -57,6 +59,8 @@ def default_sooperlooper_settings() -> dict[str, object]:
                 "sync": True,
                 "playback_sync": False,
                 "quantize": 0,
+                "round": False,
+                "relative_sync": False,
             }
             for _ in range(MAX_WEB_LOOPS)
         ],
@@ -81,7 +85,14 @@ def load_sooperlooper_settings() -> dict[str, object]:
             sync = loop["sync"]
             playback_sync = loop["playback_sync"]
             quantize = loop["quantize"]
-            if sync not in (True, False) or playback_sync not in (True, False):
+            round_enabled = loop.get("round", False)
+            relative_sync = loop.get("relative_sync", False)
+            if (
+                sync not in (True, False)
+                or playback_sync not in (True, False)
+                or round_enabled not in (True, False)
+                or relative_sync not in (True, False)
+            ):
                 raise ValueError
             if quantize not in (0, 1, 2, 3):
                 raise ValueError
@@ -90,6 +101,8 @@ def load_sooperlooper_settings() -> dict[str, object]:
                     "sync": bool(sync),
                     "playback_sync": bool(playback_sync),
                     "quantize": int(quantize),
+                    "round": bool(round_enabled),
+                    "relative_sync": bool(relative_sync),
                 }
             )
         return {"sync_source": sync_source, "loops": normalized}
@@ -263,6 +276,12 @@ class SooperLooperClient:
                     "quantize": self._integer_control(
                         controls["quantize"], "quantize"
                     ),
+                    "round": self._finite_control(
+                        controls["round"], "round"
+                    ) > 0.5,
+                    "relative_sync": self._finite_control(
+                        controls["relative_sync"], "relative_sync"
+                    ) > 0.5,
                 }
             )
         return {
@@ -316,6 +335,15 @@ class SooperLooperClient:
         self._set_controls(
             loop_index,
             (("playback_sync", 1.0 if enabled else 0.0),),
+        )
+
+    def set_round(self, loop_index: int, enabled: bool) -> None:
+        self._set_controls(loop_index, (("round", 1.0 if enabled else 0.0),))
+
+    def set_relative_sync(self, loop_index: int, enabled: bool) -> None:
+        self._set_controls(
+            loop_index,
+            (("relative_sync", 1.0 if enabled else 0.0),),
         )
 
     def set_quantize(self, loop_index: int, mode: int) -> None:

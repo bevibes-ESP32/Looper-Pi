@@ -104,6 +104,8 @@ class FakeSooperLooper:
                 "sync": 1.0,
                 "playback_sync": 0.0,
                 "quantize": 1.0,
+                "round": 0.0,
+                "relative_sync": 0.0,
             }
             response = sooperlooper_control.encode_osc_message(
                 response_path, "isf", (loop_index, control, values[control])
@@ -152,6 +154,8 @@ class SooperLooperOSCClientTests(unittest.TestCase):
                 "sync": True,
                 "playback_sync": False,
                 "quantize": 1,
+                "round": False,
+                "relative_sync": False,
             },
         )
         self.assertFalse(result["loops"][1]["has_loop"])
@@ -255,7 +259,7 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('data-loop-sync', page)
         self.assertIn('data-loop-quantize', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=3"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=4"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
         with mock.patch.object(web.SooperLooperClient, "hit") as hit:
@@ -340,6 +344,12 @@ class SooperLooperRunnerTests(unittest.TestCase):
         ), mock.patch.object(
             run_sooperlooper.SooperLooperClient,
             "set_quantize",
+        ), mock.patch.object(
+            run_sooperlooper.SooperLooperClient,
+            "set_round",
+        ), mock.patch.object(
+            run_sooperlooper.SooperLooperClient,
+            "set_relative_sync",
         ):
             run_sooperlooper.verify_osc_service()
 

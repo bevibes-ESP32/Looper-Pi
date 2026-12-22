@@ -139,6 +139,11 @@ def verify_osc_service() -> None:
             bool(loop_settings["playback_sync"]),
         )
         client.set_quantize(loop_index, int(loop_settings["quantize"]))
+        client.set_round(loop_index, bool(loop_settings["round"]))
+        client.set_relative_sync(
+            loop_index,
+            bool(loop_settings["relative_sync"]),
+        )
     print(
         f"SooperLooper OSC is responding ({status['version']}, four loops, saved sync settings applied).",
         flush=True,

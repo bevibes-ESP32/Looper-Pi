@@ -93,7 +93,7 @@ def handle_post(
         )
         return True
     sync_control = re.fullmatch(
-        r"/sooperlooper/(\d+)/(sync|playback_sync|quantize)",
+        r"/sooperlooper/(\d+)/(sync|playback_sync|quantize|round|relative_sync)",
         path,
     )
     if sync_control:
@@ -102,7 +102,7 @@ def handle_post(
             loop_index = int(sync_control.group(1))
             control = sync_control.group(2)
             raw_value = _field(form, "value")
-            if control in {"sync", "playback_sync"}:
+            if control in {"sync", "playback_sync", "round", "relative_sync"}:
                 raw_value = _strict_choice(raw_value, {"0", "1"}, control)
                 value = float(raw_value)
             else:
@@ -113,6 +113,10 @@ def handle_post(
                 client.set_sync(loop_index, value != 0)
             elif control == "playback_sync":
                 client.set_playback_sync(loop_index, value != 0)
+            elif control == "round":
+                client.set_round(loop_index, value != 0)
+            elif control == "relative_sync":
+                client.set_relative_sync(loop_index, value != 0)
             else:
                 client.set_quantize(loop_index, int(value))
         except (UnicodeDecodeError, ValueError) as exc:
@@ -134,6 +138,16 @@ def handle_post(
                 loop_index,
                 lambda loop: bool(loop["sync"]) == (value != 0),
             )
+        elif control == "round":
+            confirmed = confirm_status(
+                loop_index,
+                lambda loop: bool(loop["round"]) == (value != 0),
+            )
+        elif control == "relative_sync":
+            confirmed = confirm_status(
+                loop_index,
+                lambda loop: bool(loop["relative_sync"]) == (value != 0),
+            )
         else:
             confirmed = confirm_status(
                 loop_index,
@@ -152,6 +166,10 @@ def handle_post(
                 loop_settings["sync"] = value != 0
             elif control == "playback_sync":
                 loop_settings["playback_sync"] = value != 0
+            elif control == "round":
+                loop_settings["round"] = value != 0
+            elif control == "relative_sync":
+                loop_settings["relative_sync"] = value != 0
             else:
                 loop_settings["quantize"] = int(value)
             save_sooperlooper_settings(settings)

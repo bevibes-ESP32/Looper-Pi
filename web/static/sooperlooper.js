@@ -80,6 +80,8 @@
                 const panValue = document.getElementById(`loop-${index}-pan-value`);
                 const sync = document.getElementById(`loop-${index}-sync`);
                 const playbackSync = document.getElementById(`loop-${index}-playback-sync`);
+                const round = document.getElementById(`loop-${index}-round`);
+                const relativeSync = document.getElementById(`loop-${index}-relative-sync`);
                 const quantize = document.getElementById(`loop-${index}-quantize`);
                 const loop = result.loops.find(item => item.index === index);
                 const hasLoop = Boolean(loop && loop.has_loop);
@@ -114,6 +116,10 @@
                 if (sync && loop.sync !== undefined) sync.checked = Boolean(loop.sync);
                 if (playbackSync && loop.playback_sync !== undefined) {
                     playbackSync.checked = Boolean(loop.playback_sync);
+                }
+                if (round && loop.round !== undefined) round.checked = Boolean(loop.round);
+                if (relativeSync && loop.relative_sync !== undefined) {
+                    relativeSync.checked = Boolean(loop.relative_sync);
                 }
                 if (quantize && loop.quantize !== undefined) {
                     quantize.value = String(loop.quantize);
@@ -207,6 +213,8 @@
         }
         const sync = document.getElementById(`loop-${index}-sync`);
         const playbackSync = document.getElementById(`loop-${index}-playback-sync`);
+        const round = document.getElementById(`loop-${index}-round`);
+        const relativeSync = document.getElementById(`loop-${index}-relative-sync`);
         const quantize = document.getElementById(`loop-${index}-quantize`);
         if (sync) {
             sync.addEventListener("change", () => sendCommand(
@@ -220,6 +228,20 @@
                 `/sooperlooper/${index}/playback_sync`,
                 {value: playbackSync.checked ? "1" : "0"},
                 playbackSync
+            ));
+        }
+        if (round) {
+            round.addEventListener("change", () => sendCommand(
+                `/sooperlooper/${index}/round`,
+                {value: round.checked ? "1" : "0"},
+                round
+            ));
+        }
+        if (relativeSync) {
+            relativeSync.addEventListener("change", () => sendCommand(
+                `/sooperlooper/${index}/relative_sync`,
+                {value: relativeSync.checked ? "1" : "0"},
+                relativeSync
             ));
         }
         if (quantize) {

@@ -1586,13 +1586,16 @@ def render_page(
 <div class="looper-sync-controls">
 <label><input id="loop-{index}-sync" type="checkbox" data-loop-sync> Synchronisée</label>
 <label><input id="loop-{index}-playback-sync" type="checkbox" data-loop-playback-sync> Playback sync</label>
-<label for="loop-{index}-quantize">Quantize</label>
+<label><input id="loop-{index}-round" type="checkbox" data-loop-round> Round</label>
+<label><input id="loop-{index}-relative-sync" type="checkbox" data-loop-relative-sync> Relative sync</label>
+<label for="loop-{index}-quantize">Quantize <span class="sync-help" tabindex="0" data-help="Définit les points de synchronisation utilisés pour démarrer et terminer les opérations sur cette piste.">ⓘ</span></label>
 <select id="loop-{index}-quantize" data-loop-quantize>
 <option value="0">Off</option>
 <option value="1">Cycle</option>
 <option value="2">8th</option>
 <option value="3">Loop</option>
 </select>
+<small>Round <span class="sync-help" tabindex="0" data-help="Prolonge l’enregistrement jusqu’au prochain point de synchronisation après la demande d’arrêt.">ⓘ</span> · Relative sync <span class="sync-help" tabindex="0" data-help="Permet de commencer immédiatement tout en conservant une durée de boucle alignée sur la source.">ⓘ</span> · Playback sync <span class="sync-help" tabindex="0" data-help="Réalignement automatique de la lecture sur la source de synchronisation.">ⓘ</span> · Sync <span class="sync-help" tabindex="0" data-help="Active la quantification des opérations selon la source et Quantize.">ⓘ</span></small>
 </div>
 <p class="track-state" id="loop-{index}-state" aria-live="polite">Connexion…</p>
 <progress id="loop-{index}-progress" max="1" value="0" aria-label="Progression de la loop {index + 1}"></progress>
@@ -1656,7 +1659,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=3"></script>
+<script src="/static/sooperlooper.js?v=4"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 
