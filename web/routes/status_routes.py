@@ -25,6 +25,11 @@ def handle_status_get(
                 if looper_manager is not None
                 else None
             )
+            status["phrase_transition_last"] = (
+                looper_manager.last_phrase_result()
+                if looper_manager is not None
+                else None
+            )
             handler.send_json(200, status)
         except (SooperLooperError, AttributeError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})

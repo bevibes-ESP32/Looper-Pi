@@ -7,6 +7,7 @@
     let polling = false;
     let timer = 0;
     const commandQueues = new Map();
+    let playbackQueue = Promise.resolve();
     const controlsInFlight = new Set();
     let statusRevision = 0;
 
@@ -93,6 +94,17 @@
                 message.className = "warning";
                 message.textContent =
                     `Transition Loop End en attente vers la loop ${Number(result.pending_phrase.target) + 1}.`;
+            } else if (result.phrase_transition_last) {
+                if (result.phrase_transition_last.status === "runtime_applied") {
+                    message.className = "success";
+                    message.textContent = "Transition Loop End appliquée et confirmée.";
+                } else if (result.phrase_transition_last.status === "partial_failure") {
+                    message.className = "error";
+                    message.textContent = "Transition Loop End partiellement appliquée; vérifiez les pistes.";
+                } else if (result.phrase_transition_last.status === "failed") {
+                    message.className = "error";
+                    message.textContent = "Transition Loop End échouée ou expirée.";
+                }
             }
             setServiceStatus(
                 `Actif · ${count} loop(s) · SooperLooper ${result.version}`,
@@ -202,7 +214,11 @@
         statusRevision += 1;
         if (control) control.disabled = true;
         const key = control ? control.id || control.dataset.action || path : path;
-        const queued = commandQueues.get(key) || Promise.resolve();
+        const isPlaybackCommand =
+            /^\/sooperlooper\/(?:\d+\/(?:record|play|overdub|mute|clear|stop|select)|(?:play_mode|phrase_change|loop_sync|phrase_cancel))$/.test(path);
+        const queued = isPlaybackCommand
+            ? playbackQueue
+            : (commandQueues.get(key) || Promise.resolve());
         const next = queued.then(async () => {
             if (control) {
                 controlsInFlight.add(control);
@@ -246,7 +262,11 @@
                 await updateStatus();
             }
         });
-        commandQueues.set(key, next.catch(() => undefined));
+        if (isPlaybackCommand) {
+            playbackQueue = next.catch(() => undefined);
+        } else {
+            commandQueues.set(key, next.catch(() => undefined));
+        }
         await next;
     }
 

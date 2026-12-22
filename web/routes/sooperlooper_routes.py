@@ -11,6 +11,7 @@ from sooperlooper_control import (
     SooperLooperError,
     load_sooperlooper_settings,
     save_sooperlooper_settings,
+    update_sooperlooper_settings,
     validate_control_value,
 )
 
@@ -174,22 +175,11 @@ def handle_post(
                     settings["loop_sync"] = enabled
                     client = sooperlooper_factory()
                     if enabled:
-                        before = [
-                            bool(loop_settings["sync"])
-                            for loop_settings in settings["loops"]
-                        ]
-                        settings["loop_sync_before"] = before
                         for loop_index in range(len(status["loops"])):
                             client.set_sync(loop_index, True)
                     else:
-                        before = settings.get("loop_sync_before")
-                        if not isinstance(before, list) or len(before) != len(status["loops"]):
-                            before = [
-                                bool(loop_settings["sync"])
-                                for loop_settings in settings["loops"]
-                            ]
-                        for loop_index, sync in enumerate(before):
-                            client.set_sync(loop_index, sync)
+                        for loop_index, loop_settings in enumerate(settings["loops"]):
+                            client.set_sync(loop_index, bool(loop_settings["sync"]))
                         settings["loop_sync_before"] = None
                 try:
                     try:
@@ -338,10 +328,6 @@ def handle_post(
             loop_settings = settings["loops"][loop_index]
             if control == "sync":
                 loop_settings["sync"] = value != 0
-                before = settings.get("loop_sync_before")
-                if settings.get("loop_sync") and isinstance(before, list) and len(before) == MAX_WEB_LOOPS:
-                    before[loop_index] = value != 0
-                    settings["loop_sync_before"] = before
             elif control == "playback_sync":
                 loop_settings["playback_sync"] = value != 0
             elif control == "round":

@@ -25,6 +25,7 @@ class LooperModeManager:
         self._lock = threading.RLock()
         self._selected_loop: int | None = None
         self._pending_phrase: dict[str, object] | None = None
+        self._last_phrase_result: dict[str, object] | None = None
 
     def _client_status(self, client):
         status = client.status()
@@ -117,10 +118,23 @@ class LooperModeManager:
                                 "error": f"Loop {loop['index'] + 1} could not be muted.",
                             }
             settings["play_mode"] = mode
-            self._save_settings(settings)
+            persisted = True
+            persistence_error = ""
+            try:
+                self._save_settings(settings)
+            except (OSError, ValueError) as exc:
+                persisted = False
+                persistence_error = str(exc)
             if mode == "single" and keep is not None:
                 self._selected_loop = keep
-            return {"play_mode": mode, "confirmed": True, "status": "runtime_applied"}
+            return {
+                "play_mode": mode,
+                "confirmed": True,
+                "status": "runtime_applied",
+                "observed": True,
+                "persisted": persisted,
+                "error": persistence_error or None,
+            }
 
     def select(self, loop_index: int) -> dict[str, object]:
         with self._lock:
@@ -191,6 +205,20 @@ class LooperModeManager:
                 for loop in status["loops"]:
                     if loop["index"] != loop_index:
                         client.hit(loop["index"], "mute_on")
+                        confirmation = self._wait_for_loop(
+                            client,
+                            loop["index"],
+                            lambda current: int(current.get("state", -1)) in {10, 20}
+                            or int(current.get("next_state", -1)) in {10, 20},
+                        )
+                        if not confirmation["observed"]:
+                            return {
+                                "recording": loop_index,
+                                "confirmed": False,
+                                "status": "partial_failure",
+                                "observed": False,
+                                "error": f"Loop {loop['index'] + 1} could not be muted.",
+                            }
             client.hit(loop_index, "record")
             confirmation = self._confirm_loop_playback(
                 client, loop_index, frozenset({1, 2, 3})
@@ -210,6 +238,20 @@ class LooperModeManager:
                 for loop in status["loops"]:
                     if loop["index"] != loop_index:
                         client.hit(loop["index"], "mute_on")
+                        confirmation = self._wait_for_loop(
+                            client,
+                            loop["index"],
+                            lambda current: int(current.get("state", -1)) in {10, 20}
+                            or int(current.get("next_state", -1)) in {10, 20},
+                        )
+                        if not confirmation["observed"]:
+                            return {
+                                "overdubbing": loop_index,
+                                "confirmed": False,
+                                "status": "partial_failure",
+                                "observed": False,
+                                "error": f"Loop {loop['index'] + 1} could not be muted.",
+                            }
             client.hit(loop_index, "overdub")
             confirmation = self._confirm_loop_playback(
                 client, loop_index, frozenset({5})
@@ -286,6 +328,7 @@ class LooperModeManager:
                 "last_position": None,
                 "last_length": None,
             }
+            self._last_phrase_result = {"status": "pending", "observed": False}
             return {"status": "pending", "observed": False, "pending": True}
 
     def cancel_phrase_change(self) -> dict[str, object]:
@@ -297,6 +340,7 @@ class LooperModeManager:
             transition["execution_status"] = "cancelled"
             transition["state"] = "cancelled"
             self._pending_phrase = None
+            self._last_phrase_result = {"status": "cancelled", "observed": True}
             return {"status": "cancelled", "observed": True, "pending": False}
 
     def pending_phrase(self) -> dict[str, object] | None:
@@ -304,6 +348,10 @@ class LooperModeManager:
             if self._pending_phrase is None:
                 return None
             return dict(self._pending_phrase)
+
+    def last_phrase_result(self) -> dict[str, object] | None:
+        with self._lock:
+            return dict(self._last_phrase_result) if self._last_phrase_result is not None else None
 
     def reconcile_pending_phrase(self) -> dict[str, object]:
         with self._lock:
@@ -315,6 +363,7 @@ class LooperModeManager:
                 transition["state"] = "failed"
                 transition["execution_status"] = "timeout"
                 self._pending_phrase = None
+                self._last_phrase_result = {"status": "failed", "observed": False, "reason": "timeout"}
                 return {"status": "failed", "observed": False, "reason": "timeout"}
             if transition.get("cancelled"):
                 self._pending_phrase = None
@@ -331,11 +380,13 @@ class LooperModeManager:
             target_loop = next((loop for loop in loops if loop["index"] == target), None)
             if source_loop is None or target_loop is None or not target_loop["has_loop"]:
                 self._pending_phrase = None
+                self._last_phrase_result = {"status": "failed", "observed": False, "reason": "source_or_target_unavailable"}
                 return {"status": "failed", "observed": False, "reason": "source_or_target_unavailable"}
             if int(source_loop["state"]) not in {10, 20, 0}:
                 source_state = source_loop
             else:
                 self._pending_phrase = None
+                self._last_phrase_result = {"status": "cancelled", "observed": True, "reason": "source_stopped"}
                 return {"status": "cancelled", "observed": True, "reason": "source_stopped"}
             cycle_len = float(source_state.get("cycle_len", 0.0))
             position = float(source_state.get("loop_position", 0.0))
@@ -360,6 +411,7 @@ class LooperModeManager:
                     transition["state"] = "failed"
                     transition["execution_status"] = "osc_failed"
                     self._pending_phrase = None
+                    self._last_phrase_result = {"status": "failed", "observed": False, "reason": "osc_failed"}
                     return {"status": "failed", "observed": False, "reason": "osc_failed"}
                 transition["sent"] = True
                 transition["execution_status"] = "sent"
@@ -368,9 +420,28 @@ class LooperModeManager:
                 target,
                 lambda loop: int(loop.get("state", -1)) in PLAYING_STATES,
             )
-            if target_confirmation["observed"]:
+            source_confirmation = self._wait_for_loop(
+                client,
+                source,
+                lambda loop: int(loop.get("state", -1)) in {10, 20, 0}
+                or int(loop.get("next_state", -1)) in {10, 20, 0},
+            )
+            if target_confirmation["observed"] and source_confirmation["observed"]:
                 self._pending_phrase = None
+                self._last_phrase_result = {"status": "runtime_applied", "observed": True}
                 return {"status": "runtime_applied", "observed": True}
+            if target_confirmation["observed"] and not source_confirmation["observed"]:
+                try:
+                    client.hit(source, "mute_on")
+                except (OSError, RuntimeError):
+                    pass
+                self._pending_phrase = None
+                self._last_phrase_result = {"status": "partial_failure", "observed": False, "reason": "source_muted_not_confirmed"}
+                return {
+                    "status": "partial_failure",
+                    "observed": False,
+                    "reason": "source_muted_not_confirmed",
+                }
             transition["execution_status"] = "confirming"
             transition["state"] = "confirming"
             return {"status": "pending", "observed": False, "reason": "confirmation"}

@@ -192,7 +192,6 @@ main() {
     install -m 0644 "$TEMP_DIR/transport_routes.py" "$app_dir/web/routes/transport_routes.py"
     install -m 0644 "$TEMP_DIR/audio_routes.py" "$app_dir/web/routes/audio_routes.py"
     install -m 0644 "$TEMP_DIR/looper_mode_manager.py" "$app_dir/audio/looper_mode_manager.py"
-    install -m 0644 "$TEMP_DIR/looper_mode_manager.py" "$app_dir/audio/looper_mode_manager.py"
     install -m 0644 "$TEMP_DIR/looper.css" "$app_dir/web/static/looper.css"
     install -m 0644 "$TEMP_DIR/system-status.js" "$app_dir/web/static/system-status.js"
     install -m 0644 "$TEMP_DIR/transport.js" "$app_dir/web/static/transport.js"

@@ -206,6 +206,25 @@ def save_sooperlooper_settings(settings: dict[str, object]) -> Path:
         return path
 
 
+def update_sooperlooper_settings(
+    mutator,
+) -> dict[str, object]:
+    """Apply one read-modify-write settings transaction under the settings lock."""
+    global SOOPERLOOPER_SETTINGS_WARNING
+    with SOOPERLOOPER_SETTINGS_LOCK:
+        path = sooperlooper_settings_path()
+        settings = load_sooperlooper_settings()
+        if SOOPERLOOPER_SETTINGS_WARNING:
+            raise SooperLooperError(
+                f"Invalid SooperLooper configuration is preserved at {path}; no settings were overwritten."
+            )
+        updated = mutator(settings)
+        if not isinstance(updated, dict):
+            raise ValueError("Settings mutator must return a settings dictionary.")
+        save_sooperlooper_settings(updated)
+        return updated
+
+
 def validate_control_value(
     value: float, minimum: float, maximum: float, name: str
 ) -> float:
