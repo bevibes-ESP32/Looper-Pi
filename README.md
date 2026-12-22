@@ -71,8 +71,11 @@ un changement de phrase à la fin de la loop courante. Loop Sync est distinct de
 Sync Source: il pilote la politique Looper Pi de synchronisation commune des
 pistes, tandis que Sync Source choisit JACK, MIDI, le tempo interne ou une autre
 loop.
-La sélection d'une piste mute les autres pistes en Single et conserve les contenus
-en place. En Multi, les pistes peuvent rester actives ensemble. Les transitions
+En Single, une seule piste peut être active : les autres sont confirmées muettes
+avant Play, Rec ou Overdub; le passage en Single conserve la piste active
+sélectionnée et mute les autres. Sélectionner une piste ne la démarre pas;
+utiliser Play pour lancer sa lecture. En Multi, les pistes peuvent rester
+actives ensemble et passer en Multi ne coupe pas les boucles. Les transitions
 Loop End utilisent la position/cycle réelle de SooperLooper et sont protégées
 contre les demandes concurrentes; les réglages sont persistés dans
 `~/.config/looper-pi/sooperlooper.json`.

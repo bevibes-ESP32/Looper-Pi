@@ -142,6 +142,10 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.assertEqual(result["loop_count"], 4)
         self.assertEqual(result["sync_source"], -1.0)
         self.assertEqual(len(result["loops"]), 4)
+        self.assertTrue(result["loop_sync"])
+        self.assertTrue(result["loop_sync_requested"])
+        self.assertEqual(result["effective_sync_state"], [True, True, True, True])
+        self.assertEqual(result["individual_sync_preferences"], [True, True, True, True])
         self.assertEqual(
             result["loops"][0],
             {
@@ -277,7 +281,7 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('data-action="select"', page)
         self.assertIn('name="looper-play-mode"', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=14"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=15"', page)
 
     def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
         status = {
@@ -310,6 +314,104 @@ class SooperLooperWebTests(unittest.TestCase):
             hit.call_args_list,
             [mock.call(2, "mute_off"), mock.call(0, "undo_all")],
         )
+
+    def test_action_route_preserves_pending_and_recovery_required_results(self):
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "multi",
+            "phrase_change": "immediate",
+            "loop_sync": False,
+            "loops": [
+                {"sync": False, "playback_sync": False, "quantize": 0,
+                 "round": False, "relative_sync": False}
+                for _ in range(4)
+            ],
+        }
+        import routes.sooperlooper_routes as sooperlooper_routes
+        manager = web.LOOPER_MODE_MANAGER
+        with (
+            mock.patch.object(
+                sooperlooper_routes,
+                "load_sooperlooper_settings",
+                return_value=settings,
+            ),
+            mock.patch.object(
+                manager,
+                "play",
+                side_effect=[
+                    {
+                        "playing": 1,
+                        "confirmed": False,
+                        "observed": True,
+                        "status": "pending",
+                        "pending": True,
+                    },
+                    {
+                        "playing": 1,
+                        "confirmed": False,
+                        "observed": False,
+                        "status": "recovery_required",
+                        "error": "OSC readback unavailable",
+                    },
+                ],
+            ),
+        ):
+            with urlopen(self.post("/sooperlooper/1/play", {}), timeout=2) as response:
+                pending = json.load(response)
+                self.assertEqual(pending["status"], "pending")
+                self.assertTrue(pending["pending"])
+                self.assertFalse(pending["confirmed"])
+            with urlopen(self.post("/sooperlooper/1/play", {}), timeout=2) as response:
+                recovery = json.load(response)
+                self.assertEqual(recovery["status"], "recovery_required")
+                self.assertEqual(recovery["error"], "OSC readback unavailable")
+
+    def test_action_route_maps_sooperlooper_unavailability_to_http_503(self):
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "multi",
+            "phrase_change": "immediate",
+            "loop_sync": False,
+            "loops": [
+                {"sync": False, "playback_sync": False, "quantize": 0,
+                 "round": False, "relative_sync": False}
+                for _ in range(4)
+            ],
+        }
+        import routes.sooperlooper_routes as sooperlooper_routes
+        with (
+            mock.patch.object(
+                sooperlooper_routes,
+                "load_sooperlooper_settings",
+                return_value=settings,
+            ),
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "play",
+                side_effect=sooperlooper_control.SooperLooperError("OSC offline"),
+            ),
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(self.post("/sooperlooper/1/play", {}), timeout=2)
+        self.assertEqual(raised.exception.code, 503)
+
+    def test_loop_sync_route_maps_osc_unavailability_to_http_503(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        with (
+            mock.patch.object(
+                web.SooperLooperClient,
+                "status",
+                side_effect=sooperlooper_control.SooperLooperError("OSC offline"),
+            ),
+            mock.patch.object(web.LOOPER_MODE_MANAGER, "_load_settings", return_value=settings),
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.post("/sooperlooper/loop_sync", {"value": "1"}),
+                    timeout=2,
+                )
+
+        self.assertEqual(raised.exception.code, 503)
 
     def test_play_mode_route_rejects_mode_change_during_overdub(self):
         settings = {
@@ -380,7 +482,7 @@ class SooperLooperWebTests(unittest.TestCase):
                 else:
                     os.environ["XDG_CONFIG_HOME"] = old_xdg
 
-    def test_single_select_mutes_other_loops_and_keeps_selected_loop(self):
+    def test_single_select_selects_without_starting_a_loop(self):
         status = {
             "loops": [
                 {"index": index, "has_loop": True, "state": 0, "next_state": -1}
@@ -417,11 +519,8 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.post("/sooperlooper/2/select", {}),
                 timeout=2,
             ) as response:
-                self.assertEqual(json.load(response)["status"], "observed")
-        self.assertIn(mock.call(0, "mute_on"), hit.call_args_list)
-        self.assertIn(mock.call(1, "mute_on"), hit.call_args_list)
-        self.assertIn(mock.call(3, "mute_on"), hit.call_args_list)
-        self.assertIn(mock.call(2, "mute_off"), hit.call_args_list)
+                self.assertEqual(json.load(response)["status"], "runtime_applied")
+        hit.assert_not_called()
 
     def test_multi_select_does_not_mute_other_loops(self):
         status = {
@@ -452,9 +551,8 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.post("/sooperlooper/2/select", {}),
                 timeout=2,
             ) as response:
-                self.assertEqual(json.load(response)["status"], "observed")
-        self.assertNotIn(mock.call(0, "mute_on"), hit.call_args_list)
-        self.assertIn(mock.call(2, "mute_off"), hit.call_args_list)
+                self.assertEqual(json.load(response)["status"], "runtime_applied")
+        hit.assert_not_called()
 
     def test_stop_action_routes_to_supported_pause_hit(self):
         status = {
@@ -513,6 +611,7 @@ class SooperLooperWebTests(unittest.TestCase):
             mock.patch.object(sooperlooper_routes, "save_sooperlooper_settings"),
             mock.patch.object(web.LOOPER_MODE_MANAGER, "_load_settings", return_value=settings),
             mock.patch.object(web.LOOPER_MODE_MANAGER, "_save_settings"),
+            mock.patch.object(web.LOOPER_MODE_MANAGER, "_update_settings_callback", None),
         ):
             def set_sync_side_effect(index, enabled):
                 status["loops"][index]["sync"] = enabled
@@ -521,7 +620,10 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.post("/sooperlooper/loop_sync", {"value": "1"}),
                 timeout=2,
             ) as response:
-                self.assertEqual(json.load(response)["status"], "observed")
+                result = json.load(response)
+                self.assertEqual(result["status"], "runtime_applied")
+                self.assertTrue(result["confirmed"])
+                self.assertTrue(result["loop_sync"])
             self.assertEqual(
                 [call.args[1] for call in set_sync.call_args_list],
                 [True, True, True, True],
@@ -530,10 +632,14 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.post("/sooperlooper/loop_sync", {"value": "0"}),
                 timeout=2,
             ) as response:
-                self.assertEqual(json.load(response)["status"], "observed")
+                result = json.load(response)
+                self.assertEqual(result["status"], "runtime_applied")
+                self.assertTrue(result["confirmed"])
+                self.assertFalse(result["loop_sync"])
 
     def test_loop_end_pending_requires_real_cycle_boundary_and_replaces_only_same_target(self):
         import looper_mode_manager
+        now = [0.0]
         status = {
             "loops": [
                 {
@@ -566,13 +672,31 @@ class SooperLooperWebTests(unittest.TestCase):
             load_settings=sooperlooper_control.default_sooperlooper_settings,
             save_settings=lambda value: None,
             factory=lambda: client,
+            clock=lambda: now[0],
         )
         manager.request_phrase_change(0, 1)
         manager.reconcile_pending_phrase()
         client.hit.assert_not_called()
 
-        status["loops"][0]["loop_position"] = 0.0
+        now[0] = 1.0
+        status["loops"][0]["loop_position"] = 2.0
         manager.reconcile_pending_phrase()
+        client.hit.assert_not_called()
+
+        now[0] = 1.5
+        status["loops"][0]["loop_position"] = 0.0
+        self.assertEqual(
+            manager.reconcile_pending_phrase()["reason"],
+            "source_mute_sent",
+        )
+        self.assertEqual(
+            manager.reconcile_pending_phrase()["reason"],
+            "target_unmute_sent",
+        )
+        self.assertEqual(
+            manager.reconcile_pending_phrase()["status"],
+            "runtime_applied",
+        )
         client.hit.assert_any_call(0, "mute_on")
         client.hit.assert_any_call(1, "mute_off")
 
@@ -622,6 +746,21 @@ class SooperLooperWebTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, 503)
         self.assertEqual(json.load(raised.exception)["error"], "OSC unavailable")
+
+    def test_status_endpoint_includes_selected_loop(self):
+        status = {
+            "loop_count": 4,
+            "version": "1.7.8",
+            "loops": [],
+        }
+        with (
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+            mock.patch.object(web.LOOPER_MODE_MANAGER, "selected_loop", return_value=2),
+        ):
+            with urlopen(f"{self.base_url}/sooperlooper/status", timeout=2) as response:
+                result = json.load(response)
+
+        self.assertEqual(result["selected_loop"], 2)
 
 
 class SooperLooperRunnerTests(unittest.TestCase):

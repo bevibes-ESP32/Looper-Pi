@@ -60,6 +60,7 @@ from looper_mode_manager import LooperModeManager
 from sooperlooper_control import (
     load_sooperlooper_settings,
     save_sooperlooper_settings,
+    update_sooperlooper_settings,
 )
 
 MAX_POST_SIZE = 16384
@@ -245,6 +246,8 @@ LOOPER_MODE_MANAGER = LooperModeManager(
     load_settings=load_sooperlooper_settings,
     save_settings=save_sooperlooper_settings,
     factory=SooperLooperClient,
+    transport_status=lambda: request_transport("status"),
+    update_settings=update_sooperlooper_settings,
 )
 
 
@@ -1606,7 +1609,8 @@ def render_page(
 {"".join(f'''<article class="looper-track" data-loop="{index}">
 <h3>Loop {index + 1}</h3>
 <div class="looper-sync-controls">
-<label><input id="loop-{index}-sync" type="checkbox" data-loop-sync> Synchronisée <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Sync" data-help="Active la quantification des opérations selon la source et Quantize.">ⓘ</span></label>
+<label><input id="loop-{index}-sync" type="checkbox" data-loop-sync> Préférence Sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Sync" data-help="Active la quantification des opérations selon la source et Quantize.">ⓘ</span></label>
+<small id="loop-{index}-sync-effective" class="sync-effective" aria-live="polite">Sync effective : en attente</small>
 <label><input id="loop-{index}-playback-sync" type="checkbox" data-loop-playback-sync> Playback sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Playback Sync" data-help="Réaligne automatiquement la lecture de cette boucle sur la source de synchronisation.">ⓘ</span></label>
 <label><input id="loop-{index}-round" type="checkbox" data-loop-round> Round <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Round" data-help="Prolonge l’enregistrement jusqu’au prochain point de synchronisation après la demande d’arrêt.">ⓘ</span></label>
 <label><input id="loop-{index}-relative-sync" type="checkbox" data-loop-relative-sync> Relative sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Relative Sync" data-help="Permet de commencer immédiatement tout en conservant une durée de boucle alignée sur la source.">ⓘ</span></label>
@@ -1682,7 +1686,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=14"></script>
+<script src="/static/sooperlooper.js?v=15"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 

@@ -30,6 +30,11 @@ def handle_status_get(
                 if looper_manager is not None
                 else None
             )
+            status["selected_loop"] = (
+                looper_manager.selected_loop()
+                if looper_manager is not None
+                else None
+            )
             handler.send_json(200, status)
         except (SooperLooperError, AttributeError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})

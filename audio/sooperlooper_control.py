@@ -377,18 +377,29 @@ class SooperLooperClient:
                     ) > 0.5,
                 }
             )
+        settings = load_sooperlooper_settings()
+        effective_sync_state = [bool(loop["sync"]) for loop in loops]
+        loop_sync_requested = bool(settings["loop_sync"])
+        loop_sync_effective = bool(
+            loop_sync_requested
+            and loop_count == MAX_WEB_LOOPS
+            and len(effective_sync_state) == MAX_WEB_LOOPS
+            and all(effective_sync_state)
+        )
         return {
             "status": "active",
             "version": server_version,
             "loop_count": loop_count,
             "sync_source": sync_source,
-            "play_mode": (settings := load_sooperlooper_settings())["play_mode"],
+            "play_mode": settings["play_mode"],
             "phrase_change": settings["phrase_change"],
-            "loop_sync": settings["loop_sync"],
+            "loop_sync": loop_sync_effective,
+            "loop_sync_requested": loop_sync_requested,
             "individual_sync_preferences": [
                 bool(loop_settings["sync"])
                 for loop_settings in settings["loops"]
             ],
+            "effective_sync_state": effective_sync_state,
             "settings_warning": SOOPERLOOPER_SETTINGS_WARNING,
             "loops": loops,
         }

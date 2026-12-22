@@ -10,6 +10,7 @@
     let playbackQueue = Promise.resolve();
     const controlsInFlight = new Set();
     let statusRevision = 0;
+    let commandMessageUntil = 0;
 
     const stateLabels = {
         0: "Arrêté",
@@ -90,20 +91,32 @@
             if (loopSync && result.loop_sync !== undefined) {
                 loopSync.checked = Boolean(result.loop_sync);
             }
-            if (result.pending_phrase) {
-                message.className = "warning";
-                message.textContent =
-                    `Transition Loop End en attente vers la loop ${Number(result.pending_phrase.target) + 1}.`;
-            } else if (result.phrase_transition_last) {
-                if (result.phrase_transition_last.status === "runtime_applied") {
-                    message.className = "success";
-                    message.textContent = "Transition Loop End appliquée et confirmée.";
-                } else if (result.phrase_transition_last.status === "partial_failure") {
-                    message.className = "error";
-                    message.textContent = "Transition Loop End partiellement appliquée; vérifiez les pistes.";
-                } else if (result.phrase_transition_last.status === "failed") {
-                    message.className = "error";
-                    message.textContent = "Transition Loop End échouée ou expirée.";
+            if (Date.now() >= commandMessageUntil && !result.settings_warning) {
+                if (result.pending_phrase) {
+                    message.className = "warning";
+                    message.textContent =
+                        `Transition Loop End en attente vers la loop ${Number(result.pending_phrase.target) + 1}.`;
+                } else if (result.phrase_transition_last) {
+                    if (result.phrase_transition_last.status === "runtime_applied") {
+                        message.className = "success";
+                        message.textContent = "Transition Loop End appliquée et confirmée.";
+                    } else if (
+                        result.phrase_transition_last.status === "partial_failure"
+                        || result.phrase_transition_last.status === "recovery_required"
+                    ) {
+                        message.className = "error";
+                        message.textContent =
+                            "Transition Loop End incomplète; vérifiez l’état des pistes.";
+                    } else if (result.phrase_transition_last.status === "failed") {
+                        message.className = "error";
+                        message.textContent = "Transition Loop End échouée ou expirée.";
+                    }
+                } else if (
+                    message.className !== "error"
+                    && message.className !== "success"
+                ) {
+                    message.className = "";
+                    message.textContent = "";
                 }
             }
             setServiceStatus(
@@ -115,7 +128,9 @@
                 message.textContent =
                     `Le service expose ${count} loop(s), mais l’interface en prévoit ${loops.length}.`;
             } else if (
-                message.className !== "error"
+                Date.now() >= commandMessageUntil
+                && !result.settings_warning
+                && message.className !== "error"
                 && message.className !== "success"
             ) {
                 message.className = "";
@@ -128,6 +143,7 @@
 
             for (const card of loops) {
                 const index = Number(card.dataset.loop);
+                const selected = result.selected_loop === index;
                 const state = document.getElementById(`loop-${index}-state`);
                 const position = document.getElementById(`loop-${index}-position`);
                 const progress = document.getElementById(`loop-${index}-progress`);
@@ -136,12 +152,16 @@
                 const volumeValue = document.getElementById(`loop-${index}-volume-value`);
                 const panValue = document.getElementById(`loop-${index}-pan-value`);
                 const sync = document.getElementById(`loop-${index}-sync`);
+                const syncEffective = document.getElementById(`loop-${index}-sync-effective`);
                 const playbackSync = document.getElementById(`loop-${index}-playback-sync`);
                 const round = document.getElementById(`loop-${index}-round`);
                 const relativeSync = document.getElementById(`loop-${index}-relative-sync`);
                 const quantize = document.getElementById(`loop-${index}-quantize`);
                 const loop = result.loops.find(item => item.index === index);
                 const hasLoop = Boolean(loop && loop.has_loop);
+                card.classList.toggle("selected", selected);
+                const selectButton = card.querySelector('button[data-action="select"]');
+                if (selectButton) selectButton.setAttribute("aria-pressed", String(selected));
 
                 if (!loop) {
                     state.textContent = "Indisponible";
@@ -155,6 +175,10 @@
                 if (loop.waiting && loop.next_state >= 0) {
                     state.textContent += ` · en attente de ${stateLabels[loop.next_state] || "la suite"}`;
                 }
+                const pendingOperation =
+                    (Boolean(loop.waiting) && Number(loop.next_state) >= 0)
+                    || [1, 3].includes(Number(loop.state));
+                const recordingOperation = [1, 2, 3, 5].includes(Number(loop.state));
                 const length = Number(loop.loop_length);
                 const current = Number(loop.loop_position);
                 position.textContent = hasLoop
@@ -170,7 +194,20 @@
                 }
                 volumeValue.textContent = `${Math.round(Number(volume.value) * 100)}%`;
                 panValue.textContent = panLabel(Number(pan.value));
-                if (sync && loop.sync !== undefined && !controlsInFlight.has(sync)) sync.checked = Boolean(loop.sync);
+                const syncPreference = Array.isArray(result.individual_sync_preferences)
+                    ? result.individual_sync_preferences[index]
+                    : loop.sync;
+                if (sync && syncPreference !== undefined && !controlsInFlight.has(sync)) {
+                    sync.checked = Boolean(syncPreference);
+                }
+                if (syncEffective && loop.sync !== undefined) {
+                    syncEffective.textContent = `Sync effective : ${loop.sync ? "active" : "inactive"}`
+                        + (
+                            result.loop_sync_requested && !syncPreference
+                                ? " (imposée par Loop Sync)"
+                                : ""
+                        );
+                }
                 if (playbackSync && loop.playback_sync !== undefined && !controlsInFlight.has(playbackSync)) {
                     playbackSync.checked = Boolean(loop.playback_sync);
                 }
@@ -187,7 +224,15 @@
                 if (relativeSync) relativeSync.disabled = false;
                 if (quantize) quantize.disabled = false;
                 card.querySelectorAll("button").forEach(button => {
-                    button.disabled = button.dataset.action !== "record" && !hasLoop;
+                    const action = button.dataset.action;
+                    const unavailable = !hasLoop && !["record", "select"].includes(action);
+                    const busyAction =
+                        pendingOperation
+                        || (recordingOperation && ["record", "play", "overdub"].includes(action));
+                    button.disabled =
+                        controlsInFlight.has(button)
+                        || unavailable
+                        || (busyAction && action !== "select");
                 });
                 volume.disabled = !hasLoop;
                 pan.disabled = !hasLoop;
@@ -235,15 +280,30 @@
                 });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || "Commande SooperLooper impossible.");
-                if (result.status === "observed" || result.status === "runtime_applied") {
+                commandMessageUntil = Date.now() + 5000;
+                if (
+                    result.status === "recovery_required"
+                    || result.status === "partial_failure"
+                    || result.status === "failed"
+                ) {
+                    message.className = "error";
+                    message.textContent = result.error || result.message
+                        || "Commande échouée ou résultat incertain; vérifiez l’état des pistes.";
+                } else if (result.persisted === false) {
+                    message.className = "warning";
+                    message.textContent = result.message
+                        || result.error
+                        || "Réglage appliqué mais non persisté.";
+                } else if (
+                    result.status === "observed"
+                    || result.status === "runtime_applied"
+                    || result.status === "persisted"
+                ) {
                     message.className = "success";
                     message.textContent = result.message || "Commande appliquée et confirmée.";
                 } else if (result.status === "pending") {
                     message.className = "warning";
                     message.textContent = result.message || "Commande en attente.";
-                } else if (result.status === "partial_failure" || result.status === "failed") {
-                    message.className = "error";
-                    message.textContent = result.error || result.message || "Commande échouée ou non confirmée.";
                 } else {
                     message.className = "warning";
                     message.textContent = result.message || "Commande envoyée, état non confirmé.";
@@ -255,6 +315,7 @@
                     }
                 }, 5000);
             } catch (error) {
+                commandMessageUntil = Date.now() + 5000;
                 message.className = "error";
                 message.textContent = error.message;
             } finally {
