@@ -37,6 +37,8 @@ LOOP_CONTROLS = (
     "quantize",
     "round",
     "relative_sync",
+    "mute_quantized",
+    "overdub_quantized",
 )
 GLOBAL_SYNC_SOURCE_JACK = -1.0
 SUPPORTED_SYNC_SOURCES = frozenset({-3.0, -2.0, -1.0, 0.0})
@@ -89,6 +91,9 @@ def default_sooperlooper_settings() -> dict[str, object]:
         "play_mode": "multi",
         "phrase_change": "immediate",
         "loop_sync": True,
+        "cycle_mode": "measure",
+        "eighth_per_cycle": 8,
+        "eighth_per_cycle_pending": False,
         "loops": [
             {
                 "sync": True,
@@ -96,6 +101,8 @@ def default_sooperlooper_settings() -> dict[str, object]:
                 "quantize": 0,
                 "round": False,
                 "relative_sync": False,
+                "mute_quantized": False,
+                "overdub_quantized": False,
             }
             for _ in range(MAX_WEB_LOOPS)
         ],
@@ -119,11 +126,27 @@ def load_sooperlooper_settings() -> dict[str, object]:
             play_mode = settings.get("play_mode", "multi")
             phrase_change = settings.get("phrase_change", "immediate")
             loop_sync = settings.get("loop_sync", True)
+            cycle_mode = settings.get("cycle_mode", "measure")
+            eighth_per_cycle = settings.get("eighth_per_cycle", 8)
+            eighth_per_cycle_pending = settings.get(
+                "eighth_per_cycle_pending",
+                False,
+            )
             if play_mode not in ("single", "multi"):
                 raise ValueError
             if phrase_change not in ("immediate", "loop_end"):
                 raise ValueError
             if loop_sync not in (True, False):
+                raise ValueError
+            if cycle_mode not in ("measure", "custom"):
+                raise ValueError
+            if eighth_per_cycle_pending not in (True, False):
+                raise ValueError
+            if (
+                isinstance(eighth_per_cycle, bool)
+                or not isinstance(eighth_per_cycle, int)
+                or not 1 <= eighth_per_cycle <= 2048
+            ):
                 raise ValueError
             if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
                 raise ValueError
@@ -134,11 +157,15 @@ def load_sooperlooper_settings() -> dict[str, object]:
                 quantize = loop["quantize"]
                 round_enabled = loop.get("round", False)
                 relative_sync = loop.get("relative_sync", False)
+                mute_quantized = loop.get("mute_quantized", False)
+                overdub_quantized = loop.get("overdub_quantized", False)
                 if (
                     sync not in (True, False)
                     or playback_sync not in (True, False)
                     or round_enabled not in (True, False)
                     or relative_sync not in (True, False)
+                    or mute_quantized not in (True, False)
+                    or overdub_quantized not in (True, False)
                 ):
                     raise ValueError
                 if quantize not in (0, 1, 2, 3):
@@ -150,6 +177,8 @@ def load_sooperlooper_settings() -> dict[str, object]:
                         "quantize": int(quantize),
                         "round": bool(round_enabled),
                         "relative_sync": bool(relative_sync),
+                        "mute_quantized": bool(mute_quantized),
+                        "overdub_quantized": bool(overdub_quantized),
                     }
                 )
             SOOPERLOOPER_SETTINGS_WARNING = ""
@@ -158,6 +187,9 @@ def load_sooperlooper_settings() -> dict[str, object]:
                 "play_mode": play_mode,
                 "phrase_change": phrase_change,
                 "loop_sync": bool(loop_sync),
+                "cycle_mode": cycle_mode,
+                "eighth_per_cycle": int(eighth_per_cycle),
+                "eighth_per_cycle_pending": bool(eighth_per_cycle_pending),
                 "loops": normalized,
             }
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
@@ -327,15 +359,25 @@ class SooperLooperClient:
                     ),
                 )
             values = self._collect_loop_values(client_socket, expected)
-            self._send(
+            global_controls = {"sync_source", "eighth_per_cycle"}
+            for control in global_controls:
+                self._send(
+                    client_socket,
+                    encode_osc_message(
+                        "/get",
+                        "sss",
+                        (control, return_url, OSC_REPLY_PATH),
+                    ),
+                )
+            global_values = self._collect_global_values(
                 client_socket,
-                encode_osc_message(
-                    "/get",
-                    "sss",
-                    ("sync_source", return_url, OSC_REPLY_PATH),
-                ),
+                global_controls,
             )
-            sync_source = self._collect_global_sync_source(client_socket)
+            sync_source = global_values["sync_source"]
+            eighth_per_cycle = self._integer_control(
+                global_values["eighth_per_cycle"],
+                "eighth_per_cycle",
+            )
 
         loops = []
         for loop_index in range(query_count):
@@ -378,6 +420,12 @@ class SooperLooperClient:
                     "relative_sync": self._finite_control(
                         controls["relative_sync"], "relative_sync"
                     ) > 0.5,
+                    "mute_quantized": self._finite_control(
+                        controls["mute_quantized"], "mute_quantized"
+                    ) > 0.5,
+                    "overdub_quantized": self._finite_control(
+                        controls["overdub_quantized"], "overdub_quantized"
+                    ) > 0.5,
                 }
             )
         settings = load_sooperlooper_settings()
@@ -407,6 +455,12 @@ class SooperLooperClient:
             "version": server_version,
             "loop_count": loop_count,
             "sync_source": sync_source,
+            "eighth_per_cycle": eighth_per_cycle,
+            "cycle_mode": settings["cycle_mode"],
+            "eighth_per_cycle_requested": settings["eighth_per_cycle"],
+            "eighth_per_cycle_pending": settings[
+                "eighth_per_cycle_pending"
+            ],
             "play_mode": settings["play_mode"],
             "phrase_change": settings["phrase_change"],
             "loop_sync": loop_sync_effective,
@@ -447,7 +501,7 @@ class SooperLooperClient:
         )
 
     def set_global(self, control: str, value: float) -> None:
-        if control not in {"sync_source"}:
+        if control not in {"sync_source", "eighth_per_cycle"}:
             raise SooperLooperValidationError("Unsupported SooperLooper global control.")
         with self._open_socket() as client_socket:
             self._send(
@@ -472,6 +526,25 @@ class SooperLooperClient:
             loop_index,
             (("relative_sync", 1.0 if enabled else 0.0),),
         )
+
+    def set_mute_quantized(self, loop_index: int, enabled: bool) -> None:
+        self._set_controls(
+            loop_index,
+            (("mute_quantized", 1.0 if enabled else 0.0),),
+        )
+
+    def set_overdub_quantized(self, loop_index: int, enabled: bool) -> None:
+        self._set_controls(
+            loop_index,
+            (("overdub_quantized", 1.0 if enabled else 0.0),),
+        )
+
+    def set_eighth_per_cycle(self, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2048:
+            raise SooperLooperValidationError(
+                "Eighth per cycle must be an integer from 1 to 2048."
+            )
+        self.set_global("eighth_per_cycle", float(value))
 
     def set_quantize(self, loop_index: int, mode: int) -> None:
         if mode not in {0, 1, 2, 3}:
@@ -584,16 +657,23 @@ class SooperLooperClient:
                 values[key] = value
         return values
 
-    def _collect_global_sync_source(self, client_socket: socket.socket) -> float:
+    def _collect_global_values(
+        self,
+        client_socket: socket.socket,
+        expected: set[str],
+    ) -> dict[str, float]:
         deadline = time.monotonic() + self.timeout
+        values: dict[str, float] = {}
         while True:
             address, _, arguments = self._receive(client_socket, deadline)
             if address != OSC_REPLY_PATH or len(arguments) != 3:
                 continue
-            source, control, value = arguments
-            if isinstance(control, str) and control == "sync_source":
+            _, control, value = arguments
+            if isinstance(control, str) and control in expected:
                 if isinstance(value, (int, float)):
-                    return float(value)
+                    values[control] = float(value)
+                    if values.keys() >= expected:
+                        return values
 
     def _receive(
         self, client_socket: socket.socket, deadline: float

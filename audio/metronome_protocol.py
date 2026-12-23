@@ -14,6 +14,7 @@ from pathlib import Path
 
 MAX_REQUEST_SIZE = 4096
 SUPPORTED_SUBDIVISIONS = frozenset({1, 2, 4})
+SUPPORTED_SOUNDS = frozenset({"woodblock", "digital_beep"})
 
 
 class MetronomeValidationError(ValueError):
@@ -26,6 +27,7 @@ class MetronomeSettings:
     volume: float
     subdivision: int
     accent_first: bool
+    sound: str
 
     @classmethod
     def create(
@@ -34,6 +36,7 @@ class MetronomeSettings:
         volume: object,
         subdivision: object,
         accent_first: object,
+        sound: object = "woodblock",
     ) -> "MetronomeSettings":
         if type(enabled) is not bool:
             raise MetronomeValidationError("Metronome enabled must be a boolean.")
@@ -55,7 +58,11 @@ class MetronomeSettings:
             raise MetronomeValidationError(
                 "Metronome subdivision must be 1, 2, or 4."
             )
-        return cls(enabled, normalized_volume, subdivision, accent_first)
+        if not isinstance(sound, str) or sound not in SUPPORTED_SOUNDS:
+            raise MetronomeValidationError(
+                "Metronome sound must be woodblock or digital_beep."
+            )
+        return cls(enabled, normalized_volume, subdivision, accent_first, sound)
 
 
 def default_settings_path() -> Path:
@@ -87,6 +94,7 @@ def load_settings(path: Path) -> MetronomeSettings:
         data.get("volume"),
         data.get("subdivision"),
         data.get("accent_first"),
+        data.get("sound", "woodblock"),
     )
 
 
@@ -104,6 +112,7 @@ def save_settings(path: Path, settings: MetronomeSettings) -> None:
                     "volume": settings.volume,
                     "subdivision": settings.subdivision,
                     "accent_first": settings.accent_first,
+                    "sound": settings.sound,
                 },
                 temporary,
                 separators=(",", ":"),

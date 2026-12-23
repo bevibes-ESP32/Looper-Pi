@@ -145,6 +145,56 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertEqual(result["status"], "recovery_required")
         self.assertNotIn(mock.call(2, "record"), client.hit.call_args_list)
 
+    def test_record_pending_operation_returns_pending_without_resending(self):
+        loops = [
+            {
+                "index": index,
+                "state": 1 if index == 0 else 0,
+                "next_state": 2 if index == 0 else -1,
+                "waiting": index == 0,
+                "has_loop": True,
+            }
+            for index in range(4)
+        ]
+        client = mock.Mock()
+        client.status.return_value = {"loop_count": 4, "loops": loops}
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.record(0)
+
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["pending"])
+        client.hit.assert_not_called()
+
+    def test_overdub_pending_operation_returns_pending_without_resending(self):
+        loops = [
+            {
+                "index": index,
+                "state": 10 if index == 0 else 0,
+                "next_state": 5 if index == 0 else -1,
+                "waiting": index == 0,
+                "has_loop": True,
+            }
+            for index in range(4)
+        ]
+        client = mock.Mock()
+        client.status.return_value = {"loop_count": 4, "loops": loops}
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.overdub(0)
+
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["pending"])
+        client.hit.assert_not_called()
+
     def test_overdub_confirms_other_track_mutes_before_overdub(self):
         status = {
             "loops": [
@@ -206,7 +256,7 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertEqual(result["audible_tracks"], [2])
         self.assertLess(
             client.hit.call_args_list.index(mock.call(0, "mute_on")),
-            client.hit.call_args_list.index(mock.call(2, "mute_off")),
+            client.hit.call_args_list.index(mock.call(2, "trigger")),
         )
         self.assertEqual(
             [loop["index"] for loop in status["loops"] if loop["state"] == 4],
@@ -237,7 +287,117 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertFalse(result["confirmed"])
         self.assertEqual(result["status"], "recovery_required")
         self.assertEqual(result["failed_tracks"], [0])
-        self.assertNotIn(mock.call(2, "mute_off"), client.hit.call_args_list)
+        self.assertNotIn(mock.call(2, "trigger"), client.hit.call_args_list)
+
+    def test_play_from_stopped_loop_uses_trigger(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 0, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        client.hit.side_effect = lambda index, command: status["loops"][0].update(
+            state=4
+        )
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.play(0)
+
+        self.assertTrue(result["confirmed"])
+        client.hit.assert_called_once_with(0, "trigger")
+
+    def test_play_from_muted_loop_uses_mute_off(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 10, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        client.hit.side_effect = lambda index, command: status["loops"][0].update(
+            state=4
+        )
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.play(0)
+
+        self.assertTrue(result["confirmed"])
+        client.hit.assert_called_once_with(0, "mute_off")
+
+    def test_play_from_paused_loop_uses_pause_toggle(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 14, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        client.hit.side_effect = lambda index, command: status["loops"][0].update(
+            state=4
+        )
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.play(0)
+
+        self.assertTrue(result["confirmed"])
+        client.hit.assert_called_once_with(0, "pause")
+
+    def test_play_from_active_loop_does_not_send_a_command(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 4, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.play(0)
+
+        self.assertTrue(result["confirmed"])
+        client.hit.assert_not_called()
+
+    def test_play_pending_operation_returns_pending_without_resending(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 10, "next_state": 4,
+                 "waiting": True, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.play(0)
+
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["pending"])
+        client.hit.assert_not_called()
 
     def test_record_refuses_to_start_while_another_loop_is_recording(self):
         status = {
@@ -1384,6 +1544,65 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertEqual(settings["loop_sync"], True)
         client.set_sync.assert_not_called()
 
+    def test_custom_cycle_policy_applies_and_persists(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        client = mock.Mock()
+        client.status.return_value = {"eighth_per_cycle": 10}
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: settings.update(value),
+            factory=lambda: client,
+        )
+
+        result = manager.set_cycle_policy("custom", 10)
+
+        self.assertTrue(result["confirmed"])
+        self.assertTrue(result["persisted"])
+        self.assertEqual(settings["cycle_mode"], "custom")
+        self.assertEqual(settings["eighth_per_cycle"], 10)
+        client.set_eighth_per_cycle.assert_called_once_with(10)
+
+    def test_measure_cycle_policy_waits_for_pending_meter_change(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        client = mock.Mock()
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: settings.update(value),
+            factory=lambda: client,
+            transport_status=lambda: {
+                "meter": "4/4",
+                "pending": {"meter": "3/4", "target_bar": 5},
+            },
+        )
+
+        result = manager.set_cycle_policy("measure")
+
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["pending"])
+        self.assertEqual(settings["eighth_per_cycle"], 6)
+        self.assertTrue(settings["eighth_per_cycle_pending"])
+        client.set_eighth_per_cycle.assert_not_called()
+
+    def test_cycle_policy_reconciles_after_pending_meter_change(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        settings["cycle_mode"] = "measure"
+        settings["eighth_per_cycle"] = 6
+        settings["eighth_per_cycle_pending"] = True
+        client = mock.Mock()
+        client.status.return_value = {"eighth_per_cycle": 6}
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: settings.update(value),
+            factory=lambda: client,
+            transport_status=lambda: {"meter": "3/4"},
+        )
+
+        result = manager.reconcile_cycle_policy()
+
+        self.assertTrue(result["confirmed"])
+        self.assertFalse(settings["eighth_per_cycle_pending"])
+        client.set_eighth_per_cycle.assert_called_once_with(6)
+
     def test_loop_sync_noop_skips_osc_and_settings_writes(self):
         settings = sooperlooper_control.default_sooperlooper_settings()
         settings["loop_sync"] = True
@@ -1508,6 +1727,8 @@ class SingleAudibilityReliabilityTests(unittest.TestCase):
                 loop.update(state=4, next_state=-1, waiting=False)
             elif command == "pause":
                 loop.update(state=14, next_state=-1, waiting=False)
+            elif command == "trigger":
+                loop.update(state=4, next_state=-1, waiting=False)
             elif command == "record":
                 loop.update(state=2, next_state=-1, waiting=False)
             elif command == "overdub":
@@ -1586,7 +1807,8 @@ class SingleAudibilityReliabilityTests(unittest.TestCase):
         with mock.patch.object(looper_mode_manager.time, "sleep"):
             result = manager.play(2)
 
-        self.assertEqual(result["status"], "recovery_required")
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["pending"])
         self.assertEqual(result["audible_tracks"], [0])
         self.assertNotIn(mock.call(2, "mute_off"), client.hit.call_args_list)
         self.assertEqual(self.audible_indices(manager, status["loops"]), [0])

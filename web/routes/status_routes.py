@@ -34,6 +34,24 @@ def handle_status_get(
             )
             with operation_lock:
                 status = sooperlooper_factory().status()
+                if looper_manager is not None:
+                    try:
+                        status["cycle_policy"] = (
+                            looper_manager.reconcile_cycle_policy()
+                        )
+                    except (
+                        OSError,
+                        RuntimeError,
+                        AttributeError,
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                    ) as exc:
+                        status["cycle_policy"] = {
+                            "status": "recovery_required",
+                            "observed": False,
+                            "error": str(exc),
+                        }
                 transport_status = None
                 try:
                     transport_status = transport_request("status")
@@ -92,6 +110,24 @@ def handle_status_get(
         except (TransportClientError, AttributeError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})
             return True
+        if looper_manager is not None:
+            try:
+                status["cycle_policy"] = (
+                    looper_manager.reconcile_cycle_policy()
+                )
+            except (
+                OSError,
+                RuntimeError,
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                status["cycle_policy"] = {
+                    "status": "recovery_required",
+                    "observed": False,
+                    "error": str(exc),
+                }
         try:
             status["metronome"] = metronome_request("status")
         except (MetronomeClientError, AttributeError, OSError) as exc:

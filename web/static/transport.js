@@ -13,6 +13,7 @@
     const metronomeVolume = document.getElementById("metronome-volume");
     const metronomeVolumeValue = document.getElementById("metronome-volume-value");
     const metronomeSubdivision = document.getElementById("metronome-subdivision");
+    const metronomeSound = document.getElementById("metronome-sound");
     const metronomeAccent = document.getElementById("metronome-accent");
     const metronomeStatus = document.getElementById("metronome-status");
     const diagnosticStatus = document.getElementById(
@@ -94,6 +95,14 @@
             ) {
                 metronomeSubdivision.value = String(
                     Number(metronome.subdivision ?? 1)
+                );
+            }
+            if (
+                metronomeSound
+                && !metronomeControlsInFlight.has(metronomeSound)
+            ) {
+                metronomeSound.value = String(
+                    metronome.sound ?? "woodblock"
                 );
             }
             if (
@@ -226,6 +235,7 @@
                     volume: metronomeVolume.value,
                     subdivision: metronomeSubdivision.value,
                     accent_first: metronomeAccent.checked ? "1" : "0",
+                    sound: metronomeSound.value,
                 });
                 const response = await fetch("/transport/metronome", {
                     method: "POST",
@@ -262,6 +272,9 @@
     metronomeVolume.addEventListener("change", () => sendMetronomeCommand(metronomeVolume));
     metronomeSubdivision.addEventListener("change", () =>
         sendMetronomeCommand(metronomeSubdivision)
+    );
+    metronomeSound.addEventListener("change", () =>
+        sendMetronomeCommand(metronomeSound)
     );
     metronomeAccent.addEventListener("change", () =>
         sendMetronomeCommand(metronomeAccent)

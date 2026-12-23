@@ -362,6 +362,7 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('id="metronome-volume"', page)
         self.assertIn('id="metronome-subdivision"', page)
         self.assertIn('id="metronome-accent"', page)
+        self.assertIn('id="metronome-sound"', page)
         self.assertIn('src="/static/transport.js"', page)
 
     def test_transport_status_endpoint_reports_service_state(self):
@@ -381,6 +382,11 @@ class TransportWebTests(unittest.TestCase):
                 "request_metronome",
                 return_value=metronome,
             ) as metronome_request,
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "reconcile_cycle_policy",
+                return_value={"status": "idle"},
+            ),
         ):
             with urlopen(f"{self.base_url}/transport/status", timeout=2) as response:
                 status = json.load(response)
@@ -435,7 +441,11 @@ class TransportWebTests(unittest.TestCase):
 
         with mock.patch.object(
             web, "request_transport", return_value={"ok": True, "message": "OK"}
-        ) as request:
+        ) as request, mock.patch.object(
+            web.LOOPER_MODE_MANAGER,
+            "set_cycle_policy",
+            return_value={"status": "runtime_applied", "confirmed": True},
+        ):
             with urlopen(
                 post(
                     "/transport/settings",
@@ -494,6 +504,7 @@ class TransportWebTests(unittest.TestCase):
                         "volume": "0.45",
                         "subdivision": "2",
                         "accent_first": "0",
+                        "sound": "digital_beep",
                     }
                 ),
                 timeout=2,
@@ -520,6 +531,7 @@ class TransportWebTests(unittest.TestCase):
             volume=0.45,
             subdivision=2,
             accent_first=False,
+            sound="digital_beep",
         )
 
     def test_transport_static_script_handles_metronome_hot_settings(self):
@@ -532,6 +544,7 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn("metronomeEnabled.checked", script)
         self.assertIn("metronomeSubdivision.value", script)
         self.assertIn("metronomeAccent.checked", script)
+        self.assertIn("metronomeSound.value", script)
         self.assertIn("transport-diagnostic-status", script)
 
 

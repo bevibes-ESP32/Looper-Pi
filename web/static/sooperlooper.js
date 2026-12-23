@@ -183,6 +183,47 @@
             if (syncSource && result.sync_source !== undefined && !controlsInFlight.has(syncSource)) {
                 syncSource.value = String(Number(result.sync_source));
             }
+            const cycleMode = document.getElementById("sooperlooper-cycle-mode");
+            const eighthPerCycle = document.getElementById(
+                "sooperlooper-eighth-per-cycle"
+            );
+            const cycleStatus = document.getElementById(
+                "sooperlooper-cycle-status"
+            );
+            if (cycleMode && result.cycle_mode && !controlsInFlight.has(cycleMode)) {
+                cycleMode.value = result.cycle_mode;
+            }
+            if (
+                eighthPerCycle
+                && result.eighth_per_cycle_requested !== undefined
+                && !controlsInFlight.has(eighthPerCycle)
+            ) {
+                eighthPerCycle.value = String(
+                    Number(result.eighth_per_cycle_requested)
+                );
+            }
+            if (cycleMode && eighthPerCycle) {
+                eighthPerCycle.disabled =
+                    cycleMode.value !== "custom";
+            }
+            if (cycleStatus && result.eighth_per_cycle !== undefined) {
+                if (result.eighth_per_cycle_pending) {
+                    cycleStatus.className = "warning";
+                    cycleStatus.textContent =
+                        `Cycle demandé : ${result.eighth_per_cycle_requested} croches; application prévue à la mesure suivante.`;
+                } else if (
+                    result.eighth_per_cycle
+                    === result.eighth_per_cycle_requested
+                ) {
+                    cycleStatus.className = "success";
+                    cycleStatus.textContent =
+                        `Cycle confirmé : ${result.eighth_per_cycle} croches.`;
+                } else {
+                    cycleStatus.className = "warning";
+                    cycleStatus.textContent =
+                        `Cycle demandé : ${result.eighth_per_cycle_requested}; état effectif : ${result.eighth_per_cycle}.`;
+                }
+            }
 
             for (const card of loops) {
                 const index = Number(card.dataset.loop);
@@ -199,6 +240,12 @@
                 const playbackSync = document.getElementById(`loop-${index}-playback-sync`);
                 const round = document.getElementById(`loop-${index}-round`);
                 const relativeSync = document.getElementById(`loop-${index}-relative-sync`);
+                const muteQuantized = document.getElementById(
+                    `loop-${index}-mute-quantized`
+                );
+                const overdubQuantized = document.getElementById(
+                    `loop-${index}-overdub-quantized`
+                );
                 const quantize = document.getElementById(`loop-${index}-quantize`);
                 const diagnostic = document.getElementById(
                     `loop-${index}-diagnostic`
@@ -326,6 +373,20 @@
                 if (relativeSync && loop.relative_sync !== undefined && !controlsInFlight.has(relativeSync)) {
                     relativeSync.checked = Boolean(loop.relative_sync);
                 }
+                if (
+                    muteQuantized
+                    && loop.mute_quantized !== undefined
+                    && !controlsInFlight.has(muteQuantized)
+                ) {
+                    muteQuantized.checked = Boolean(loop.mute_quantized);
+                }
+                if (
+                    overdubQuantized
+                    && loop.overdub_quantized !== undefined
+                    && !controlsInFlight.has(overdubQuantized)
+                ) {
+                    overdubQuantized.checked = Boolean(loop.overdub_quantized);
+                }
                 if (quantize && loop.quantize !== undefined && !controlsInFlight.has(quantize)) {
                     quantize.value = String(loop.quantize);
                 }
@@ -333,6 +394,8 @@
                 if (playbackSync) playbackSync.disabled = false;
                 if (round) round.disabled = false;
                 if (relativeSync) relativeSync.disabled = false;
+                if (muteQuantized) muteQuantized.disabled = false;
+                if (overdubQuantized) overdubQuantized.disabled = false;
                 if (quantize) quantize.disabled = false;
                 card.querySelectorAll("button").forEach(button => {
                     const action = button.dataset.action;
@@ -495,6 +558,12 @@
         const playbackSync = document.getElementById(`loop-${index}-playback-sync`);
         const round = document.getElementById(`loop-${index}-round`);
         const relativeSync = document.getElementById(`loop-${index}-relative-sync`);
+        const muteQuantized = document.getElementById(
+            `loop-${index}-mute-quantized`
+        );
+        const overdubQuantized = document.getElementById(
+            `loop-${index}-overdub-quantized`
+        );
         const quantize = document.getElementById(`loop-${index}-quantize`);
         if (sync) {
             sync.addEventListener("change", () => sendCommand(
@@ -524,6 +593,20 @@
                 relativeSync
             ));
         }
+        if (muteQuantized) {
+            muteQuantized.addEventListener("change", () => sendCommand(
+                `/sooperlooper/${index}/mute_quantized`,
+                {value: muteQuantized.checked ? "1" : "0"},
+                muteQuantized
+            ));
+        }
+        if (overdubQuantized) {
+            overdubQuantized.addEventListener("change", () => sendCommand(
+                `/sooperlooper/${index}/overdub_quantized`,
+                {value: overdubQuantized.checked ? "1" : "0"},
+                overdubQuantized
+            ));
+        }
         if (quantize) {
             quantize.addEventListener("change", () => sendCommand(
                 `/sooperlooper/${index}/quantize`,
@@ -540,6 +623,27 @@
             {sync_source: syncSource.value},
             syncSource
         ));
+    }
+    const cycleMode = document.getElementById("sooperlooper-cycle-mode");
+    const eighthPerCycle = document.getElementById(
+        "sooperlooper-eighth-per-cycle"
+    );
+    function sendCyclePolicy() {
+        if (!cycleMode || !eighthPerCycle) return;
+        sendCommand(
+            "/sooperlooper/cycle_policy",
+            {
+                cycle_mode: cycleMode.value,
+                eighth_per_cycle: eighthPerCycle.value,
+            },
+            cycleMode
+        );
+    }
+    if (cycleMode) {
+        cycleMode.addEventListener("change", sendCyclePolicy);
+    }
+    if (eighthPerCycle) {
+        eighthPerCycle.addEventListener("change", sendCyclePolicy);
     }
     for (const playMode of document.querySelectorAll('input[name="looper-play-mode"]')) {
         playMode.addEventListener("change", () => sendCommand(

@@ -27,9 +27,8 @@ from metronome_protocol import (
 
 
 RECONNECT_INTERVAL = 2.0
-CLICK_DURATION_SECONDS = 0.025
-ACCENT_FREQUENCY = 1100.0
-NORMAL_FREQUENCY = 760.0
+WOODBLOCK_DURATION_SECONDS = 0.035
+BEEP_DURATION_SECONDS = 0.025
 
 
 class MetronomeEngine:
@@ -42,8 +41,10 @@ class MetronomeEngine:
     ) -> None:
         self._settings = settings
         self._sample_rate = float(sample_rate)
-        self._accent_click = self._make_click(ACCENT_FREQUENCY)
-        self._normal_click = self._make_click(NORMAL_FREQUENCY)
+        self._woodblock_accent = self._make_woodblock(True)
+        self._woodblock_normal = self._make_woodblock(False)
+        self._beep_accent = self._make_beep(True)
+        self._beep_normal = self._make_beep(False)
         self._last_bar = 0
         self._last_beat = 0
         self._last_tick = 0
@@ -53,18 +54,61 @@ class MetronomeEngine:
         self._last_transport_state = -1
         self._last_click = "none"
         self._last_frame = -1
+        self._accent_count = 0
 
-    def _make_click(self, frequency: float) -> array:
-        sample_count = max(1, int(self._sample_rate * CLICK_DURATION_SECONDS))
+    def _normalize_click(self, click: array) -> array:
+        peak = max(abs(value) for value in click)
+        if peak <= 0.0:
+            return click
+        scale = 0.45 / peak
+        for sample in range(len(click)):
+            click[sample] *= scale
+        click[-1] = 0.0
+        return click
+
+    def _make_woodblock(self, accent: bool) -> array:
+        sample_count = max(
+            1,
+            int(self._sample_rate * WOODBLOCK_DURATION_SECONDS),
+        )
         click = array("f", [0.0]) * sample_count
         for sample in range(sample_count):
             time_seconds = sample / self._sample_rate
-            envelope = math.exp(-time_seconds * 90.0)
-            click[sample] = (
-                math.sin(2.0 * math.pi * frequency * time_seconds)
-                * envelope
+            attack = 1.0 - math.exp(-time_seconds * 180.0)
+            body = (
+                math.sin(2.0 * math.pi * 520.0 * time_seconds)
+                * math.exp(-time_seconds * 48.0)
+                + 0.55
+                * math.sin(2.0 * math.pi * 780.0 * time_seconds)
+                * math.exp(-time_seconds * 72.0)
+                + 0.25
+                * math.sin(2.0 * math.pi * 1240.0 * time_seconds)
+                * math.exp(-time_seconds * 98.0)
             )
-        return click
+            transient = (
+                math.sin(2.0 * math.pi * 2300.0 * time_seconds)
+                * math.exp(-time_seconds * 190.0)
+            )
+            amplitude = 1.18 if accent else 1.0
+            click[sample] = amplitude * attack * (0.72 * body + 0.28 * transient)
+        return self._normalize_click(click)
+
+    def _make_beep(self, accent: bool) -> array:
+        sample_count = max(1, int(self._sample_rate * BEEP_DURATION_SECONDS))
+        click = array("f", [0.0]) * sample_count
+        frequency = 920.0 if accent else 760.0
+        amplitude = 1.12 if accent else 1.0
+        for sample in range(sample_count):
+            time_seconds = sample / self._sample_rate
+            attack = 1.0 - math.exp(-time_seconds * 130.0)
+            decay = math.exp(-time_seconds * 45.0)
+            click[sample] = (
+                amplitude
+                * attack
+                * decay
+                * math.sin(2.0 * math.pi * frequency * time_seconds)
+            )
+        return self._normalize_click(click)
 
     def set_settings(self, settings: MetronomeSettings) -> None:
         self._settings = settings
@@ -145,13 +189,23 @@ class MetronomeEngine:
         while frames_to_next < nframes:
             event_frame = int(frames_to_next + 0.5)
             event_tick = next_tick
-            if event_tick >= bar_ticks:
-                event_tick = 0.0
+            event_tick_in_bar = event_tick % bar_ticks
             is_accent = (
                 settings.accent_first
-                and event_tick < 0.001
+                and event_tick_in_bar < 0.001
             )
-            click = self._accent_click if is_accent else self._normal_click
+            if settings.sound == "digital_beep":
+                click = (
+                    self._beep_accent
+                    if is_accent
+                    else self._beep_normal
+                )
+            else:
+                click = (
+                    self._woodblock_accent
+                    if is_accent
+                    else self._woodblock_normal
+                )
             click_length = len(click)
             for sample in range(click_length):
                 output_frame = event_frame + sample
@@ -161,9 +215,11 @@ class MetronomeEngine:
                 output_1[output_frame] += value
                 output_2[output_frame] += value
             self._last_click = "accent" if is_accent else "normal"
+            if is_accent:
+                self._accent_count += 1
             self._last_bar = bar
             self._last_beat = beat
-            self._last_tick = int(event_tick)
+            self._last_tick = int(event_tick_in_bar)
             next_tick += interval_ticks
             frames_to_next += interval_ticks * frames_per_tick
 
@@ -174,6 +230,7 @@ class MetronomeEngine:
             "volume": self._settings.volume,
             "subdivision": self._settings.subdivision,
             "accent_first": self._settings.accent_first,
+            "sound": self._settings.sound,
             "transport_state": self._last_transport_state,
             "bar": self._last_bar,
             "beat": self._last_beat,
@@ -184,6 +241,7 @@ class MetronomeEngine:
                 f"/{int(self._last_beat_type)}"
             ),
             "last_click": self._last_click,
+            "accent_count": self._accent_count,
         }
 
 
@@ -367,6 +425,7 @@ class MetronomeService:
                 request.get("volume"),
                 request.get("subdivision"),
                 request.get("accent_first"),
+                request.get("sound", "woodblock"),
             )
             runtime_applied = self.client is not None
             if self.client is not None:
@@ -388,6 +447,7 @@ class MetronomeService:
                 "volume": settings.volume,
                 "subdivision": settings.subdivision,
                 "accent_first": settings.accent_first,
+                "sound": settings.sound,
                 "error": persistence_error or None,
             }
         raise ValueError("Commande métronome inconnue.")

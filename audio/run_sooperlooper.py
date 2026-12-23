@@ -132,6 +132,7 @@ def verify_osc_service() -> None:
         )
     settings = load_sooperlooper_settings()
     client.set_global("sync_source", float(settings["sync_source"]))
+    client.set_eighth_per_cycle(int(settings["eighth_per_cycle"]))
     loop_sync_before = settings.get("loop_sync_before")
     if bool(settings["loop_sync"]):
         for loop_index in range(4):
@@ -152,6 +153,14 @@ def verify_osc_service() -> None:
         client.set_relative_sync(
             loop_index,
             bool(loop_settings["relative_sync"]),
+        )
+        client.set_mute_quantized(
+            loop_index,
+            bool(loop_settings["mute_quantized"]),
+        )
+        client.set_overdub_quantized(
+            loop_index,
+            bool(loop_settings["overdub_quantized"]),
         )
     print(
         f"SooperLooper OSC is responding ({status['version']}, four loops, saved sync settings applied).",

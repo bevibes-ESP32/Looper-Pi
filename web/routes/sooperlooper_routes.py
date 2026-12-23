@@ -77,6 +77,7 @@ def handle_post(
         "/sooperlooper/phrase_change",
         "/sooperlooper/loop_sync",
         "/sooperlooper/phrase_cancel",
+        "/sooperlooper/cycle_policy",
     }:
         try:
             form = handler.read_secure_form()
@@ -151,6 +152,34 @@ def handle_post(
                         ),
                     )
                     return True
+                elif path == "/sooperlooper/cycle_policy":
+                    mode = _strict_choice(
+                        _field(form, "cycle_mode"),
+                        {"measure", "custom"},
+                        "Cycle mode",
+                    )
+                    custom = None
+                    if mode == "custom":
+                        raw = _strict_choice(
+                            _field(form, "eighth_per_cycle"),
+                            {str(value) for value in range(1, 2049)},
+                            "Eighth per cycle",
+                        )
+                        custom = int(raw)
+                    result = looper_manager.set_cycle_policy(mode, custom)
+                    _send_result(
+                        handler,
+                        result,
+                        (
+                            "Cycle SooperLooper appliqué et confirmé."
+                            if result["confirmed"]
+                            else result.get(
+                                "error",
+                                "Cycle SooperLooper en attente.",
+                            )
+                        ),
+                    )
+                    return True
                 else:
                     value = _strict_choice(_field(form, "value"), {"0", "1"}, "Loop sync")
                     enabled = value == "1"
@@ -220,7 +249,8 @@ def handle_post(
         return True
 
     sync_control = re.fullmatch(
-        r"/sooperlooper/(\d+)/(sync|playback_sync|quantize|round|relative_sync)",
+        r"/sooperlooper/(\d+)/"
+        r"(sync|playback_sync|quantize|round|relative_sync|mute_quantized|overdub_quantized)",
         path,
     )
     if sync_control:
@@ -233,7 +263,14 @@ def handle_post(
             loop_index = int(sync_control.group(1))
             control = sync_control.group(2)
             raw_value = _field(form, "value")
-            if control in {"sync", "playback_sync", "round", "relative_sync"}:
+            if control in {
+                "sync",
+                "playback_sync",
+                "round",
+                "relative_sync",
+                "mute_quantized",
+                "overdub_quantized",
+            }:
                 raw_value = _strict_choice(raw_value, {"0", "1"}, control)
                 value = float(raw_value)
             else:

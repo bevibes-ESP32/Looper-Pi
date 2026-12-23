@@ -82,8 +82,8 @@ class MetronomeEngineTests(unittest.TestCase):
         self.assertEqual(normal_engine.status()["last_click"], "normal")
         self.assertGreater(max(abs(value) for value in normal), 0.1)
         self.assertNotEqual(
-            engine._accent_click,
-            engine._normal_click,
+            engine._woodblock_accent,
+            engine._woodblock_normal,
         )
 
     def test_subdivision_schedules_eighths_at_the_expected_frames(self):
@@ -127,6 +127,22 @@ class MetronomeEngineTests(unittest.TestCase):
             max(abs(value) for value in output[6:8]),
             0.0,
         )
+
+    def test_block_crossing_measure_boundary_has_only_one_accent(self):
+        settings = metronome_protocol.MetronomeSettings.create(
+            True,
+            0.5,
+            4,
+            True,
+        )
+        engine = self.make_engine(settings)
+        self.render(
+            engine,
+            20000,
+            position(beat=4, tick=1919, tick_double=1919.5),
+        )
+
+        self.assertEqual(engine.status()["accent_count"], 1)
 
     def test_same_transport_frame_does_not_duplicate_a_click(self):
         engine = self.make_engine()
@@ -180,6 +196,56 @@ class MetronomeEngineTests(unittest.TestCase):
 
         self.assertTrue(all(value == 0.0 for value in output))
 
+    def test_woodblock_and_beep_profiles_are_safe_and_distinct(self):
+        engine = self.make_engine()
+        profiles = [
+            engine._woodblock_normal,
+            engine._woodblock_accent,
+            engine._beep_normal,
+            engine._beep_accent,
+        ]
+
+        for profile in profiles:
+            self.assertEqual(profile[-1], 0.0)
+            self.assertLessEqual(max(abs(value) for value in profile), 0.451)
+        self.assertNotEqual(engine._woodblock_normal, engine._beep_normal)
+        self.assertNotEqual(
+            engine._woodblock_accent,
+            engine._woodblock_normal,
+        )
+
+    def test_subdivision_overlap_does_not_clip_and_stereo_is_identical(self):
+        settings = metronome_protocol.MetronomeSettings.create(
+            True,
+            0.5,
+            4,
+            True,
+            "digital_beep",
+        )
+        engine = self.make_engine(settings, sample_rate=48000)
+        output_1, output_2 = self.render(
+            engine,
+            48000,
+            position(tempo=300.0),
+        )
+
+        self.assertEqual(output_1, output_2)
+        self.assertLessEqual(max(abs(value) for value in output_1), 1.0)
+
+    def test_hot_sound_change_updates_the_selected_profile(self):
+        engine = self.make_engine()
+        engine.set_settings(
+            metronome_protocol.MetronomeSettings.create(
+                True,
+                0.5,
+                1,
+                True,
+                "digital_beep",
+            )
+        )
+
+        self.assertEqual(engine.status()["sound"], "digital_beep")
+
 
 class MetronomeProtocolTests(unittest.TestCase):
     def test_settings_are_validated_and_persisted_atomically(self):
@@ -188,6 +254,7 @@ class MetronomeProtocolTests(unittest.TestCase):
             0.45,
             4,
             False,
+            "digital_beep",
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "metronome.json"
@@ -197,6 +264,7 @@ class MetronomeProtocolTests(unittest.TestCase):
 
         self.assertEqual(loaded, settings)
         self.assertEqual(data["subdivision"], 4)
+        self.assertEqual(data["sound"], "digital_beep")
 
     def test_invalid_settings_are_rejected(self):
         for subdivision in (0, 3, True):
@@ -208,6 +276,15 @@ class MetronomeProtocolTests(unittest.TestCase):
                         subdivision,
                         True,
                     )
+
+        with self.assertRaises(metronome_protocol.MetronomeValidationError):
+            metronome_protocol.MetronomeSettings.create(
+                True,
+                0.5,
+                1,
+                True,
+                "commercial_sample",
+            )
 
 
 class MetronomeJackClientTests(unittest.TestCase):
@@ -489,6 +566,7 @@ class MetronomeServiceTests(unittest.TestCase):
                     "volume": 0.6,
                     "subdivision": 4,
                     "accent_first": False,
+                    "sound": "digital_beep",
                 }
             )
             loaded = metronome_protocol.load_settings(path)
@@ -498,6 +576,7 @@ class MetronomeServiceTests(unittest.TestCase):
         self.assertFalse(result["runtime_applied"])
         self.assertEqual(loaded.volume, 0.6)
         self.assertEqual(loaded.subdivision, 4)
+        self.assertEqual(loaded.sound, "digital_beep")
 
 
 if __name__ == "__main__":

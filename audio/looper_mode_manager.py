@@ -9,9 +9,11 @@ from contextlib import contextmanager
 from typing import Callable
 
 from sooperlooper_control import MAX_WEB_LOOPS, SooperLooperError
+from transport_protocol import meter_parts
 
 
-PLAYING_STATES = frozenset({4, 5, 6, 7, 8, 9, 11, 12, 13})
+PLAYING_STATES = frozenset({4, 5, 6, 7, 8, 9, 11, 12, 13, 16})
+CONFIRMED_PLAYING_STATES = frozenset({4, 5, 6, 7, 8, 9, 11, 12, 13})
 RECORDING_STATES = frozenset({1, 2, 3, 5})
 MUTED_STATES = frozenset({10, 20})
 RUNNING_STATES = PLAYING_STATES | frozenset({10})
@@ -232,6 +234,33 @@ class LooperModeManager:
                 lambda current: not self._is_audible(current),
             )
             if not confirmation["observed"]:
+                confirmation_loop = confirmation["loop"]
+                pending_mute_confirmation = (
+                    confirmation_loop is not None
+                    and bool(confirmation_loop.get("waiting", False))
+                    and int(confirmation_loop.get("next_state", -1))
+                    in MUTED_STATES
+                )
+                if pending_mute_confirmation:
+                    observed_loops = status["loops"]
+                    try:
+                        observed_loops = self._client_status(client)["loops"]
+                    except (OSError, RuntimeError):
+                        pass
+                    return {
+                        "status": "pending",
+                        "confirmed": False,
+                        "observed": True,
+                        "pending": True,
+                        "failed_tracks": [loop_index],
+                        "audible_tracks": [
+                            int(loop["index"])
+                            for loop in observed_loops
+                            if self._is_audible(loop)
+                        ],
+                        "observed_loops": observed_loops,
+                        "error": "A quantized mute is waiting for a sync boundary.",
+                    }
                 observed_loops = status["loops"]
                 try:
                     observed_loops = self._client_status(client)["loops"]
@@ -696,15 +725,174 @@ class LooperModeManager:
                 "confirmed": True,
             }
 
+    def set_cycle_policy(
+        self,
+        mode: str,
+        custom_eighth_per_cycle: int | None = None,
+    ) -> dict[str, object]:
+        if mode not in {"measure", "custom"}:
+            raise ValueError("Cycle mode must be measure or custom.")
+        with self._lock:
+            target = 0
+            pending = False
+            if mode == "measure":
+                if self._transport_status is None:
+                    raise RuntimeError("JACK transport status is unavailable.")
+                transport = self._transport_status()
+                pending_status = transport.get("pending")
+                meter = (
+                    pending_status.get("meter")
+                    if isinstance(pending_status, dict)
+                    else transport.get("meter")
+                )
+                if not isinstance(meter, str):
+                    raise RuntimeError("JACK meter is unavailable.")
+                beats_per_bar, _ = meter_parts(meter)
+                target = 2 * beats_per_bar
+                pending = isinstance(pending_status, dict)
+            else:
+                if (
+                    isinstance(custom_eighth_per_cycle, bool)
+                    or not isinstance(custom_eighth_per_cycle, int)
+                    or not 1 <= custom_eighth_per_cycle <= 2048
+                ):
+                    raise ValueError(
+                        "Custom eighth_per_cycle must be an integer from 1 to 2048."
+                    )
+                target = custom_eighth_per_cycle
+
+            persisted = True
+            persistence_error = ""
+            try:
+                self._update_settings(
+                    lambda current: {
+                        **current,
+                        "cycle_mode": mode,
+                        "eighth_per_cycle": target,
+                        "eighth_per_cycle_pending": pending,
+                    }
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                persisted = False
+                persistence_error = str(exc)
+            if pending:
+                return {
+                    "status": "pending",
+                    "observed": False,
+                    "confirmed": False,
+                    "persisted": persisted,
+                    "cycle_mode": mode,
+                    "eighth_per_cycle": target,
+                    "pending": True,
+                    "error": persistence_error or None,
+                }
+
+            client = self._factory()
+            try:
+                client.set_eighth_per_cycle(target)
+            except (OSError, RuntimeError) as exc:
+                return {
+                    "status": "recovery_required",
+                    "observed": False,
+                    "confirmed": False,
+                    "persisted": persisted,
+                    "cycle_mode": mode,
+                    "eighth_per_cycle": target,
+                    "error": str(exc),
+                }
+            confirmed = False
+            last_error = None
+            for attempt in range(6):
+                try:
+                    status = client.status()
+                    last_error = None
+                    if int(status["eighth_per_cycle"]) == target:
+                        confirmed = True
+                        break
+                except (
+                    OSError,
+                    RuntimeError,
+                    KeyError,
+                    TypeError,
+                    ValueError,
+                ) as exc:
+                    last_error = exc
+                if attempt + 1 < 6:
+                    time.sleep(0.05)
+            if not confirmed:
+                return {
+                    "status": "recovery_required" if last_error else "failed",
+                    "observed": False,
+                    "confirmed": False,
+                    "persisted": persisted,
+                    "cycle_mode": mode,
+                    "eighth_per_cycle": target,
+                    "error": str(last_error) if last_error else None,
+                }
+            return {
+                "status": "runtime_applied",
+                "observed": True,
+                "confirmed": True,
+                "persisted": persisted,
+                "cycle_mode": mode,
+                "eighth_per_cycle": target,
+                "error": persistence_error or None,
+            }
+
+    def reconcile_cycle_policy(self) -> dict[str, object]:
+        with self._lock:
+            settings = self._load_settings()
+            if settings["cycle_mode"] != "measure":
+                return {"status": "idle", "observed": True}
+            if self._transport_status is None:
+                return {
+                    "status": "recovery_required",
+                    "observed": False,
+                    "error": "JACK transport status is unavailable.",
+                }
+            transport = self._transport_status()
+            if isinstance(transport.get("pending"), dict):
+                return {"status": "pending", "observed": False, "pending": True}
+            meter = transport.get("meter")
+            if not isinstance(meter, str):
+                return {
+                    "status": "recovery_required",
+                    "observed": False,
+                    "error": "JACK meter is unavailable.",
+                }
+            beats_per_bar, _ = meter_parts(meter)
+            target = 2 * beats_per_bar
+            if (
+                int(settings["eighth_per_cycle"]) == target
+                and not bool(settings.get("eighth_per_cycle_pending", False))
+            ):
+                return {"status": "idle", "observed": True}
+            return self.set_cycle_policy("measure")
+
     def set_sync_control(
         self,
         loop_index: int,
         control: str,
         value: object,
     ) -> dict[str, object]:
-        if control not in {"sync", "playback_sync", "quantize", "round", "relative_sync"}:
+        if control not in {
+            "sync",
+            "playback_sync",
+            "quantize",
+            "round",
+            "relative_sync",
+            "mute_quantized",
+            "overdub_quantized",
+        }:
             raise ValueError("Unsupported SooperLooper control.")
-        if control in {"sync", "playback_sync", "round", "relative_sync"}:
+        if control in {
+            "sync",
+            "playback_sync",
+            "round",
+            "relative_sync",
+            "mute_quantized",
+            "overdub_quantized",
+        }:
             if type(value) is not bool:
                 raise ValueError(f"{control} must be a boolean.")
             normalized_value: bool | int = value
@@ -787,6 +975,10 @@ class LooperModeManager:
                 client.set_round(loop_index, bool(normalized_value))
             elif control == "relative_sync":
                 client.set_relative_sync(loop_index, bool(normalized_value))
+            elif control == "mute_quantized":
+                client.set_mute_quantized(loop_index, bool(normalized_value))
+            elif control == "overdub_quantized":
+                client.set_overdub_quantized(loop_index, bool(normalized_value))
             else:
                 client.set_quantize(loop_index, int(normalized_value))
             observed = False
@@ -971,19 +1163,45 @@ class LooperModeManager:
             settings = self._load_settings()
             status = self._client_status(client)
             loop = self._validate_loop(status, loop_index)
-            if self._has_pending_operation(loop) or self._is_recording_or_pending(loop):
+            if self._is_recording_or_pending(loop):
                 raise RuntimeError("The target loop already has a pending or active operation.")
+            if self._has_pending_operation(loop):
+                pending = (
+                    bool(loop.get("waiting", False))
+                    and int(loop.get("next_state", -1)) in PLAYING_STATES
+                )
+                if pending:
+                    return {
+                        "playing": loop_index,
+                        "confirmed": False,
+                        "observed": True,
+                        "status": "pending",
+                        "pending": True,
+                        "error": "The play operation is waiting for a sync boundary.",
+                    }
+                raise RuntimeError("The target loop already has a pending operation.")
             if settings["play_mode"] == "single":
                 result = self._enforce_single_playback(client, status, loop_index)
                 if not result["confirmed"]:
                     return {"playing": loop_index, **result}
             command_error = None
-            try:
-                client.hit(loop_index, "mute_off")
-            except (OSError, RuntimeError) as exc:
-                command_error = str(exc)
+            state = int(loop.get("state", -1))
+            command = (
+                "trigger"
+                if state in {0, 9, 20}
+                else "mute_off"
+                if state in MUTED_STATES
+                else "pause"
+                if state == 14
+                else None
+            )
+            if command is not None:
+                try:
+                    client.hit(loop_index, command)
+                except (OSError, RuntimeError) as exc:
+                    command_error = str(exc)
             confirmation = self._confirm_loop_playback(
-                client, loop_index, frozenset({4, 5, 6, 7, 8, 12})
+                client, loop_index, CONFIRMED_PLAYING_STATES
             )
             if confirmation["observed"]:
                 self._selected_loop = loop_index
@@ -1034,7 +1252,21 @@ class LooperModeManager:
             settings = self._load_settings()
             status = self._client_status(client)
             loop = self._validate_loop(status, loop_index)
-            if self._has_pending_operation(loop) or self._is_recording_or_pending(loop):
+            if self._has_pending_operation(loop):
+                pending = (
+                    bool(loop.get("waiting", False))
+                    and int(loop.get("next_state", -1)) == 2
+                ) or int(loop.get("state", -1)) in {1, 3}
+                if pending:
+                    return {
+                        "recording": loop_index,
+                        "confirmed": False,
+                        "observed": True,
+                        "status": "pending",
+                        "pending": True,
+                        "error": "The record operation is waiting for a sync boundary.",
+                    }
+            if self._is_recording_or_pending(loop):
                 raise RuntimeError("The target loop already has a pending or active operation.")
             if settings["play_mode"] == "single":
                 result = self._enforce_single_playback(client, status, loop_index)
@@ -1094,7 +1326,21 @@ class LooperModeManager:
             settings = self._load_settings()
             status = self._client_status(client)
             loop = self._validate_loop(status, loop_index)
-            if self._has_pending_operation(loop) or self._is_recording_or_pending(loop):
+            if self._has_pending_operation(loop):
+                pending = (
+                    bool(loop.get("waiting", False))
+                    and int(loop.get("next_state", -1)) == 5
+                )
+                if pending:
+                    return {
+                        "overdubbing": loop_index,
+                        "confirmed": False,
+                        "observed": True,
+                        "status": "pending",
+                        "pending": True,
+                        "error": "The overdub operation is waiting for a sync boundary.",
+                    }
+            if self._is_recording_or_pending(loop):
                 raise RuntimeError("The target loop already has a pending or active operation.")
             if not bool(loop.get("has_loop", False)):
                 raise ValueError("Cannot overdub a loop without recorded audio.")

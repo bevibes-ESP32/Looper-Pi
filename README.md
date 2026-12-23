@@ -56,6 +56,9 @@ subdivisions par temps et l'accent du premier temps. Les réglages sont persist�
 dans `~/.config/looper-pi/metronome.json`. Le client possède une sortie
 stéréo propre vers `system:playback_1/2`; son échec ne prend pas le contrôle
 du transport.
+Deux profils originaux sont disponibles: Woodblock, par défaut, et Digital
+Beep. Ils sont synthétisés hors callback, normalisés et réutilisés sur les
+sorties stéréo; le profil choisi est persisté avec les autres réglages.
 La socket Unix est créée dans `$XDG_RUNTIME_DIR/looper-pi-metronome.sock`
 avec les permissions du compte opérateur. Le service utilisateur définit
 explicitement `XDG_RUNTIME_DIR=/run/user/%U`; le web utilise le même chemin.
@@ -80,6 +83,16 @@ permet de changer la source, `sync`, `playback_sync` et quantize par loop
 Stop du transport; elles peuvent suivre les positions JACK selon les réglages
 SooperLooper. Le service, les connexions audio et les réponses OSC restent à
 vérifier sur le Pi.
+
+Les paramètres natifs `mute_quantized` et `overdub_quantized` sont lus,
+persistés et modifiables par loop. Le réglage global `eighth_per_cycle` possède
+deux politiques: `Mesure JACK` calcule `2 × beats_per_bar`, tandis que
+`Personnalisé` conserve la valeur choisie. Une modification de signature
+pendante est appliquée à la mesure suivante sans écraser un cycle personnalisé.
+Play utilise `trigger` pour une loop arrêtée, `mute_off` pour une loop muette,
+`pause` pour une loop en pause et aucune commande pour une loop déjà active.
+Record et Overdub conservent les commandes OSC natives et affichent `pending`
+tant que SooperLooper attend une frontière de synchronisation.
 
 La page propose les modes Single/Multi, Phrase Change Immediate/Loop End et
 Loop Sync. Single garantit au plus une sortie de loop audible; Loop End reporte

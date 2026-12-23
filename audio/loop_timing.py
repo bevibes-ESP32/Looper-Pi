@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -75,6 +76,8 @@ class LoopTimingReference:
     reference_observed_at: float | None = None
     last_offset: float | None = None
     last_observed_at: float | None = None
+    drift_reference_offset: float | None = None
+    drift_reference_observed_at: float | None = None
     stable_since: float | None = None
     settings_changed_at: float | None = None
     phase_confirmed: bool = False
@@ -87,9 +90,11 @@ class LoopTimingTracker:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._references: dict[int, LoopTimingReference] = {}
+        self._lock = threading.RLock()
 
     def reset(self) -> None:
-        self._references.clear()
+        with self._lock:
+            self._references.clear()
 
     def analyze(
         self,
@@ -97,6 +102,16 @@ class LoopTimingTracker:
         transport: dict[str, object] | None,
         sync_source: object,
         now: float | None = None,
+    ) -> dict[str, object]:
+        with self._lock:
+            return self._analyze(loop, transport, sync_source, now)
+
+    def _analyze(
+        self,
+        loop: dict[str, object],
+        transport: dict[str, object] | None,
+        sync_source: object,
+        now: float | None,
     ) -> dict[str, object]:
         observed_at = self._clock() if now is None else now
         length = _finite_number(loop.get("loop_length"))
@@ -110,21 +125,31 @@ class LoopTimingTracker:
             or length <= 0.0
             or cycle_length <= 0.0
         ):
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "loop_length_unavailable")
         if not bool(loop.get("sync")):
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "sync_not_effective")
         if not bool(loop.get("playback_sync")):
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "playback_sync_not_effective")
         try:
             source = float(sync_source)
         except (TypeError, ValueError):
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "sync_source_unavailable")
         if source != -1.0:
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "sync_source_not_jack")
         if transport is None:
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "transport_bbt_unavailable")
         if not bool(transport.get("running", True)):
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "transport_stopped")
+        if isinstance(transport.get("pending"), dict):
+            self._reset_loop_reference(loop_index)
+            return _seconds_fallback(loop, "tempo_or_meter_pending")
 
         tempo = _finite_number(transport.get("tempo"))
         beats_per_bar = _finite_number(transport.get("beats_per_bar"))
@@ -148,14 +173,17 @@ class LoopTimingTracker:
             or beats_per_bar <= 0.0
             or ticks_per_beat <= 0.0
         ):
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "transport_bbt_unavailable")
         if abs(length - cycle_length) > max(0.02, cycle_length * 0.01):
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "cycle_length_mismatch")
 
         seconds_per_beat = 60.0 / tempo
         duration_beats = length / seconds_per_beat
         nearest_duration_beats = round(duration_beats)
         if abs(duration_beats - nearest_duration_beats) > BEAT_TOLERANCE:
+            self._reset_loop_reference(loop_index)
             return _seconds_fallback(loop, "duration_not_musical")
 
         absolute_beats = (
@@ -228,6 +256,8 @@ class LoopTimingTracker:
             reference.stable_since = observed_at
             reference.last_offset = current_offset
             reference.last_observed_at = observed_at
+            reference.drift_reference_offset = current_offset
+            reference.drift_reference_observed_at = observed_at
             reference.last_loop_position = position
             reference.phase_confirmed = False
             reference.drift_per_second = None
@@ -251,16 +281,23 @@ class LoopTimingTracker:
         )
         elapsed = 0.0
         drift = None
-        if reference.last_offset is not None and reference.last_observed_at is not None:
-            elapsed = observed_at - reference.last_observed_at
+        if (
+            reference.drift_reference_offset is not None
+            and reference.drift_reference_observed_at is not None
+        ):
+            elapsed = (
+                observed_at - reference.drift_reference_observed_at
+            )
             if elapsed >= MIN_DRIFT_OBSERVATION_SECONDS:
                 phase_delta = _phase_difference(
                     current_offset,
-                    reference.last_offset,
+                    reference.drift_reference_offset,
                     cycle_length,
                 )
                 drift = phase_delta / elapsed
                 reference.drift_per_second = drift
+                reference.drift_reference_offset = current_offset
+                reference.drift_reference_observed_at = observed_at
         reference.last_offset = current_offset
         reference.last_observed_at = observed_at
         reference.last_loop_position = position
@@ -269,6 +306,18 @@ class LoopTimingTracker:
             return _seconds_fallback(
                 loop,
                 "phase_lost",
+                phase_offset=relative_offset,
+                drift_per_second=drift,
+            )
+        if (
+            drift is not None
+            and abs(drift) >= 0.01
+            and elapsed >= MIN_DRIFT_OBSERVATION_SECONDS
+        ):
+            reference.phase_confirmed = False
+            return _seconds_fallback(
+                loop,
+                "phase_drift",
                 phase_offset=relative_offset,
                 drift_per_second=drift,
             )
@@ -281,12 +330,6 @@ class LoopTimingTracker:
         if (
             abs(relative_offset) <= phase_tolerance
             and stable_elapsed >= MIN_PHASE_STABLE_SECONDS
-        ):
-            reference.phase_confirmed = True
-        elif (
-            drift is not None
-            and abs(drift) >= 0.01
-            and elapsed >= MIN_DRIFT_OBSERVATION_SECONDS
         ):
             reference.phase_confirmed = True
         if not reference.phase_confirmed:
@@ -519,6 +562,11 @@ class LoopTimingTracker:
         )
         return None
 
+    def _reset_loop_reference(self, loop_index: int) -> None:
+        reference = self._references.get(loop_index)
+        if reference is not None:
+            self._reset_reference(reference)
+
     @staticmethod
     def _update_reference_metadata(
         reference: LoopTimingReference,
@@ -550,6 +598,8 @@ class LoopTimingTracker:
         reference.reference_observed_at = None
         reference.last_offset = None
         reference.last_observed_at = None
+        reference.drift_reference_offset = None
+        reference.drift_reference_observed_at = None
         reference.stable_since = None
         reference.phase_confirmed = False
         reference.drift_per_second = None

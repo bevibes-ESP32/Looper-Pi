@@ -5,6 +5,7 @@ from metronome_protocol import (
     MetronomeSettings,
     MetronomeValidationError,
 )
+from sooperlooper_control import load_sooperlooper_settings
 from transport_client import TransportClientError, request_transport
 from transport_protocol import (
     TransportValidationError,
@@ -26,11 +27,23 @@ def _strict_choice(raw: str, allowed: set[str], name: str) -> str:
     return raw
 
 
+def _optional_field(
+    form: dict[str, list[str]],
+    name: str,
+    default: str,
+) -> str:
+    values = form.get(name, [default])
+    if len(values) != 1:
+        raise ValueError(f"Expected exactly one {name} field.")
+    return values[0]
+
+
 def handle_post(
     handler: object,
     path: str,
     transport_request=request_transport,
     metronome_request=request_metronome,
+    looper_manager=None,
 ) -> bool:
     if path not in {
         "/transport/play",
@@ -61,11 +74,17 @@ def handle_post(
                 {"1", "2", "4"},
                 "Metronome subdivision",
             )
+            sound = _strict_choice(
+                _optional_field(form, "sound", "woodblock"),
+                {"woodblock", "digital_beep"},
+                "Metronome sound",
+            )
             settings = MetronomeSettings.create(
                 enabled == "1",
                 _field(form, "volume"),
                 int(subdivision),
                 accent_first == "1",
+                sound,
             )
             result = metronome_request(
                 "set_settings",
@@ -73,11 +92,18 @@ def handle_post(
                 volume=settings.volume,
                 subdivision=settings.subdivision,
                 accent_first=settings.accent_first,
+                sound=settings.sound,
             )
         elif path == "/transport/settings":
             tempo = validate_tempo(_field(form, "tempo"))
             meter = validate_meter(_field(form, "meter"))
             result = transport_request("set_settings", tempo=tempo, meter=meter)
+            if looper_manager is not None:
+                settings = load_sooperlooper_settings()
+                if settings["cycle_mode"] == "measure":
+                    result["cycle_policy"] = looper_manager.set_cycle_policy(
+                        "measure"
+                    )
         else:
             command = "play" if path == "/transport/play" else "stop"
             result = transport_request(command)

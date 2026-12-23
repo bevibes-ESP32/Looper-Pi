@@ -1,4 +1,5 @@
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -135,6 +136,16 @@ class LoopTimingTests(unittest.TestCase):
         self.assertEqual(result["mode"], "seconds")
         self.assertEqual(result["fallback_reason"], "transport_bbt_unavailable")
 
+    def test_bbt_loss_invalidates_the_existing_reference(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(), transport(), -1.0, now=0.0)
+        tracker.analyze(loop(), transport(), -1.0, now=1.0)
+        lost = tracker.analyze(loop(), None, -1.0, now=2.0)
+        restored = tracker.analyze(loop(), transport(), -1.0, now=3.0)
+
+        self.assertEqual(lost["fallback_reason"], "transport_bbt_unavailable")
+        self.assertEqual(restored["fallback_reason"], "phase_initializing")
+
     def test_stopped_transport_is_distinguished_from_missing_bbt(self):
         tracker = self.make_tracker()
         result = tracker.analyze(
@@ -146,7 +157,21 @@ class LoopTimingTests(unittest.TestCase):
 
         self.assertEqual(result["fallback_reason"], "transport_stopped")
 
-    def test_progressive_drift_is_reported_without_phase_loss(self):
+    def test_pending_meter_change_invalidates_the_reference(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(), transport(), -1.0, now=0.0)
+        result = tracker.analyze(
+            loop(),
+            transport() | {
+                "pending": {"meter": "3/4", "target_bar": 2}
+            },
+            -1.0,
+            now=1.0,
+        )
+
+        self.assertEqual(result["fallback_reason"], "tempo_or_meter_pending")
+
+    def test_progressive_drift_prevents_musical_confirmation(self):
         tracker = self.make_tracker()
         tracker.analyze(loop(position=0.0), transport(), -1.0, now=0.0)
         result = tracker.analyze(
@@ -156,7 +181,8 @@ class LoopTimingTests(unittest.TestCase):
             now=1.0,
         )
 
-        self.assertEqual(result["mode"], "musical")
+        self.assertEqual(result["mode"], "seconds")
+        self.assertEqual(result["fallback_reason"], "phase_drift")
         self.assertAlmostEqual(result["drift_per_second"], 0.1)
 
     def test_drift_requires_a_minimum_observation_period(self):
@@ -171,6 +197,26 @@ class LoopTimingTests(unittest.TestCase):
 
         self.assertEqual(result["mode"], "seconds")
         self.assertIsNone(result.get("drift_per_second"))
+
+    def test_drift_window_works_with_frequent_polling(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(position=0.0), transport(), -1.0, now=0.0)
+        for sample in range(1, 10):
+            tracker.analyze(
+                loop(position=sample * 0.01),
+                transport(),
+                -1.0,
+                now=sample * 0.1,
+            )
+        result = tracker.analyze(
+            loop(position=0.1),
+            transport(),
+            -1.0,
+            now=1.0,
+        )
+
+        self.assertEqual(result["fallback_reason"], "phase_drift")
+        self.assertAlmostEqual(result["drift_per_second"], 0.1)
 
     def test_cyclic_phase_difference_wraps_at_half_cycle(self):
         self.assertAlmostEqual(
@@ -269,6 +315,37 @@ class LoopTimingTests(unittest.TestCase):
             ["musical", "musical", "seconds", "musical"],
         )
         self.assertEqual(results[1]["duration_bars"], 2)
+
+    def test_concurrent_web_status_updates_are_serialized(self):
+        tracker = loop_timing.LoopTimingTracker()
+        barrier = threading.Barrier(5)
+        failures = []
+
+        def worker(index):
+            try:
+                barrier.wait(timeout=2)
+                for _ in range(20):
+                    tracker.analyze(
+                        loop(index=index),
+                        transport(),
+                        -1.0,
+                        now=0.0,
+                    )
+            except Exception as exc:
+                failures.append(exc)
+
+        threads = [
+            threading.Thread(target=worker, args=(index,))
+            for index in range(4)
+        ]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=2)
+        for thread in threads:
+            thread.join(timeout=3)
+
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(failures, [])
 
 
 if __name__ == "__main__":

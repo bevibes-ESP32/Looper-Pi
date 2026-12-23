@@ -1588,6 +1588,11 @@ def render_page(
 <option value="2">Croches · 2 par temps</option>
 <option value="4">Doubles croches · 4 par temps</option>
 </select>
+<label for="metronome-sound">Son du métronome</label>
+<select id="metronome-sound">
+<option value="woodblock" selected>Woodblock</option>
+<option value="digital_beep">Digital Beep</option>
+</select>
 <label><input id="metronome-accent" type="checkbox" checked> Accentuer le premier temps</label>
 </div>
 </details>
@@ -1628,6 +1633,14 @@ def render_page(
 <option value="-1">JACK transport</option>
 <option value="0">Aucune</option>
 </select>
+<label for="sooperlooper-cycle-mode">Cycle Quantize</label>
+<select id="sooperlooper-cycle-mode">
+<option value="measure">Mesure JACK</option>
+<option value="custom">Personnalisé</option>
+</select>
+<label for="sooperlooper-eighth-per-cycle">Croches par cycle</label>
+<input id="sooperlooper-eighth-per-cycle" type="number" min="1" max="2048" step="1" value="8">
+<small id="sooperlooper-cycle-status" aria-live="polite">Cycle SooperLooper en attente.</small>
 </div>
 <div class="looper-grid">
 {"".join(f'''<article class="looper-track" data-loop="{index}">
@@ -1638,6 +1651,8 @@ def render_page(
 <label><input id="loop-{index}-playback-sync" type="checkbox" data-loop-playback-sync> Playback sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Playback Sync" data-help="Réaligne automatiquement la lecture de cette boucle sur la source de synchronisation.">ⓘ</span></label>
 <label><input id="loop-{index}-round" type="checkbox" data-loop-round> Round <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Round" data-help="Prolonge l’enregistrement jusqu’au prochain point de synchronisation après la demande d’arrêt.">ⓘ</span></label>
 <label><input id="loop-{index}-relative-sync" type="checkbox" data-loop-relative-sync> Relative sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Relative Sync" data-help="Permet de commencer immédiatement tout en conservant une durée de boucle alignée sur la source.">ⓘ</span></label>
+<label><input id="loop-{index}-mute-quantized" type="checkbox" data-loop-mute-quantized> Mute quantifié</label>
+<label><input id="loop-{index}-overdub-quantized" type="checkbox" data-loop-overdub-quantized> Overdub quantifié</label>
 <label for="loop-{index}-quantize">Quantize <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Quantize" data-help="Définit les points de synchronisation utilisés pour démarrer et terminer les opérations sur cette piste.">ⓘ</span></label>
 <select id="loop-{index}-quantize" data-loop-quantize>
 <option value="0">Off</option>
@@ -1870,6 +1885,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             path,
             request_transport,
             request_metronome,
+            LOOPER_MODE_MANAGER,
         ):
             return
         if handle_audio_post(
