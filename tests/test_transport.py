@@ -45,6 +45,7 @@ class TransportProtocolTests(unittest.TestCase):
         clock.timebase_callback(0, 0, position, True)
 
         self.assertEqual((position.bar, position.beat, position.tick), (2, 1, 0))
+        self.assertEqual(position.tick_double, 0.0)
         self.assertEqual(position.bar_start_tick, 7680)
         self.assertEqual(position.valid, 16)
 
@@ -65,6 +66,7 @@ class TransportProtocolTests(unittest.TestCase):
         self.assertEqual((position.bar, position.beat), (2, 1))
         self.assertEqual(position.beats_per_bar, 3.0)
         self.assertEqual(position.beats_per_minute, 90.0)
+        self.assertEqual(position.tick_double, 0.0)
         self.assertEqual(clock.active_settings.meter, "3/4")
         self.assertIsNone(clock.pending_settings)
 
@@ -158,6 +160,9 @@ class TransportProtocolTests(unittest.TestCase):
 
         self.assertEqual(result["bar"], 2)
         self.assertEqual(result["subdivisions"], 8)
+        self.assertEqual(result["beat_type"], 4)
+        self.assertEqual(result["beats_per_minute"], 120.0)
+        self.assertEqual(result["frame"], 0)
         self.assertAlmostEqual(result["progress"], 0.375)
         self.assertTrue(result["running"])
 

@@ -9,6 +9,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+Environment=XDG_RUNTIME_DIR=/run/user/%U
 ExecStart=/usr/bin/python3 %h/.local/share/looper-pi/audio/metronome.py
 Restart=on-failure
 RestartSec=3

@@ -176,6 +176,7 @@ class TransportClock:
             position.bar = bar_index + 1
             position.beat = beat_index + 1
             position.tick = int(self._tick)
+            position.tick_double = self._tick
             position.bar_start_tick = (
                 bar_index * beats_per_bar * TICKS_PER_BEAT_INT
             )
@@ -213,6 +214,7 @@ class TransportClock:
                     position.beats_per_minute = pending.settings.tempo
 
         position.tick = int(self._tick)
+        position.tick_double = self._tick
 
 
 class TransportCoordinator:
@@ -391,11 +393,14 @@ class TransportCoordinator:
             "bar": int(position["bar"]),
             "beat": beat,
             "tick": tick,
+            "frame": int(position["frame"]),
             "ticks_per_beat": ticks_per_beat,
             "progress": progress,
             "tempo": clock.active_settings.tempo,
             "meter": clock.active_settings.meter,
             "beats_per_bar": beats_per_bar,
+            "beat_type": clock.active_settings.beat_type,
+            "beats_per_minute": float(position["beats_per_minute"]),
             "subdivisions": beats_per_bar * 2,
         }
         if pending:

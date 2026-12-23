@@ -56,6 +56,11 @@ subdivisions par temps et l'accent du premier temps. Les réglages sont persist�
 dans `~/.config/looper-pi/metronome.json`. Le client possède une sortie
 stéréo propre vers `system:playback_1/2`; son échec ne prend pas le contrôle
 du transport.
+La socket Unix est créée dans `$XDG_RUNTIME_DIR/looper-pi-metronome.sock`
+avec les permissions du compte opérateur. Le service utilisateur définit
+explicitement `XDG_RUNTIME_DIR=/run/user/%U`; le web utilise le même chemin.
+Le client distingue socket absente, connexion refusée, timeout et réponse
+invalide, puis réessaie raisonnablement pendant un démarrage différé.
 
 SooperLooper est installé depuis APT lorsqu'un paquet est disponible. Si la
 distribution n'en fournit pas, l'installeur construit le paquet Debian
@@ -112,6 +117,11 @@ réglages d'opération mais ne déclenchent pas seuls l'affichage musical.
 Le diagnostic expose le tempo, la mesure, le temps, le tick, l'offset observé
 entre la boucle et JACK et une dérive indicative; il ne présente pas une
 synchronisation comme correcte lorsque la phase ne concorde pas.
+La phase est confirmée à partir d'une référence observée pour chaque boucle:
+une phase initiale non nulle est acceptée lorsqu'elle reste stable, tandis
+qu'un changement de source, de tempo/signature, de transport ou de boucle
+invalide la référence. La dérive est calculée sur une différence de phase
+cyclique après une période d'observation minimale.
 
 Le Stop de piste utilise la commande OSC SooperLooper `pause`, distincte de
 Mute. Le gestionnaire `looper_mode_manager.py` centralise les transitions

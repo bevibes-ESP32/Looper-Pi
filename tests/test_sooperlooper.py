@@ -781,6 +781,8 @@ class SooperLooperWebTests(unittest.TestCase):
             (ROOT / "web" / "web.py").read_text(encoding="utf-8"),
         )
         self.assertIn("timing.mode === \"musical\"", script)
+        self.assertIn("timing.drift_per_second", script)
+        self.assertNotIn("loopOffsetHistory", script)
 
     def test_loop_sync_route_preserves_and_restores_individual_sync_values(self):
         status = {
@@ -966,6 +968,7 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertEqual(result["selected_loop"], 2)
 
     def test_status_endpoint_adds_observed_musical_timing(self):
+        import routes.status_routes as status_routes
         status = {
             "loop_count": 4,
             "version": "1.7.8",
@@ -999,7 +1002,9 @@ class SooperLooperWebTests(unittest.TestCase):
             "bar": 1,
             "beat": 1,
             "tick": 0,
+            "frame": 0,
         }
+        status_routes.LOOP_TIMING_TRACKER.reset()
         with (
             mock.patch.object(
                 web.SooperLooperClient,
@@ -1011,7 +1016,17 @@ class SooperLooperWebTests(unittest.TestCase):
                 "request_transport",
                 return_value=transport,
             ),
+            mock.patch.object(
+                status_routes.LOOP_TIMING_TRACKER,
+                "_clock",
+                side_effect=[0.0, 1.0],
+            ),
         ):
+            with urlopen(
+                f"{self.base_url}/sooperlooper/status",
+                timeout=2,
+            ) as response:
+                initial = json.load(response)
             with urlopen(
                 f"{self.base_url}/sooperlooper/status",
                 timeout=2,
@@ -1019,6 +1034,10 @@ class SooperLooperWebTests(unittest.TestCase):
                 result = json.load(response)
 
         self.assertEqual(result["transport"], transport)
+        self.assertEqual(
+            initial["loops"][0]["timing"]["fallback_reason"],
+            "phase_initializing",
+        )
         self.assertEqual(result["loops"][0]["timing"]["mode"], "musical")
         self.assertEqual(result["loops"][0]["timing"]["duration_bars"], 1)
         self.assertEqual(

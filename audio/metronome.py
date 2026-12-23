@@ -52,6 +52,7 @@ class MetronomeEngine:
         self._last_beat_type = 0.0
         self._last_transport_state = -1
         self._last_click = "none"
+        self._last_frame = -1
 
     def _make_click(self, frequency: float) -> array:
         sample_count = max(1, int(self._sample_rate * CLICK_DURATION_SECONDS))
@@ -86,10 +87,22 @@ class MetronomeEngine:
         self._zero(output_1, output_2, nframes)
         settings = self._settings
         if (
+            transport_state == rolling_state
+            and bool(int(position.valid) & position_bbt)
+        ):
+            self._last_transport_state = transport_state
+            self._last_bar = int(position.bar)
+            self._last_beat = int(position.beat)
+            self._last_tick = int(position.tick)
+            self._last_tempo = float(position.beats_per_minute)
+            self._last_beats_per_bar = float(position.beats_per_bar)
+            self._last_beat_type = float(position.beat_type)
+        if (
             not settings.enabled
             or transport_state != rolling_state
             or not bool(int(position.valid) & position_bbt)
         ):
+            self._last_frame = -1
             return
 
         frame_rate = self._sample_rate
@@ -108,11 +121,18 @@ class MetronomeEngine:
         ):
             return
 
+        frame = int(position.frame)
+        if frame == self._last_frame:
+            return
+        self._last_frame = frame
         bar = int(position.bar)
         beat = int(position.beat)
-        tick = int(position.tick)
+        tick_double = float(position.tick_double)
+        if not math.isfinite(tick_double):
+            tick_double = float(position.tick)
+        tick = int(tick_double)
         bar_ticks = beats_per_bar * ticks_per_beat
-        current_tick = (beat - 1) * ticks_per_beat + tick
+        current_tick = (beat - 1) * ticks_per_beat + tick_double
         interval_ticks = ticks_per_beat / settings.subdivision
         next_tick = current_tick
         remainder = current_tick % interval_ticks
@@ -123,7 +143,7 @@ class MetronomeEngine:
         frames_to_next = (next_tick - current_tick) * frames_per_tick
         volume = settings.volume
         while frames_to_next < nframes:
-            event_frame = int(frames_to_next)
+            event_frame = int(frames_to_next + 0.5)
             event_tick = next_tick
             if event_tick >= bar_ticks:
                 event_tick = 0.0
@@ -147,13 +167,6 @@ class MetronomeEngine:
             next_tick += interval_ticks
             frames_to_next += interval_ticks * frames_per_tick
 
-        self._last_transport_state = transport_state
-        self._last_bar = bar
-        self._last_beat = beat
-        self._last_tick = tick
-        self._last_tempo = tempo
-        self._last_beats_per_bar = beats_per_bar
-        self._last_beat_type = float(position.beat_type)
 
     def status(self) -> dict[str, object]:
         return {
@@ -193,6 +206,10 @@ class MetronomeJackClient:
         self._position_pointer = ctypes.pointer(self._position)
         self._frame_rate = 0.0
         self._last_error = "Connexion JACK métronome en attente."
+        self._callback_error = False
+        self._last_callback_state = -1
+        self._last_callback_valid = 0
+        self._last_callback_frame = -1
 
     def connect(self) -> None:
         client = self._jack.Client(
@@ -202,8 +219,8 @@ class MetronomeJackClient:
         try:
             client.set_shutdown_callback(self._jack_shutdown)
             client.set_process_callback(self._process)
-            client.register_port("out_1", self._jack.IS_AUDIO_OUTPUT)
-            client.register_port("out_2", self._jack.IS_AUDIO_OUTPUT)
+            client.outports.register("out_1")
+            client.outports.register("out_2")
             transport_api = JackTransportAPI(self._jack, client)
             engine = MetronomeEngine(self._settings, float(client.samplerate))
             self._client = client
@@ -211,8 +228,7 @@ class MetronomeJackClient:
             self._engine = engine
             self._frame_rate = float(client.samplerate)
             client.activate()
-            client.connect("LooperPiMetronome:out_1", "system:playback_1")
-            client.connect("LooperPiMetronome:out_2", "system:playback_2")
+            self._connect_output_ports(client)
             self._shutdown_event.clear()
             self._last_error = ""
         except (OSError, RuntimeError, self._jack.JackError):
@@ -223,6 +239,23 @@ class MetronomeJackClient:
             self._engine = None
             raise
 
+    def _connect_output_ports(self, client: Any) -> None:
+        destinations = (
+            ("system:playback_1", 0),
+            ("system:playback_2", 1),
+        )
+        for attempt in range(30):
+            try:
+                for destination, port_index in destinations:
+                    port = client.outports[port_index]
+                    if not port.is_connected_to(destination):
+                        client.connect(port, destination)
+                return
+            except (OSError, RuntimeError, self._jack.JackError):
+                if attempt + 1 == 30:
+                    raise
+                time.sleep(0.1)
+
     def _jack_shutdown(self, status: object, reason: str) -> None:
         self._shutdown_event.set()
 
@@ -232,13 +265,16 @@ class MetronomeJackClient:
         transport_api = self._transport_api
         if client is None or engine is None or transport_api is None:
             return
-        output_1 = client.outports[0].get_buffer(nframes)
-        output_2 = client.outports[1].get_buffer(nframes)
+        output_1 = memoryview(client.outports[0].get_buffer()).cast("f")
+        output_2 = memoryview(client.outports[1].get_buffer()).cast("f")
         try:
             state = transport_api.query_state_into(
                 self._position,
                 self._position_pointer,
             )
+            self._last_callback_state = state
+            self._last_callback_valid = int(self._position.valid)
+            self._last_callback_frame = int(self._position.frame)
             engine.render_block(
                 nframes,
                 self._position,
@@ -249,6 +285,7 @@ class MetronomeJackClient:
                 output_2,
             )
         except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
+            self._callback_error = True
             engine._zero(output_1, output_2, nframes)
 
     def disconnect(self) -> None:
@@ -279,6 +316,10 @@ class MetronomeJackClient:
                 "status": "active",
                 "connected": True,
                 "transport_running": result["transport_state"] == self._jack.ROLLING,
+                "callback_error": self._callback_error,
+                "callback_state": self._last_callback_state,
+                "callback_valid": self._last_callback_valid,
+                "callback_frame": self._last_callback_frame,
             }
         )
         return result

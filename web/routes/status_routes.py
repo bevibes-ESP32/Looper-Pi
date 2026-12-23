@@ -10,6 +10,9 @@ from sooperlooper_control import SooperLooperClient, SooperLooperError
 from transport_client import TransportClientError, request_transport
 
 
+LOOP_TIMING_TRACKER = loop_timing.LoopTimingTracker()
+
+
 def handle_status_get(
     handler: object,
     path: str,
@@ -41,7 +44,7 @@ def handle_status_get(
                     status.get("loops", [])
                 )
                 for loop in loops:
-                    loop["timing"] = loop_timing.analyze_loop_timing(
+                    loop["timing"] = LOOP_TIMING_TRACKER.analyze(
                         loop,
                         transport_status,
                         status.get("sync_source"),

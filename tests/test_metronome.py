@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "audio"))
 
 import metronome
+import metronome_client
 import metronome_protocol
 
 
@@ -20,6 +21,8 @@ def position(
     bar=1,
     beat=1,
     tick=0,
+    tick_double=None,
+    frame=0,
     tempo=120.0,
     beats_per_bar=4.0,
     beat_type=4.0,
@@ -30,6 +33,8 @@ def position(
         bar=bar,
         beat=beat,
         tick=tick,
+        tick_double=float(tick if tick_double is None else tick_double),
+        frame=frame,
         beats_per_minute=tempo,
         beats_per_bar=beats_per_bar,
         beat_type=beat_type,
@@ -110,6 +115,27 @@ class MetronomeEngineTests(unittest.TestCase):
             0.0,
         )
 
+    def test_fractional_tick_and_block_boundary_position_are_used(self):
+        engine = self.make_engine()
+        output, _ = self.render(
+            engine,
+            8,
+            position(tick=1919, tick_double=1919.5),
+        )
+
+        self.assertGreater(
+            max(abs(value) for value in output[6:8]),
+            0.0,
+        )
+
+    def test_same_transport_frame_does_not_duplicate_a_click(self):
+        engine = self.make_engine()
+        first, _ = self.render(engine, 100, position(frame=10))
+        duplicate, _ = self.render(engine, 100, position(frame=10))
+
+        self.assertGreater(max(abs(value) for value in first), 0.0)
+        self.assertTrue(all(value == 0.0 for value in duplicate))
+
     def test_meter_change_updates_the_reported_bar_signature(self):
         engine = self.make_engine()
         self.render(
@@ -137,6 +163,8 @@ class MetronomeEngineTests(unittest.TestCase):
         )
         disabled, _ = self.render(engine, 100, position())
         self.assertTrue(all(value == 0.0 for value in disabled))
+        self.assertEqual(engine.status()["transport_state"], 1)
+        self.assertEqual(engine.status()["bar"], 1)
 
     def test_transport_stop_then_resume_restarts_click_scheduling(self):
         engine = self.make_engine()
@@ -185,16 +213,37 @@ class MetronomeProtocolTests(unittest.TestCase):
 class MetronomeJackClientTests(unittest.TestCase):
     def test_client_uses_its_own_jack_client_without_registering_timebase(self):
         class FakePort:
-            def get_buffer(self, nframes):
-                return array("f", [0.0]) * nframes
+            def __init__(self, name):
+                self.name = name
+
+            def get_buffer(self):
+                nframes = 256
+                return bytearray((array("f", [0.0]) * nframes).tobytes())
+
+            def is_connected_to(self, destination):
+                return False
 
         class FakeClient:
             samplerate = 48000
-            outports = [FakePort(), FakePort()]
 
             def __init__(self):
                 self.process_callback = None
                 self.connected = []
+                self.outports = self.FakeOutPorts(
+                    [
+                        FakePort("LooperPiMetronome:out_1"),
+                        FakePort("LooperPiMetronome:out_2"),
+                    ],
+                    self.register_port,
+                )
+
+            class FakeOutPorts(list):
+                def __init__(self, ports, register_callback):
+                    super().__init__(ports)
+                    self.register_callback = register_callback
+
+                def register(self, name, direction=None):
+                    self.register_callback(name, direction)
 
             def set_shutdown_callback(self, callback):
                 self.shutdown_callback = callback
@@ -202,14 +251,15 @@ class MetronomeJackClientTests(unittest.TestCase):
             def set_process_callback(self, callback):
                 self.process_callback = callback
 
-            def register_port(self, name, direction):
+            def register_port(self, name, direction=None):
                 self.registered = getattr(self, "registered", []) + [name]
 
             def activate(self):
                 self.activated = True
 
             def connect(self, source, destination):
-                self.connected.append((source, destination))
+                source_name = getattr(source, "name", source)
+                self.connected.append((source_name, destination))
 
             def deactivate(self, ignore_errors=False):
                 self.deactivated = True
@@ -262,6 +312,169 @@ class MetronomeJackClientTests(unittest.TestCase):
         client.disconnect()
         self.assertTrue(fake_client.deactivated)
         self.assertTrue(fake_client.closed)
+
+
+class MetronomeClientErrorTests(unittest.TestCase):
+    class FakeConnection:
+        def __init__(self, response=b'{"ok":true,"status":"active"}\n'):
+            self.response = response
+            self.sent = b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exception_type, exception, traceback):
+            return False
+
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def connect(self, path):
+            self.path = path
+
+        def sendall(self, data):
+            self.sent = data
+
+        def recv(self, size):
+            value = self.response[:size]
+            self.response = self.response[size:]
+            return value
+
+    def test_socket_missing_retries_then_reports_the_exact_cause(self):
+        with (
+            mock.patch.object(
+                metronome_client,
+                "metronome_socket_path",
+                return_value=Path("/run/user/1000/looper-pi-metronome.sock"),
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "socket",
+                side_effect=FileNotFoundError("missing"),
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "AF_UNIX",
+                1,
+                create=True,
+            ),
+            mock.patch.object(metronome_client.time, "sleep"),
+        ):
+            with self.assertRaises(metronome_client.MetronomeSocketMissingError):
+                metronome_client.request_metronome("status")
+
+    def test_delayed_service_start_succeeds_after_a_missing_socket(self):
+        connection = self.FakeConnection()
+        with (
+            mock.patch.object(
+                metronome_client,
+                "metronome_socket_path",
+                return_value=Path("/run/user/1000/looper-pi-metronome.sock"),
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "socket",
+                side_effect=[FileNotFoundError("missing"), connection],
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "AF_UNIX",
+                1,
+                create=True,
+            ),
+            mock.patch.object(metronome_client.time, "sleep"),
+        ):
+            result = metronome_client.request_metronome("status")
+
+        self.assertEqual(result["status"], "active")
+
+    def test_restarted_service_succeeds_after_a_refused_socket(self):
+        connection = self.FakeConnection()
+        with (
+            mock.patch.object(
+                metronome_client,
+                "metronome_socket_path",
+                return_value=Path("/run/user/1000/looper-pi-metronome.sock"),
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "socket",
+                side_effect=[
+                    ConnectionRefusedError("stale"),
+                    connection,
+                ],
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "AF_UNIX",
+                1,
+                create=True,
+            ),
+            mock.patch.object(metronome_client.time, "sleep"),
+        ):
+            result = metronome_client.request_metronome("status")
+
+        self.assertEqual(result["status"], "active")
+
+    def test_refused_timeout_and_invalid_response_are_distinguished(self):
+        cases = [
+            (
+                ConnectionRefusedError("refused"),
+                metronome_client.MetronomeConnectionRefusedError,
+            ),
+            (
+                metronome_client.socket.timeout("timeout"),
+                metronome_client.MetronomeTimeoutError,
+            ),
+            (
+                PermissionError("permission denied"),
+                metronome_client.MetronomeClientError,
+            ),
+        ]
+        for error, exception_type in cases:
+            with self.subTest(exception=exception_type.__name__):
+                with (
+                    mock.patch.object(
+                        metronome_client,
+                        "metronome_socket_path",
+                        return_value=Path("/run/user/1000/looper-pi-metronome.sock"),
+                    ),
+                    mock.patch.object(
+                        metronome_client.socket,
+                        "socket",
+                        side_effect=error,
+                    ),
+                    mock.patch.object(
+                        metronome_client.socket,
+                        "AF_UNIX",
+                        1,
+                        create=True,
+                    ),
+                    mock.patch.object(metronome_client.time, "sleep"),
+                ):
+                    with self.assertRaises(exception_type):
+                        metronome_client.request_metronome("status")
+
+        with (
+            mock.patch.object(
+                metronome_client,
+                "metronome_socket_path",
+                return_value=Path("/run/user/1000/looper-pi-metronome.sock"),
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "socket",
+                return_value=self.FakeConnection(b"not-json\n"),
+            ),
+            mock.patch.object(
+                metronome_client.socket,
+                "AF_UNIX",
+                1,
+                create=True,
+            ),
+        ):
+            with self.assertRaises(metronome_client.MetronomeInvalidResponseError):
+                metronome_client.request_metronome("status")
 
 
 class MetronomeServiceTests(unittest.TestCase):

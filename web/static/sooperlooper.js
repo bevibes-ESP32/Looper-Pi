@@ -13,7 +13,6 @@
     let commandMessageUntil = 0;
     let commandsInFlight = 0;
     let lastTransitionStatusSeen = null;
-    const loopOffsetHistory = new Map();
 
     const stateLabels = {
         0: "Arrêté",
@@ -285,29 +284,11 @@
                         offsetText =
                             ` · Offset JACK ${Math.round(phaseOffset * 1000)} ms`;
                     }
-                    let driftText = "";
-                    const now = Date.now();
-                    const previous = loopOffsetHistory.get(index);
-                    if (
-                        Number.isFinite(phaseOffset)
-                        && previous
-                        && now > previous.time
-                    ) {
-                        const driftMsPerSecond =
-                            (phaseOffset - previous.offset)
-                            * 1000
-                            / ((now - previous.time) / 1000);
-                        if (Math.abs(driftMsPerSecond) > 0.5) {
-                            driftText =
-                                ` · Dérive indicative ${driftMsPerSecond.toFixed(1)} ms/s`;
-                        }
-                    }
-                    if (Number.isFinite(phaseOffset)) {
-                        loopOffsetHistory.set(index, {
-                            offset: phaseOffset,
-                            time: now,
-                        });
-                    }
+                    const driftPerSecond = Number(timing.drift_per_second);
+                    const driftText = Number.isFinite(driftPerSecond)
+                        && Math.abs(driftPerSecond) >= 0.0005
+                        ? ` · Dérive indicative ${(driftPerSecond * 1000).toFixed(1)} ms/s`
+                        : "";
                     diagnostic.textContent =
                         `${syncText} · ${playbackText} · ${quantizeText}`
                         + ` · ${timingText}${offsetText}${driftText}`;

@@ -11,20 +11,25 @@ import loop_timing
 
 def loop(
     *,
+    index=0,
     sync=True,
     playback_sync=True,
     length=2.5,
     position=0.0,
     cycle=2.5,
+    state=4,
+    waiting=False,
 ):
     return {
-        "index": 0,
+        "index": index,
         "sync": sync,
         "playback_sync": playback_sync,
         "loop_length": length,
         "loop_position": position,
         "cycle_len": cycle,
         "has_loop": True,
+        "state": state,
+        "waiting": waiting,
     }
 
 
@@ -33,110 +38,229 @@ def transport(
     tempo=120.0,
     beats_per_bar=4.0,
     beat_type=4.0,
+    meter="4/4",
     bar=1,
     beat=1,
     tick=0,
+    frame=0,
+    running=True,
+    state="rolling",
 ):
     return {
         "tempo": tempo,
         "beats_per_bar": beats_per_bar,
         "beat_type": beat_type,
+        "meter": meter,
         "ticks_per_beat": 1920.0,
         "bar": bar,
         "beat": beat,
         "tick": tick,
+        "frame": frame,
+        "running": running,
+        "state": state,
     }
 
 
 class LoopTimingTests(unittest.TestCase):
+    def make_tracker(self):
+        return loop_timing.LoopTimingTracker()
+
     def test_free_loop_uses_seconds_fallback(self):
-        result = loop_timing.analyze_loop_timing(
+        tracker = self.make_tracker()
+        result = tracker.analyze(
             loop(sync=True, playback_sync=False),
             transport(),
             -1.0,
+            now=0.0,
         )
 
         self.assertEqual(result["mode"], "seconds")
         self.assertFalse(result["musical_sync"])
         self.assertEqual(result["fallback_reason"], "playback_sync_not_effective")
 
-    def test_effective_sync_displays_musical_duration_and_position(self):
-        result = loop_timing.analyze_loop_timing(
-            loop(position=0.0),
+    def test_sync_disabled_uses_seconds_fallback(self):
+        tracker = self.make_tracker()
+        result = tracker.analyze(
+            loop(sync=False, playback_sync=True),
             transport(),
             -1.0,
+            now=0.0,
         )
 
-        self.assertEqual(result["mode"], "musical")
-        self.assertTrue(result["musical_sync"])
-        self.assertEqual(result["duration_beats"], 5)
-        self.assertEqual(result["duration_bars"], 1)
-        self.assertEqual(result["duration_remainder_beats"], 1)
-        self.assertEqual(result["position_bar"], 1)
-        self.assertEqual(result["position_beat"], 1)
+        self.assertEqual(result["fallback_reason"], "sync_not_effective")
 
-    def test_quantize_without_playback_sync_does_not_force_musical_mode(self):
-        result = loop_timing.analyze_loop_timing(
-            loop(sync=True, playback_sync=False),
-            transport(),
-            -1.0,
-        )
-
-        self.assertEqual(result["mode"], "seconds")
-
-    def test_phase_mismatch_falls_back_to_seconds(self):
-        result = loop_timing.analyze_loop_timing(
+    def test_initial_nonzero_phase_is_rebased_and_confirmed_when_stable(self):
+        tracker = self.make_tracker()
+        initial = tracker.analyze(
             loop(position=1.0),
             transport(),
             -1.0,
+            now=0.0,
+        )
+        stable = tracker.analyze(
+            loop(position=1.0),
+            transport(),
+            -1.0,
+            now=1.0,
+        )
+
+        self.assertEqual(initial["fallback_reason"], "phase_initializing")
+        self.assertAlmostEqual(initial["phase_offset_seconds"], 1.0)
+        self.assertEqual(stable["mode"], "musical")
+        self.assertTrue(stable["phase_confirmed"])
+        self.assertAlmostEqual(stable["phase_offset_seconds"], 0.0)
+
+    def test_source_midi_internal_and_none_do_not_use_jack_phase(self):
+        tracker = self.make_tracker()
+        for source in (-3.0, -2.0, 0.0):
+            with self.subTest(source=source):
+                result = tracker.analyze(
+                    loop(),
+                    transport(),
+                    source,
+                    now=0.0,
+                )
+                self.assertEqual(result["mode"], "seconds")
+                self.assertEqual(result["fallback_reason"], "sync_source_not_jack")
+
+    def test_missing_bbt_is_distinguished_from_a_free_loop(self):
+        tracker = self.make_tracker()
+        result = tracker.analyze(
+            loop(),
+            transport() | {"beat_type": None},
+            -1.0,
+            now=0.0,
         )
 
         self.assertEqual(result["mode"], "seconds")
-        self.assertEqual(result["fallback_reason"], "phase_mismatch")
-        self.assertAlmostEqual(result["phase_offset_seconds"], 1.0)
+        self.assertEqual(result["fallback_reason"], "transport_bbt_unavailable")
 
-    def test_tempo_and_meter_changes_use_the_observed_bbt(self):
-        result = loop_timing.analyze_loop_timing(
-            loop(length=1.5, cycle=1.5, position=0.0),
-            transport(tempo=120.0, beats_per_bar=3.0, beat_type=4.0),
+    def test_stopped_transport_is_distinguished_from_missing_bbt(self):
+        tracker = self.make_tracker()
+        result = tracker.analyze(
+            loop(),
+            transport(running=False, state="stopped"),
             -1.0,
+            now=0.0,
+        )
+
+        self.assertEqual(result["fallback_reason"], "transport_stopped")
+
+    def test_progressive_drift_is_reported_without_phase_loss(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(position=0.0), transport(), -1.0, now=0.0)
+        result = tracker.analyze(
+            loop(position=0.1),
+            transport(),
+            -1.0,
+            now=1.0,
         )
 
         self.assertEqual(result["mode"], "musical")
-        self.assertEqual(result["duration_bars"], 1)
-        self.assertEqual(result["duration_remainder_beats"], 0)
-        self.assertEqual(result["beats_per_bar"], 3.0)
+        self.assertAlmostEqual(result["drift_per_second"], 0.1)
 
-    def test_non_musical_duration_falls_back_to_seconds(self):
-        result = loop_timing.analyze_loop_timing(
-            loop(length=2.6, cycle=2.6),
+    def test_drift_requires_a_minimum_observation_period(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(position=0.0), transport(), -1.0, now=0.0)
+        result = tracker.analyze(
+            loop(position=0.1),
             transport(),
             -1.0,
+            now=0.5,
         )
 
         self.assertEqual(result["mode"], "seconds")
-        self.assertEqual(result["fallback_reason"], "duration_not_musical")
+        self.assertIsNone(result.get("drift_per_second"))
 
-    def test_cycle_length_change_falls_back_to_seconds(self):
-        result = loop_timing.analyze_loop_timing(
-            loop(length=2.5, cycle=2.0),
+    def test_cyclic_phase_difference_wraps_at_half_cycle(self):
+        self.assertAlmostEqual(
+            loop_timing._phase_difference(2.49, 0.01, 2.5),
+            -0.02,
+        )
+
+    def test_phase_lost_is_reported_after_a_large_discontinuity(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(position=0.0), transport(), -1.0, now=0.0)
+        result = tracker.analyze(
+            loop(position=1.0),
             transport(),
             -1.0,
+            now=1.0,
         )
 
         self.assertEqual(result["mode"], "seconds")
-        self.assertEqual(result["fallback_reason"], "cycle_length_mismatch")
+        self.assertEqual(result["fallback_reason"], "phase_lost")
+
+    def test_tempo_change_invalidates_reference_and_waits_for_stability(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(), transport(), -1.0, now=0.0)
+        tracker.analyze(loop(), transport(), -1.0, now=1.0)
+        changed = tracker.analyze(
+            loop(length=2.6666667, cycle=2.6666667),
+            transport(tempo=90.0, meter="4/4"),
+            -1.0,
+            now=2.0,
+        )
+        waiting = tracker.analyze(
+            loop(length=2.6666667, cycle=2.6666667),
+            transport(tempo=90.0, meter="4/4"),
+            -1.0,
+            now=2.1,
+        )
+        initializing = tracker.analyze(
+            loop(length=2.6666667, cycle=2.6666667),
+            transport(tempo=90.0, meter="4/4"),
+            -1.0,
+            now=2.6,
+        )
+        stable = tracker.analyze(
+            loop(length=2.6666667, cycle=2.6666667),
+            transport(tempo=90.0, meter="4/4"),
+            -1.0,
+            now=3.2,
+        )
+
+        self.assertEqual(changed["fallback_reason"], "tempo_or_meter_changed")
+        self.assertEqual(waiting["fallback_reason"], "tempo_or_meter_changed")
+        self.assertEqual(initializing["fallback_reason"], "phase_initializing")
+        self.assertEqual(stable["mode"], "musical")
+
+    def test_transport_restart_rebases_the_loop_reference(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(), transport(frame=100), -1.0, now=0.0)
+        restarted = tracker.analyze(
+            loop(),
+            transport(frame=0),
+            -1.0,
+            now=1.0,
+        )
+
+        self.assertEqual(restarted["fallback_reason"], "transport_restarted")
+
+    def test_sync_change_hot_invalidates_the_reference(self):
+        tracker = self.make_tracker()
+        tracker.analyze(loop(), transport(), -1.0, now=0.0)
+        changed = tracker.analyze(
+            loop(),
+            transport(),
+            -2.0,
+            now=1.0,
+        )
+
+        self.assertEqual(changed["fallback_reason"], "sync_source_not_jack")
 
     def test_four_loops_are_timed_independently(self):
+        tracker = self.make_tracker()
         loops = [
-            loop(length=2.5, cycle=2.5),
-            loop(length=4.0, cycle=4.0),
-            loop(length=1.25, cycle=1.25),
-            loop(length=2.5, cycle=2.5),
+            loop(index=0, length=2.5, cycle=2.5),
+            loop(index=1, length=4.0, cycle=4.0),
+            loop(index=2, length=1.25, cycle=1.25),
+            loop(index=3, length=2.5, cycle=2.5),
         ]
-
+        for item in loops:
+            tracker.analyze(item, transport(), -1.0, now=0.0)
         results = [
-            loop_timing.analyze_loop_timing(item, transport(), -1.0)
+            tracker.analyze(item, transport(), -1.0, now=1.0)
             for item in loops
         ]
 
@@ -145,7 +269,6 @@ class LoopTimingTests(unittest.TestCase):
             ["musical", "musical", "seconds", "musical"],
         )
         self.assertEqual(results[1]["duration_bars"], 2)
-        self.assertEqual(results[1]["duration_remainder_beats"], 0)
 
 
 if __name__ == "__main__":
