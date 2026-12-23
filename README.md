@@ -46,6 +46,17 @@ actif empêche explicitement le service de prendre la maîtrise.
 Hydrogen n'est pas encore relié ou testé comme client de transport; ses
 contrôles et sa synchronisation doivent être validés sur l'appareil cible.
 
+Un client JACK indépendant, `metronome.py`, produit les clics depuis le même
+transport. Il ne s'enregistre pas comme timebase et ne lance ni n'arrête JACK.
+Il interroge la position native JACK dans le callback audio, préalloue ses
+formes d'onde et ses buffers de position, puis rend les accents et subdivisions
+sans timer Python ni allocation dans la boucle temps réel. La page permet
+d'activer/désactiver le métronome à chaud, de régler son volume, une à quatre
+subdivisions par temps et l'accent du premier temps. Les réglages sont persistés
+dans `~/.config/looper-pi/metronome.json`. Le client possède une sortie
+stéréo propre vers `system:playback_1/2`; son échec ne prend pas le contrôle
+du transport.
+
 SooperLooper est installé depuis APT lorsqu'un paquet est disponible. Si la
 distribution n'en fournit pas, l'installeur construit le paquet Debian
 SooperLooper 1.7.8 depuis ses sources épinglées et vérifiées par SHA-256, avec
@@ -91,6 +102,17 @@ Loop End utilisent la position/cycle réelle de SooperLooper et sont protégées
 contre les demandes concurrentes; les réglages sont persistés dans
 `~/.config/looper-pi/sooperlooper.json`.
 
+La durée des loops utilise les secondes lorsque `Sync` ou `Playback Sync`
+n'est pas effectivement actif, lorsque la source est `Aucune`, ou lorsque
+JACK ne fournit pas une phase fiable. Lorsque `Sync`, `Playback Sync`, une
+source réelle, une durée entière en temps JACK et une phase JACK concordante
+sont observés, la page affiche la durée en mesures/temps et la position relative
+à la loop. `Quantize`, `Round` et `Relative Sync` restent visibles comme
+réglages d'opération mais ne déclenchent pas seuls l'affichage musical.
+Le diagnostic expose le tempo, la mesure, le temps, le tick, l'offset observé
+entre la boucle et JACK et une dérive indicative; il ne présente pas une
+synchronisation comme correcte lorsque la phase ne concorde pas.
+
 Le Stop de piste utilise la commande OSC SooperLooper `pause`, distincte de
 Mute. Le gestionnaire `looper_mode_manager.py` centralise les transitions
 Single/Multi et la sélection afin d'éviter les requêtes HTTP concurrentes.
@@ -108,11 +130,25 @@ de dépendance :
 | --- | --- |
 | `install-server.sh` | Vérifie Raspberry Pi OS Lite, Pi 4 et 2 Go; installe les prérequis communs |
 | `install-audio.sh` | JACK2, permissions temps réel ciblées, runtime et unité audio utilisateur |
-| `install-transport.sh` | Installe `jack_transport`, le maître timebase et son service utilisateur |
+| `install-transport.sh` | Installe `jack_transport`, le maître timebase, le client métronome indépendant et leurs services utilisateur |
 | `install-looper.sh` | Installe SooperLooper depuis APT ou compile le paquet Debian épinglé; installe le service des quatre loops |
 | `install-drummer.sh` | Hydrogen, ses données, `mido` et `python-rtmidi` |
 | `install-web.sh` | Configurateur audio/transport/SooperLooper sur le port 80, service système non-root et Avahi |
 | `install-all.sh` | Téléchargement, validation, cache, reprise et orchestration |
+
+### Validation matérielle du métronome
+
+Sur le Raspberry Pi, après installation depuis la branche `Looper`, vérifier :
+
+1. `systemctl --user status looper-pi-transport.service looper-pi-metronome.service`
+2. `jack_lsp` contient `LooperPiMetronome:out_1/2` et les connexions vers
+   `system:playback_1/2`.
+3. Dans la page Transport, démarrer JACK puis activer le métronome; vérifier
+   l'accent, les subdivisions, les changements de tempo/signature et Stop/Play.
+4. Enregistrer quatre loops, activer `Sync` et `Playback Sync`, puis comparer
+   les offsets/dérives du diagnostic avec les positions SooperLooper et JACK.
+5. Mesurer les XRuns et la latence sur le matériel réel; les tests automatisés
+   ne valident pas la précision audio, la latence ou l'absence d'XRuns.
 
 Sur le Raspberry Pi :
 

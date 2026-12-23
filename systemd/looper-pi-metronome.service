@@ -1,0 +1,21 @@
+[Unit]
+Description=Looper Pi JACK metronome
+After=looper-pi-audio.service looper-pi-transport.service
+Wants=looper-pi-transport.service
+Requires=looper-pi-audio.service
+PartOf=looper-pi-audio.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/looper-pi/audio/metronome.py
+Restart=on-failure
+RestartSec=3
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=looper-pi-audio.service

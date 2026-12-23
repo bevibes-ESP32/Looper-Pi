@@ -353,15 +353,36 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('value="120"', page)
         self.assertIn('<option value="4/4" selected>4/4</option>', page)
         self.assertIn('id="transport-timeline"', page)
+        self.assertIn('id="metronome-enabled"', page)
+        self.assertIn('id="metronome-volume"', page)
+        self.assertIn('id="metronome-subdivision"', page)
+        self.assertIn('id="metronome-accent"', page)
         self.assertIn('src="/static/transport.js"', page)
 
     def test_transport_status_endpoint_reports_service_state(self):
         result = {"ok": True, "state": "rolling", "bar": 3}
-        with mock.patch.object(web, "request_transport", return_value=result) as request:
+        metronome = {
+            "ok": True,
+            "status": "active",
+            "enabled": True,
+            "volume": 0.35,
+            "subdivision": 1,
+            "accent_first": True,
+        }
+        with (
+            mock.patch.object(web, "request_transport", return_value=result) as request,
+            mock.patch.object(
+                web,
+                "request_metronome",
+                return_value=metronome,
+            ) as metronome_request,
+        ):
             with urlopen(f"{self.base_url}/transport/status", timeout=2) as response:
-                self.assertEqual(json.load(response), result)
+                status = json.load(response)
 
         request.assert_called_once_with("status")
+        metronome_request.assert_called_once_with("status")
+        self.assertEqual(status["metronome"], metronome)
 
     def test_transport_buttons_dispatch_commands_and_report_unavailable(self):
         def post(path):
@@ -440,6 +461,73 @@ class TransportWebTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 400)
 
         request.assert_called_once_with("set_settings", tempo=123.5, meter="6/8")
+
+    def test_metronome_route_validates_and_forwards_hot_settings(self):
+        def post(values, token="valid-token"):
+            return Request(
+                f"{self.base_url}/transport/metronome",
+                data=urlencode({"csrf_token": token, **values}).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=valid-token",
+                },
+            )
+
+        with mock.patch.object(
+            web,
+            "request_metronome",
+            return_value={
+                "ok": True,
+                "status": "runtime_applied",
+                "persisted": True,
+            },
+        ) as request:
+            with urlopen(
+                post(
+                    {
+                        "enabled": "1",
+                        "volume": "0.45",
+                        "subdivision": "2",
+                        "accent_first": "0",
+                    }
+                ),
+                timeout=2,
+            ) as response:
+                self.assertEqual(response.status, 200)
+
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    post(
+                        {
+                            "enabled": "1",
+                            "volume": "0.45",
+                            "subdivision": "3",
+                            "accent_first": "0",
+                        }
+                    ),
+                    timeout=2,
+                )
+            self.assertEqual(raised.exception.code, 400)
+
+        request.assert_called_once_with(
+            "set_settings",
+            enabled=True,
+            volume=0.45,
+            subdivision=2,
+            accent_first=False,
+        )
+
+    def test_transport_static_script_handles_metronome_hot_settings(self):
+        script = (ROOT / "web" / "static" / "transport.js").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('fetch("/transport/metronome"', script)
+        self.assertIn("metronomeControlsInFlight", script)
+        self.assertIn("metronomeEnabled.checked", script)
+        self.assertIn("metronomeSubdivision.value", script)
+        self.assertIn("metronomeAccent.checked", script)
+        self.assertIn("transport-diagnostic-status", script)
 
 
 def make_position(frame=0, bar=1):

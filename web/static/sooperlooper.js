@@ -13,6 +13,7 @@
     let commandMessageUntil = 0;
     let commandsInFlight = 0;
     let lastTransitionStatusSeen = null;
+    const loopOffsetHistory = new Map();
 
     const stateLabels = {
         0: "Arrêté",
@@ -200,6 +201,9 @@
                 const round = document.getElementById(`loop-${index}-round`);
                 const relativeSync = document.getElementById(`loop-${index}-relative-sync`);
                 const quantize = document.getElementById(`loop-${index}-quantize`);
+                const diagnostic = document.getElementById(
+                    `loop-${index}-diagnostic`
+                );
                 const loop = result.loops.find(item => item.index === index);
                 const hasLoop = Boolean(loop && loop.has_loop);
                 card.classList.toggle("selected", selected);
@@ -247,9 +251,67 @@
                 const recordingOperation = [1, 2, 3, 5].includes(Number(loop.state));
                 const length = Number(loop.loop_length);
                 const current = Number(loop.loop_position);
-                position.textContent = hasLoop
-                    ? `${current.toFixed(1)} s / ${length.toFixed(1)} s`
-                    : "Aucune loop enregistrée";
+                const timing = loop.timing || {};
+                if (!hasLoop) {
+                    position.textContent = "Aucune loop enregistrée";
+                } else if (timing.mode === "musical") {
+                    const durationBars = Number(timing.duration_bars);
+                    const durationBeats = Number(timing.duration_remainder_beats);
+                    const durationText = durationBeats > 0
+                        ? `${durationBars} mesure(s) · ${durationBeats} temps`
+                        : `${durationBars} mesure(s)`;
+                    position.textContent =
+                        `Mesure ${timing.position_bar} · Temps ${timing.position_beat}`
+                        + ` / ${durationText}`;
+                } else {
+                    position.textContent =
+                        `${current.toFixed(2)} s / ${length.toFixed(2)} s`;
+                }
+                if (diagnostic) {
+                    const syncText = loop.sync
+                        ? "Sync effective"
+                        : "Sync inactive";
+                    const playbackText = loop.playback_sync
+                        ? "Playback sync"
+                        : "Playback libre";
+                    const quantizeText =
+                        `Quantize ${loop.quantize ?? "?"}`;
+                    const timingText = timing.mode === "musical"
+                        ? "Durée musicale confirmée"
+                        : `Durée en secondes (${timing.fallback_reason || "informations insuffisantes"})`;
+                    let offsetText = "";
+                    const phaseOffset = Number(timing.phase_offset_seconds);
+                    if (Number.isFinite(phaseOffset)) {
+                        offsetText =
+                            ` · Offset JACK ${Math.round(phaseOffset * 1000)} ms`;
+                    }
+                    let driftText = "";
+                    const now = Date.now();
+                    const previous = loopOffsetHistory.get(index);
+                    if (
+                        Number.isFinite(phaseOffset)
+                        && previous
+                        && now > previous.time
+                    ) {
+                        const driftMsPerSecond =
+                            (phaseOffset - previous.offset)
+                            * 1000
+                            / ((now - previous.time) / 1000);
+                        if (Math.abs(driftMsPerSecond) > 0.5) {
+                            driftText =
+                                ` · Dérive indicative ${driftMsPerSecond.toFixed(1)} ms/s`;
+                        }
+                    }
+                    if (Number.isFinite(phaseOffset)) {
+                        loopOffsetHistory.set(index, {
+                            offset: phaseOffset,
+                            time: now,
+                        });
+                    }
+                    diagnostic.textContent =
+                        `${syncText} · ${playbackText} · ${quantizeText}`
+                        + ` · ${timingText}${offsetText}${driftText}`;
+                }
                 progress.max = length > 0 ? length : 1;
                 progress.value = hasLoop ? Math.min(current, length) : 0;
                 if (document.activeElement !== volume && !controlsInFlight.has(volume)) {

@@ -3,7 +3,9 @@ from __future__ import annotations
 import subprocess
 from contextlib import nullcontext
 
+import loop_timing
 from looper_mode_manager import LooperModeManager
+from metronome_client import MetronomeClientError, request_metronome
 from sooperlooper_control import SooperLooperClient, SooperLooperError
 from transport_client import TransportClientError, request_transport
 
@@ -14,6 +16,7 @@ def handle_status_get(
     xrun_counter: object,
     sooperlooper_factory,
     transport_request,
+    metronome_request=request_metronome,
     looper_manager=None,
 ) -> bool:
     if path.startswith("/static/"):
@@ -28,9 +31,21 @@ def handle_status_get(
             )
             with operation_lock:
                 status = sooperlooper_factory().status()
+                transport_status = None
+                try:
+                    transport_status = transport_request("status")
+                except (TransportClientError, AttributeError, OSError) as exc:
+                    status["transport_error"] = str(exc)
+                status["transport"] = transport_status
                 loops = LooperModeManager.annotate_loop_runtime(
                     status.get("loops", [])
                 )
+                for loop in loops:
+                    loop["timing"] = loop_timing.analyze_loop_timing(
+                        loop,
+                        transport_status,
+                        status.get("sync_source"),
+                    )
                 status["loops"] = loops
                 status["playing_loop_indices"] = [
                     int(loop["index"]) for loop in loops if loop["playing"]
@@ -70,9 +85,18 @@ def handle_status_get(
         return True
     if path == "/transport/status":
         try:
-            handler.send_json(200, transport_request("status"))
+            status = transport_request("status")
         except (TransportClientError, AttributeError, OSError) as exc:
             handler.send_json(503, {"error": str(exc)})
+            return True
+        try:
+            status["metronome"] = metronome_request("status")
+        except (MetronomeClientError, AttributeError, OSError) as exc:
+            status["metronome"] = {
+                "status": "unavailable",
+                "error": str(exc),
+            }
+        handler.send_json(200, status)
         return True
     if path == "/xruns":
         handler.send_json(200, xrun_counter.snapshot())

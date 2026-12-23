@@ -62,18 +62,29 @@ install_transport_runtime() {
     download "audio/jack_transport_api.py" "$TEMP_DIR/jack_transport_api.py"
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
+    download "audio/metronome.py" "$TEMP_DIR/metronome.py"
+    download "audio/metronome_client.py" "$TEMP_DIR/metronome_client.py"
+    download "audio/metronome_protocol.py" "$TEMP_DIR/metronome_protocol.py"
     download "systemd/looper-pi-transport.service" "$TEMP_DIR/looper-pi-transport.service"
+    download "systemd/looper-pi-metronome.service" "$TEMP_DIR/looper-pi-metronome.service"
     [[ -s "$TEMP_DIR/transport_coordinator.py" &&
         -s "$TEMP_DIR/jack_transport_api.py" &&
         -s "$TEMP_DIR/transport_client.py" &&
         -s "$TEMP_DIR/transport_protocol.py" &&
-        -s "$TEMP_DIR/looper-pi-transport.service" ]] ||
+        -s "$TEMP_DIR/metronome.py" &&
+        -s "$TEMP_DIR/metronome_client.py" &&
+        -s "$TEMP_DIR/metronome_protocol.py" &&
+        -s "$TEMP_DIR/looper-pi-transport.service" &&
+        -s "$TEMP_DIR/looper-pi-metronome.service" ]] ||
         fail "One or more downloaded transport runtime files are empty."
     python3 -m py_compile \
         "$TEMP_DIR/transport_coordinator.py" \
         "$TEMP_DIR/jack_transport_api.py" \
         "$TEMP_DIR/transport_client.py" \
-        "$TEMP_DIR/transport_protocol.py" ||
+        "$TEMP_DIR/transport_protocol.py" \
+        "$TEMP_DIR/metronome.py" \
+        "$TEMP_DIR/metronome_client.py" \
+        "$TEMP_DIR/metronome_protocol.py" ||
         fail "The downloaded transport Python files did not pass syntax validation."
 
     as_root install -d -o "$user" -g "$user_group" -m 0755 "$app_dir" "$unit_dir"
@@ -86,7 +97,15 @@ install_transport_runtime() {
     as_root install -o "$user" -g "$user_group" -m 0644 \
         "$TEMP_DIR/transport_protocol.py" "$app_dir/transport_protocol.py"
     as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/metronome.py" "$app_dir/metronome.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/metronome_client.py" "$app_dir/metronome_client.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/metronome_protocol.py" "$app_dir/metronome_protocol.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
         "$TEMP_DIR/looper-pi-transport.service" "$unit_dir/looper-pi-transport.service"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/looper-pi-metronome.service" "$unit_dir/looper-pi-metronome.service"
     printf 'Installed JACK transport runtime and user service for %s.\n' "$user"
 }
 
@@ -146,13 +165,16 @@ main() {
     install_transport_runtime "$user" "$user_group" "$user_home"
     systemctl --user daemon-reload
     systemctl --user enable looper-pi-transport.service
+    systemctl --user enable looper-pi-metronome.service
     if systemctl --user is-active --quiet looper-pi-audio.service; then
         systemctl --user start looper-pi-transport.service
+        systemctl --user start looper-pi-metronome.service
         printf 'Requested transport-service startup without restarting JACK audio.\n'
     else
         printf 'Transport service will start when the JACK audio service starts.\n'
     fi
     printf 'The transport coordinator is enabled and retries while JACK is unavailable.\n'
+    printf 'The independent metronome client is enabled and queries the existing JACK timebase.\n'
     printf 'It never starts or stops Hydrogen, SooperLooper, or the JACK audio service.\n'
 }
 

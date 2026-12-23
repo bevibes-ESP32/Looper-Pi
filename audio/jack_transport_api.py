@@ -87,10 +87,19 @@ class JackTransportAPI:
 
     def query(self) -> tuple[int, JackPosition]:
         position = JackPosition()
-        state = self._library.jack_transport_query(
-            self._client, ctypes.byref(position)
-        )
+        return self.query_into(position)
+
+    def query_into(self, position: JackPosition) -> tuple[int, JackPosition]:
+        state = self.query_state_into(position)
         return state, position
+
+    def query_state_into(
+        self,
+        position: JackPosition,
+        position_pointer: Any | None = None,
+    ) -> int:
+        pointer = position_pointer or ctypes.byref(position)
+        return self._library.jack_transport_query(self._client, pointer)
 
     def set_timebase_callback(
         self,

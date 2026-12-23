@@ -150,6 +150,9 @@ main() {
     download "audio/audio_settings.py" "$TEMP_DIR/audio_settings.py"
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
+    download "audio/metronome_client.py" "$TEMP_DIR/metronome_client.py"
+    download "audio/metronome_protocol.py" "$TEMP_DIR/metronome_protocol.py"
+    download "audio/loop_timing.py" "$TEMP_DIR/loop_timing.py"
     download "audio/sooperlooper_control.py" "$TEMP_DIR/sooperlooper_control.py"
     download "web/static/looper.css" "$TEMP_DIR/looper.css"
     download "web/static/system-status.js" "$TEMP_DIR/system-status.js"
@@ -165,6 +168,8 @@ main() {
     download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service.template"
     [[ -s "$TEMP_DIR/web.py" && -s "$TEMP_DIR/audio_settings.py" &&
         -s "$TEMP_DIR/transport_client.py" && -s "$TEMP_DIR/transport_protocol.py" &&
+        -s "$TEMP_DIR/metronome_client.py" && -s "$TEMP_DIR/metronome_protocol.py" &&
+        -s "$TEMP_DIR/loop_timing.py" &&
         -s "$TEMP_DIR/sooperlooper_control.py" && -s "$TEMP_DIR/looper.css" &&
         -s "$TEMP_DIR/system-status.js" && -s "$TEMP_DIR/transport.js" &&
         -s "$TEMP_DIR/sooperlooper.js" && -s "$TEMP_DIR/sample-rates.js" &&
@@ -181,6 +186,9 @@ main() {
         "$TEMP_DIR/sooperlooper_routes.py" \
         "$TEMP_DIR/transport_routes.py" \
         "$TEMP_DIR/audio_routes.py" \
+        "$TEMP_DIR/metronome_client.py" \
+        "$TEMP_DIR/metronome_protocol.py" \
+        "$TEMP_DIR/loop_timing.py" \
         "$TEMP_DIR/looper_mode_manager.py" ||
         fail "The downloaded web runtime or route modules did not pass syntax validation."
     as_root install -d -o "$user" -g "$user_group" -m 0755 \
@@ -200,6 +208,9 @@ main() {
     install -m 0644 "$TEMP_DIR/audio_settings.py" "$app_dir/audio/audio_settings.py"
     install -m 0644 "$TEMP_DIR/transport_client.py" "$app_dir/audio/transport_client.py"
     install -m 0644 "$TEMP_DIR/transport_protocol.py" "$app_dir/audio/transport_protocol.py"
+    install -m 0644 "$TEMP_DIR/metronome_client.py" "$app_dir/audio/metronome_client.py"
+    install -m 0644 "$TEMP_DIR/metronome_protocol.py" "$app_dir/audio/metronome_protocol.py"
+    install -m 0644 "$TEMP_DIR/loop_timing.py" "$app_dir/audio/loop_timing.py"
     install -m 0644 "$TEMP_DIR/sooperlooper_control.py" "$app_dir/audio/sooperlooper_control.py"
     as_root loginctl enable-linger "$user"
     remove_old_user_service "$unit_dir/looper-pi-web.service"

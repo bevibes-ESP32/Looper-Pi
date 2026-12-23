@@ -780,6 +780,7 @@ class SooperLooperWebTests(unittest.TestCase):
             'id="loop-sync-status"',
             (ROOT / "web" / "web.py").read_text(encoding="utf-8"),
         )
+        self.assertIn("timing.mode === \"musical\"", script)
 
     def test_loop_sync_route_preserves_and_restores_individual_sync_values(self):
         status = {
@@ -963,6 +964,67 @@ class SooperLooperWebTests(unittest.TestCase):
                 result = json.load(response)
 
         self.assertEqual(result["selected_loop"], 2)
+
+    def test_status_endpoint_adds_observed_musical_timing(self):
+        status = {
+            "loop_count": 4,
+            "version": "1.7.8",
+            "sync_source": -1.0,
+            "loops": [
+                {
+                    "index": 0,
+                    "state": 4,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": True,
+                    "loop_length": 2.5,
+                    "loop_position": 0.0,
+                    "cycle_len": 2.5,
+                    "sync": True,
+                    "playback_sync": True,
+                    "quantize": 1,
+                    "round": False,
+                    "relative_sync": False,
+                }
+            ],
+        }
+        transport = {
+            "state": "rolling",
+            "running": True,
+            "tempo": 120.0,
+            "meter": "4/4",
+            "beats_per_bar": 4.0,
+            "beat_type": 4.0,
+            "ticks_per_beat": 1920.0,
+            "bar": 1,
+            "beat": 1,
+            "tick": 0,
+        }
+        with (
+            mock.patch.object(
+                web.SooperLooperClient,
+                "status",
+                return_value=status,
+            ),
+            mock.patch.object(
+                web,
+                "request_transport",
+                return_value=transport,
+            ),
+        ):
+            with urlopen(
+                f"{self.base_url}/sooperlooper/status",
+                timeout=2,
+            ) as response:
+                result = json.load(response)
+
+        self.assertEqual(result["transport"], transport)
+        self.assertEqual(result["loops"][0]["timing"]["mode"], "musical")
+        self.assertEqual(result["loops"][0]["timing"]["duration_bars"], 1)
+        self.assertEqual(
+            result["loops"][0]["timing"]["duration_remainder_beats"],
+            1,
+        )
 
     def test_status_endpoint_reports_playing_muted_audible_and_pending_tracks(self):
         status = {

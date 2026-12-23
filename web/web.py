@@ -39,6 +39,7 @@ from audio_settings import (
     validate_saved_settings,
 )
 from transport_client import TransportClientError, request_transport
+from metronome_client import request_metronome
 from transport_protocol import (
     SUPPORTED_METERS,
     TransportValidationError,
@@ -1574,7 +1575,29 @@ def render_page(
 <div><label for="transport-tempo">Tempo (BPM)</label><input id="transport-tempo" type="number" min="0.1" max="300" step="0.1" value="120"></div>
 <div><label for="transport-meter">Signature rythmique</label>{select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}</div>
 </div>
+<div class="metronome-controls">
+<label><input id="metronome-enabled" type="checkbox"> Métronome</label>
+<details class="metronome-settings">
+<summary>Réglages du métronome</summary>
+<div class="metronome-settings-grid">
+<label for="metronome-volume">Volume <output id="metronome-volume-value">35%</output></label>
+<input id="metronome-volume" type="range" min="0" max="1" step="0.01" value="0.35">
+<label for="metronome-subdivision">Subdivision</label>
+<select id="metronome-subdivision">
+<option value="1">Noires · 1 par temps</option>
+<option value="2">Croches · 2 par temps</option>
+<option value="4">Doubles croches · 4 par temps</option>
+</select>
+<label><input id="metronome-accent" type="checkbox" checked> Accentuer le premier temps</label>
+</div>
+</details>
+<small id="metronome-status" aria-live="polite">État du métronome en attente.</small>
+</div>
 <p>Mesure <strong id="transport-bar">1</strong> · <span id="transport-state" aria-live="polite">Connexion…</span></p>
+<details class="transport-diagnostic">
+<summary>Diagnostic synchronisation</summary>
+<p id="transport-diagnostic-status" aria-live="polite">Position JACK en attente.</p>
+</details>
 <div id="transport-timeline" class="transport-timeline" role="img" aria-label="Progression de la mesure">
 {"".join('<span class="timeline-cell"></span>' for _ in range(8))}
 </div>
@@ -1624,6 +1647,7 @@ def render_page(
 </select>
 </div>
 <p class="track-state" id="loop-{index}-state" aria-live="polite">Connexion…</p>
+<small id="loop-{index}-diagnostic" class="loop-diagnostic" aria-live="polite">Diagnostic synchronisation en attente.</small>
 <progress id="loop-{index}-progress" max="1" value="0" aria-label="Progression de la loop {index + 1}"></progress>
 <small id="loop-{index}-position">État en attente</small>
 <div class="looper-actions">
@@ -1792,6 +1816,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             XRUN_COUNTER,
             SooperLooperClient,
             request_transport,
+            request_metronome,
             LOOPER_MODE_MANAGER,
         ):
             return
@@ -1840,7 +1865,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             LOOPER_MODE_MANAGER,
         ):
             return
-        if handle_transport_post(self, path, request_transport):
+        if handle_transport_post(
+            self,
+            path,
+            request_transport,
+            request_metronome,
+        ):
             return
         if handle_audio_post(
             self,

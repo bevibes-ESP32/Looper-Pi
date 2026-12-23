@@ -6,8 +6,16 @@ input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;ba
 .transport-panel{border:1px solid #4b5563;border-radius:10px;padding:1rem;margin:1rem 0}
 .transport-controls{display:grid;grid-template-columns:auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}
 .transport-controls label{margin:0}.transport-controls button{min-width:5rem}
+.metronome-controls{display:grid;grid-template-columns:auto 1fr;gap:.45rem;align-items:center;margin:.65rem 0}
+.metronome-controls label{margin:0}.metronome-controls input[type=checkbox]{width:auto}
+.metronome-settings{grid-column:1/-1}.metronome-settings summary{cursor:pointer;font-weight:700}
+.metronome-settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:.45rem;margin-top:.45rem}
+.metronome-settings-grid input[type=range]{width:100%}
+#metronome-status{grid-column:1/-1}
 #transport-stop{background:#374151}
 .transport-timeline{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}
+.transport-diagnostic{margin:.55rem 0}.transport-diagnostic summary{cursor:pointer;font-weight:700}
+.transport-diagnostic p{margin:.35rem 0}
 .timeline-cell{height:1rem;border-radius:3px;background:#374151}
 .timeline-cell.done{background:#16a34a}.timeline-cell.current{background:#f59e0b}
 .looper-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
@@ -21,6 +29,7 @@ input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;ba
 .looper-actions button{padding:.5rem .7rem}.looper-actions button[data-action="clear"]{background:#b91c1c}
 .looper-track input[type=range]{width:100%}.looper-track progress{width:100%;height:.8rem}
 .looper-track .track-state{font-weight:700}.looper-track label{margin:.55rem 0 .2rem}
+.loop-diagnostic{display:block;margin:.35rem 0;color:#cbd5e1}
 .sooperlooper-sync{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;align-items:end}
 .looper-mode{display:grid;grid-template-columns:auto auto 1fr 1fr;gap:.6rem;align-items:center}
 .looper-mode label{display:inline-block}
