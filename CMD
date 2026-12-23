@@ -24,3 +24,4 @@ bash install-all.sh --repair
 cd ~/Looper-Pi
 git pull --ff-only origin Looper
 LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh --repair
+sudo reboot
