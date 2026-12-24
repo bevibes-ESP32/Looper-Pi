@@ -451,6 +451,85 @@ class SooperLooperWebTests(unittest.TestCase):
         status.assert_called_once_with()
         play.assert_called_once_with(0)
 
+    def test_single_loop_end_play_during_recording_is_not_routed_as_phrase_change(self):
+        import routes.sooperlooper_routes as sooperlooper_routes
+
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "single",
+            "phrase_change": "loop_end",
+            "loop_sync": False,
+            "loops": [],
+        }
+        status_value = {
+            "loops": [
+                {
+                    "index": 0,
+                    "state": 4,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": True,
+                },
+                {
+                    "index": 1,
+                    "state": 1,
+                    "next_state": -1,
+                    "waiting": True,
+                    "has_loop": False,
+                },
+                {
+                    "index": 2,
+                    "state": 0,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": False,
+                },
+                {
+                    "index": 3,
+                    "state": 0,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": False,
+                },
+            ]
+        }
+        with (
+            mock.patch.object(
+                sooperlooper_routes,
+                "load_sooperlooper_settings",
+                return_value=settings,
+            ),
+            mock.patch.object(
+                web.SooperLooperClient,
+                "status",
+                return_value=status_value,
+            ),
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "play",
+                return_value={
+                    "status": "pending",
+                    "confirmed": False,
+                    "observed": True,
+                    "pending": True,
+                },
+            ) as play,
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "request_phrase_change",
+            ) as phrase_change,
+        ):
+            with urlopen(
+                self.post("/sooperlooper/1/play", {}),
+                timeout=2,
+            ) as response:
+                result = json.load(response)
+
+        self.assertEqual(response.status, 202)
+        self.assertEqual(result["status"], "pending")
+        play.assert_called_once_with(1)
+        phrase_change.assert_not_called()
+
     def test_action_route_preserves_pending_and_recovery_required_results(self):
         settings = {
             "sync_source": -1.0,
@@ -1272,6 +1351,10 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertEqual(result["audible_loop_indices"], [0, 1, 3])
         self.assertEqual(result["pending_loop_indices"], [1])
         self.assertEqual(result["audibility_unknown_loop_indices"], [3])
+        self.assertEqual(
+            result["recording_play_transition"],
+            {"pending": [], "last": None},
+        )
         self.assertEqual(
             [
                 (loop["playing"], loop["muted"], loop["audible"], loop["pending"])

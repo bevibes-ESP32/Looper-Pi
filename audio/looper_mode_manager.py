@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from contextlib import contextmanager
@@ -19,6 +20,7 @@ MUTED_STATES = frozenset({10, 20})
 RUNNING_STATES = PLAYING_STATES | frozenset({10})
 SILENT_STATES = frozenset({0, 10, 14, 20})
 KNOWN_AUDIBILITY_STATES = frozenset(range(15)) | frozenset({20})
+PLAY_BOUNDARY_GRACE_SECONDS = 0.5
 
 
 class LooperModeManager:
@@ -44,6 +46,9 @@ class LooperModeManager:
         self._selected_loop: int | None = None
         self._pending_phrase: dict[str, object] | None = None
         self._last_phrase_result: dict[str, object] | None = None
+        self._pending_recording_plays: dict[int, dict[str, object]] = {}
+        self._recording_play_sequence = 0
+        self._last_recording_play: dict[str, object] | None = None
 
     @contextmanager
     def operation_lock(self):
@@ -91,6 +96,280 @@ class LooperModeManager:
                 or int(loop.get("next_state", -1)) in states
             ),
         )
+
+    def _seconds_until_next_bar(self) -> tuple[float | None, str | None]:
+        if self._transport_status is None:
+            return None, "JACK transport status is unavailable."
+        try:
+            transport = self._transport_status()
+            if not isinstance(transport, dict):
+                return None, "JACK transport returned an invalid status."
+            tempo = float(transport["tempo"])
+            beats_per_bar = int(transport["beats_per_bar"])
+            beat = int(transport["beat"])
+            tick = float(transport["tick"])
+            ticks_per_beat = float(transport["ticks_per_beat"])
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+            return None, f"Could not read JACK BBT: {exc}"
+        if (
+            transport.get("running") is not True
+            or not math.isfinite(tempo)
+            or tempo <= 0.0
+            or beats_per_bar <= 0
+            or not 1 <= beat <= beats_per_bar
+            or not math.isfinite(tick)
+            or not math.isfinite(ticks_per_beat)
+            or ticks_per_beat <= 0.0
+            or not 0.0 <= tick < ticks_per_beat
+        ):
+            return None, "JACK BBT is unavailable or invalid."
+        beats_remaining = beats_per_bar - (beat - 1 + tick / ticks_per_beat)
+        if beats_remaining <= 0.0:
+            return None, "JACK BBT has no valid next-bar interval."
+        return (
+            beats_remaining * 60.0 / tempo + PLAY_BOUNDARY_GRACE_SECONDS,
+            None,
+        )
+
+    def _pending_recording_play_result(
+        self,
+        loop_index: int,
+        transition: dict[str, object],
+    ) -> dict[str, object]:
+        result: dict[str, object] = {
+            "playing": loop_index,
+            "confirmed": False,
+            "observed": True,
+            "status": "pending",
+            "pending": True,
+            "phase": transition["phase"],
+            "message": "PLAY en attente de la transition REC → PLAY.",
+        }
+        command_error = transition.get("command_error")
+        if command_error:
+            result["error"] = f"OSC record command outcome is uncertain: {command_error}"
+        return result
+
+    def _finish_recording_play(
+        self,
+        client,
+        loop_index: int,
+        status: str,
+        error: str | None = None,
+    ) -> dict[str, object]:
+        transition = self._pending_recording_plays.pop(loop_index)
+        result: dict[str, object] = {
+            "playing": loop_index,
+            "confirmed": status == "runtime_applied",
+            "observed": True,
+            "status": status,
+            "pending": False,
+            "phase": transition["phase"],
+        }
+        if error:
+            result["error"] = error
+        if status == "runtime_applied":
+            result = self._with_single_verification(
+                client,
+                str(transition["play_mode"]),
+                loop_index,
+                result,
+            )
+        self._recording_play_sequence += 1
+        self._last_recording_play = {
+            **result,
+            "sequence": self._recording_play_sequence,
+        }
+        return result
+
+    def recording_play_status(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "pending": [
+                    {
+                        "loop_index": loop_index,
+                        "phase": transition["phase"],
+                        "error": transition.get("command_error"),
+                    }
+                    for loop_index, transition in self._pending_recording_plays.items()
+                ],
+                "last": (
+                    dict(self._last_recording_play)
+                    if self._last_recording_play is not None
+                    else None
+                ),
+            }
+
+    def _advance_recording_play(
+        self,
+        client,
+        loop_index: int,
+        loop: dict[str, object],
+    ) -> dict[str, object]:
+        transition = self._pending_recording_plays[loop_index]
+        state = int(loop.get("state", -1))
+        waiting = bool(loop.get("waiting", False))
+        next_state = int(loop.get("next_state", -1))
+        now = self._clock()
+        phase = str(transition["phase"])
+        command_error = transition.get("command_error")
+
+        if phase == "waiting_for_recording":
+            if state == 2 and not waiting:
+                timeout, error = self._seconds_until_next_bar()
+                if timeout is None:
+                    return self._finish_recording_play(
+                        client,
+                        loop_index,
+                        "recovery_required",
+                        error,
+                    )
+                transition["phase"] = "waiting_for_stop"
+                transition["deadline"] = now + timeout
+                try:
+                    client.hit(loop_index, "record")
+                except (OSError, RuntimeError) as exc:
+                    transition["command_error"] = str(exc)
+                    command_error = str(exc)
+                try:
+                    status = self._client_status(client)
+                    current = self._validate_loop(status, loop_index)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    return self._finish_recording_play(
+                        client,
+                        loop_index,
+                        "recovery_required",
+                        f"Could not confirm the record hit: {exc}",
+                    )
+                return self._advance_recording_play(client, loop_index, current)
+            if (
+                state == 1
+                or (
+                    waiting
+                    and next_state == 2
+                )
+            ) and now <= float(transition["deadline"]):
+                return self._pending_recording_play_result(loop_index, transition)
+            if state == 4 and not waiting:
+                return self._finish_recording_play(
+                    client,
+                    loop_index,
+                    "runtime_applied",
+                    str(command_error) if command_error else None,
+                )
+            return self._finish_recording_play(
+                client,
+                loop_index,
+                "recovery_required",
+                "REC did not reach Recording before the next-bar deadline.",
+            )
+
+        if phase == "waiting_for_stop":
+            if state == 3 and waiting and next_state == 4:
+                transition["phase"] = "waiting_for_playing"
+                return self._pending_recording_play_result(loop_index, transition)
+            if state == 4 and not waiting:
+                return self._finish_recording_play(
+                    client,
+                    loop_index,
+                    "runtime_applied",
+                    str(command_error) if command_error else None,
+                )
+            if state == 2 and now <= float(transition["deadline"]):
+                if command_error:
+                    return self._finish_recording_play(
+                        client,
+                        loop_index,
+                        "recovery_required",
+                        f"OSC record command failed: {command_error}",
+                    )
+                return self._pending_recording_play_result(loop_index, transition)
+            return self._finish_recording_play(
+                client,
+                loop_index,
+                "recovery_required",
+                (
+                    f"OSC record command failed: {command_error}"
+                    if command_error
+                    else "SooperLooper did not confirm WaitStop before the next-bar deadline."
+                ),
+            )
+
+        if phase == "waiting_for_playing":
+            if state == 4 and not waiting:
+                return self._finish_recording_play(
+                    client,
+                    loop_index,
+                    "runtime_applied",
+                    str(command_error) if command_error else None,
+                )
+            if (
+                state == 3
+                and waiting
+                and next_state == 4
+                and now <= float(transition["deadline"])
+            ):
+                return self._pending_recording_play_result(loop_index, transition)
+            return self._finish_recording_play(
+                client,
+                loop_index,
+                "recovery_required",
+                (
+                    f"OSC record command failed: {command_error}"
+                    if command_error
+                    else "SooperLooper did not confirm Playing before the next-bar deadline."
+                ),
+            )
+
+        return self._finish_recording_play(
+            client,
+            loop_index,
+            "recovery_required",
+            "Unknown REC → PLAY transition phase.",
+        )
+
+    def reconcile_pending_recording_plays(self) -> dict[str, object]:
+        with self._lock:
+            if not self._pending_recording_plays:
+                return {"status": "idle"}
+            client = self._factory()
+            try:
+                status = self._client_status(client)
+            except (OSError, RuntimeError) as exc:
+                now = self._clock()
+                for loop_index, transition in list(
+                    self._pending_recording_plays.items()
+                ):
+                    if now > float(transition["deadline"]):
+                        self._finish_recording_play(
+                            client,
+                            loop_index,
+                            "recovery_required",
+                            f"Could not read SooperLooper status before the deadline: {exc}",
+                        )
+                return {"status": "pending", "error": str(exc)}
+            loops = {
+                int(loop["index"]): loop
+                for loop in status["loops"]
+                if isinstance(loop, dict) and "index" in loop
+            }
+            results = []
+            for loop_index in list(self._pending_recording_plays):
+                loop = loops.get(loop_index)
+                if loop is None:
+                    results.append(
+                        self._finish_recording_play(
+                            client,
+                            loop_index,
+                            "recovery_required",
+                            "The requested loop disappeared during REC → PLAY.",
+                        )
+                    )
+                    continue
+                results.append(
+                    self._advance_recording_play(client, loop_index, loop)
+                )
+            return {"status": "pending", "transitions": results}
 
     def _validate_loop(self, status: dict[str, object], loop_index: int) -> dict[str, object]:
         loop = next(
@@ -1163,6 +1442,85 @@ class LooperModeManager:
             settings = self._load_settings()
             status = self._client_status(client)
             loop = self._validate_loop(status, loop_index)
+            if loop_index in self._pending_recording_plays:
+                return self._pending_recording_play_result(
+                    loop_index,
+                    self._pending_recording_plays[loop_index],
+                )
+            state = int(loop.get("state", -1))
+            waiting = bool(loop.get("waiting", False))
+            next_state = int(loop.get("next_state", -1))
+            if state == 1:
+                timeout, error = self._seconds_until_next_bar()
+                if timeout is None:
+                    return {
+                        "playing": loop_index,
+                        "confirmed": False,
+                        "observed": True,
+                        "status": "recovery_required",
+                        "pending": False,
+                        "error": error,
+                    }
+                transition = {
+                    "phase": "waiting_for_recording",
+                    "deadline": self._clock() + timeout,
+                    "play_mode": str(settings["play_mode"]),
+                    "command_error": None,
+                }
+                self._pending_recording_plays[loop_index] = transition
+                return self._pending_recording_play_result(loop_index, transition)
+            if state == 2 and not waiting:
+                timeout, error = self._seconds_until_next_bar()
+                if timeout is None:
+                    return {
+                        "playing": loop_index,
+                        "confirmed": False,
+                        "observed": True,
+                        "status": "recovery_required",
+                        "pending": False,
+                        "error": error,
+                    }
+                transition = {
+                    "phase": "waiting_for_stop",
+                    "deadline": self._clock() + timeout,
+                    "play_mode": str(settings["play_mode"]),
+                    "command_error": None,
+                }
+                self._pending_recording_plays[loop_index] = transition
+                try:
+                    client.hit(loop_index, "record")
+                except (OSError, RuntimeError) as exc:
+                    transition["command_error"] = str(exc)
+                try:
+                    fresh_status = self._client_status(client)
+                    fresh_loop = self._validate_loop(fresh_status, loop_index)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    return self._finish_recording_play(
+                        client,
+                        loop_index,
+                        "recovery_required",
+                        f"Could not confirm the record hit: {exc}",
+                    )
+                return self._advance_recording_play(client, loop_index, fresh_loop)
+            if state == 3 and waiting and next_state == 4:
+                timeout, error = self._seconds_until_next_bar()
+                if timeout is None:
+                    return {
+                        "playing": loop_index,
+                        "confirmed": False,
+                        "observed": True,
+                        "status": "recovery_required",
+                        "pending": False,
+                        "error": error,
+                    }
+                transition = {
+                    "phase": "waiting_for_playing",
+                    "deadline": self._clock() + timeout,
+                    "play_mode": str(settings["play_mode"]),
+                    "command_error": None,
+                }
+                self._pending_recording_plays[loop_index] = transition
+                return self._pending_recording_play_result(loop_index, transition)
             if self._is_recording_or_pending(loop):
                 raise RuntimeError("The target loop already has a pending or active operation.")
             if self._has_pending_operation(loop):

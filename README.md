@@ -93,6 +93,14 @@ Play utilise `trigger` pour une loop arrêtée, `mute_off` pour une loop muette,
 `pause` pour une loop en pause et aucune commande pour une loop déjà active.
 Record et Overdub conservent les commandes OSC natives et affichent `pending`
 tant que SooperLooper attend une frontière de synchronisation.
+Pendant `WaitStart`, Play mémorise la demande sans renvoyer `record`; dès que
+SooperLooper confirme l'état Recording, le gestionnaire envoie une seule
+commande `record` pour demander la fin quantifiée de la prise. Pendant
+Recording, cette commande est envoyée immédiatement. Le backend confirme
+WaitStop puis Playing par relecture OSC; il exige un BBT JACK roulant pour
+borner l'attente. Si la transition ou son état ne peut pas être confirmé,
+l'interface signale une récupération nécessaire sans renvoyer la commande.
+Les autres transitions d'enregistrement, notamment Overdub, restent protégées.
 
 La page propose les modes Single/Multi, Phrase Change Immediate/Loop End et
 Loop Sync. Single garantit au plus une sortie de loop audible; Loop End reporte

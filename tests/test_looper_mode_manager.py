@@ -48,6 +48,40 @@ class LooperModeManagerTests(unittest.TestCase):
             clock=lambda: now[0],
         )
 
+    def make_recording_play_manager(self, state, play_mode="multi", now=None):
+        now = now if now is not None else [0.0]
+        loops = [
+            {
+                "index": index,
+                "state": state if index == 0 else 0,
+                "next_state": -1,
+                "waiting": state == 1 if index == 0 else False,
+                "has_loop": state in {2, 3, 4} if index == 0 else False,
+            }
+            for index in range(4)
+        ]
+        status = {"loop_count": 4, "loops": loops}
+        client = mock.Mock()
+        client.status.return_value = status
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        settings["play_mode"] = play_mode
+        transport = {
+            "running": True,
+            "tempo": 120.0,
+            "beat": 1,
+            "tick": 0,
+            "ticks_per_beat": 1920.0,
+            "beats_per_bar": 4,
+        }
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: settings.update(value),
+            factory=lambda: client,
+            clock=lambda: now[0],
+            transport_status=lambda: transport,
+        )
+        return manager, status, client, settings, now
+
     def test_switching_to_single_keeps_lowest_playing_track(self):
         status = {
             "loops": [
@@ -398,6 +432,175 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertEqual(result["status"], "pending")
         self.assertTrue(result["pending"])
         client.hit.assert_not_called()
+
+    def test_play_during_recording_sends_record_and_confirms_playback(self):
+        manager, status, client, _, _ = self.make_recording_play_manager(2)
+        target = status["loops"][0]
+
+        def finish_recording(index, command):
+            target.update(state=3, next_state=4, waiting=True)
+
+        client.hit.side_effect = finish_recording
+
+        result = manager.play(0)
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(result["phase"], "waiting_for_playing")
+        client.hit.assert_called_once_with(0, "record")
+
+        target.update(state=4, next_state=-1, waiting=False, has_loop=True)
+        manager.reconcile_pending_recording_plays()
+
+        self.assertEqual(
+            manager.recording_play_status()["last"]["status"],
+            "runtime_applied",
+        )
+        self.assertEqual(client.hit.call_args_list, [mock.call(0, "record")])
+        self.assertEqual(
+            [loop["state"] for loop in status["loops"][1:]],
+            [0, 0, 0],
+        )
+
+    def test_play_during_wait_start_is_deferred_and_sends_record_once(self):
+        manager, status, client, _, _ = self.make_recording_play_manager(1)
+        target = status["loops"][0]
+        client.hit.side_effect = lambda index, command: target.update(
+            state=3,
+            next_state=4,
+            waiting=True,
+        )
+
+        first = manager.play(0)
+        repeated = manager.play(0)
+        self.assertEqual(first["status"], "pending")
+        self.assertEqual(repeated["status"], "pending")
+        client.hit.assert_not_called()
+
+        target.update(state=2, next_state=-1, waiting=False)
+        manager.reconcile_pending_recording_plays()
+        self.assertEqual(client.hit.call_args_list, [mock.call(0, "record")])
+        self.assertEqual(
+            manager.recording_play_status()["pending"][0]["phase"],
+            "waiting_for_playing",
+        )
+
+        target.update(state=4, next_state=-1, waiting=False, has_loop=True)
+        manager.reconcile_pending_recording_plays()
+        self.assertEqual(
+            manager.recording_play_status()["last"]["status"],
+            "runtime_applied",
+        )
+        self.assertEqual(client.hit.call_args_list, [mock.call(0, "record")])
+
+    def test_wait_start_times_out_without_sending_record_again(self):
+        manager, status, client, _, now = self.make_recording_play_manager(1)
+        result = manager.play(0)
+        self.assertEqual(result["status"], "pending")
+
+        now[0] += 10.0
+        manager.reconcile_pending_recording_plays()
+
+        self.assertEqual(
+            manager.recording_play_status()["last"]["status"],
+            "recovery_required",
+        )
+        client.hit.assert_not_called()
+
+    def test_record_hit_error_after_execution_is_confirmed_by_readback(self):
+        manager, status, client, _, _ = self.make_recording_play_manager(2)
+        target = status["loops"][0]
+
+        def hit_then_raise(index, command):
+            target.update(state=3, next_state=4, waiting=True)
+            raise OSError("OSC response lost after execution")
+
+        client.hit.side_effect = hit_then_raise
+        pending = manager.play(0)
+        self.assertEqual(pending["status"], "pending")
+        self.assertIn("OSC record command outcome is uncertain", pending["error"])
+        client.hit.assert_called_once_with(0, "record")
+
+        target.update(state=4, next_state=-1, waiting=False, has_loop=True)
+        manager.reconcile_pending_recording_plays()
+        result = manager.recording_play_status()["last"]
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertIn("OSC response lost after execution", result["error"])
+
+    def test_record_hit_error_without_transition_requires_recovery(self):
+        manager, _, client, _, _ = self.make_recording_play_manager(2)
+        client.hit.side_effect = OSError("OSC command failed")
+
+        result = manager.play(0)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertFalse(result["pending"])
+        self.assertIn("OSC record command failed", result["error"])
+        client.hit.assert_called_once_with(0, "record")
+
+    def test_record_hit_without_transition_times_out_without_resending(self):
+        manager, _, client, _, now = self.make_recording_play_manager(2)
+
+        result = manager.play(0)
+        self.assertEqual(result["status"], "pending")
+
+        now[0] += 10.0
+        manager.reconcile_pending_recording_plays()
+
+        self.assertEqual(
+            manager.recording_play_status()["last"]["status"],
+            "recovery_required",
+        )
+        client.hit.assert_called_once_with(0, "record")
+
+    def test_play_during_recording_requires_valid_running_jack_bbt(self):
+        manager, _, client, _, _ = self.make_recording_play_manager(2)
+        manager._transport_status = lambda: {
+            "running": False,
+            "tempo": 120.0,
+            "beat": 1,
+            "tick": 0,
+            "ticks_per_beat": 1920.0,
+            "beats_per_bar": 4,
+        }
+
+        result = manager.play(0)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertIn("JACK BBT is unavailable or invalid", result["error"])
+        client.hit.assert_not_called()
+
+    def test_single_mode_is_enforced_after_recording_playback_is_confirmed(self):
+        manager, status, client, _, _ = self.make_recording_play_manager(
+            2,
+            play_mode="single",
+        )
+        status["loops"][1].update(state=4, has_loop=True)
+        target = status["loops"][0]
+
+        def hit(index, command):
+            if command == "record":
+                target.update(state=3, next_state=4, waiting=True)
+            elif command == "mute_on":
+                status["loops"][index].update(state=10, waiting=False)
+
+        client.hit.side_effect = hit
+        self.assertEqual(manager.play(0)["status"], "pending")
+        target.update(state=4, next_state=-1, waiting=False, has_loop=True)
+
+        manager.reconcile_pending_recording_plays()
+
+        self.assertIn(mock.call(0, "record"), client.hit.call_args_list)
+        self.assertIn(mock.call(1, "mute_on"), client.hit.call_args_list)
+        self.assertEqual(
+            manager.recording_play_status()["last"]["status"],
+            "runtime_applied",
+        )
+
+    def test_play_during_overdub_remains_protected(self):
+        manager, status, _, _, _ = self.make_recording_play_manager(0)
+        status["loops"][0].update(state=5, has_loop=True)
+
+        with self.assertRaises(RuntimeError):
+            manager.play(0)
 
     def test_play_hit_exception_before_execution_returns_recovery_required(self):
         status = {

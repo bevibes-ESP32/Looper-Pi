@@ -69,6 +69,7 @@ WEB_HOST = "0.0.0.0"
 WEB_PORT = 80
 JACK_READY_TIMEOUT = 15.0
 JACK_READY_POLL_INTERVAL = 0.25
+RECORDING_PLAY_POLL_INTERVAL = 0.1
 SAMPLE_RATE_CACHE_TTL = 300.0
 AUDIO_LIFECYCLE_LOCK = threading.RLock()
 SAMPLE_RATE_CACHE: dict[
@@ -2007,10 +2008,16 @@ def main() -> int:
     print(f"Looper Pi audio configurator listening on http://{host}/", flush=True)
     XRUN_COUNTER.start()
     phrase_stop = threading.Event()
+    next_recording_play_poll = 0.0
 
     def reconcile_phrases() -> None:
+        nonlocal next_recording_play_poll
         while not phrase_stop.is_set():
             LOOPER_MODE_MANAGER.reconcile_pending_phrase()
+            now = time.monotonic()
+            if now >= next_recording_play_poll:
+                LOOPER_MODE_MANAGER.reconcile_pending_recording_plays()
+                next_recording_play_poll = now + RECORDING_PLAY_POLL_INTERVAL
             phrase_stop.wait(0.05)
 
     phrase_thread = threading.Thread(

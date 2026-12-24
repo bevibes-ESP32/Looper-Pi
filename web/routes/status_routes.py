@@ -95,6 +95,11 @@ def handle_status_get(
                     if looper_manager is not None
                     else None
                 )
+                status["recording_play_transition"] = (
+                    looper_manager.recording_play_status()
+                    if looper_manager is not None
+                    else {"pending": [], "last": None}
+                )
                 status["selected_loop"] = (
                     looper_manager.selected_loop()
                     if looper_manager is not None

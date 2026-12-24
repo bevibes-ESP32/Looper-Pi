@@ -354,6 +354,12 @@ def handle_post(
                 if not available:
                     handler.send_json(400, {"error": "Piste SooperLooper indisponible."})
                     return True
+                target_loop = available[0]
+                recording_play = int(target_loop.get("state", -1)) in {1, 2} or (
+                    int(target_loop.get("state", -1)) == 3
+                    and bool(target_loop.get("waiting", False))
+                    and int(target_loop.get("next_state", -1)) == 4
+                )
                 playing_indices = looper_manager.playing_loop_indices(
                     status["loops"]
                 )
@@ -368,7 +374,7 @@ def handle_post(
                         if loop["index"] == selected
                     ),
                     min(playing, key=lambda loop: loop["index"], default=None),
-                )
+                ) if not recording_play else None
                 if source_loop is not None and source_loop["index"] != loop_index:
                     if not looper_manager.is_playback_confirmed(source_loop):
                         handler.send_json(

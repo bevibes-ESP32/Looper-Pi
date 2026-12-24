@@ -13,6 +13,8 @@
     let commandMessageUntil = 0;
     let commandsInFlight = 0;
     let lastTransitionStatusSeen = null;
+    let lastRecordingPlaySequenceSeen = null;
+    let hasSeenRecordingPlayResult = false;
 
     const stateLabels = {
         0: "Arrêté",
@@ -131,6 +133,26 @@
                 "partial_failure",
                 "recovery_required"
             ].includes(transitionStatus);
+            const recordingPlayTransition = result.recording_play_transition || {};
+            const recordingPlayLast = recordingPlayTransition.last;
+            const recordingPlaySequence = recordingPlayLast
+                && recordingPlayLast.sequence;
+            const recordingPlayChanged =
+                recordingPlaySequence !== undefined
+                && hasSeenRecordingPlayResult
+                && recordingPlaySequence !== lastRecordingPlaySequenceSeen;
+            if (recordingPlaySequence !== undefined) {
+                lastRecordingPlaySequenceSeen = recordingPlaySequence;
+                hasSeenRecordingPlayResult = true;
+            }
+            const recordingPlayNeedsRecovery =
+                recordingPlayLast
+                && recordingPlayLast.status === "recovery_required";
+            const recordingPlayPending =
+                Array.isArray(recordingPlayTransition.pending)
+                && recordingPlayTransition.pending.length > 0;
+            const recordingPlayPendingError = recordingPlayPending
+                && recordingPlayTransition.pending[0].error;
             const unknownAudibility = Array.isArray(
                 result.audibility_unknown_loop_indices
             ) && result.audibility_unknown_loop_indices.length > 0;
@@ -138,19 +160,26 @@
             const persistentEngineIssue = Boolean(
                 result.settings_warning
                 || transitionNeedsRecovery
+                || recordingPlayNeedsRecovery
                 || unknownAudibility
                 || result.loop_sync_confirmed === false
                 || serviceMismatch
             );
             if (persistentEngineIssue) {
-                message.className = transitionNeedsRecovery || unknownAudibility
+                message.className =
+                    transitionNeedsRecovery
+                    || recordingPlayNeedsRecovery
+                    || unknownAudibility
                     ? "error"
                     : "warning";
                 message.textContent = result.settings_warning
                     || (
-                        transitionNeedsRecovery
-                            ? "Transition Loop End en échec ou en récupération; vérifiez les pistes."
-                            : unknownAudibility
+                        recordingPlayNeedsRecovery
+                            ? recordingPlayLast.error
+                                || "PLAY pendant REC n’a pas pu être confirmé; vérifiez l’état moteur."
+                            : transitionNeedsRecovery
+                                ? "Transition Loop End en échec ou en récupération; vérifiez les pistes."
+                                : unknownAudibility
                                 ? "Audibilité inconnue sur une ou plusieurs pistes; vérifiez l’état moteur."
                                 : serviceMismatch
                                     ? `Le service expose ${count} loop(s), mais l’interface en prévoit ${loops.length}.`
@@ -160,6 +189,21 @@
                 message.className = "warning";
                 message.textContent =
                     `Transition Loop End en attente vers la loop ${Number(result.pending_phrase.target) + 1}.`;
+            } else if (commandsInFlight === 0 && recordingPlayPending) {
+                message.className = "warning";
+                message.textContent =
+                    recordingPlayPendingError
+                        ? `PLAY en attente de confirmation OSC : ${recordingPlayPendingError}`
+                        : "PLAY en attente de la transition réelle REC → PLAY.";
+            } else if (
+                commandsInFlight === 0
+                && recordingPlayChanged
+                && recordingPlayLast.status === "runtime_applied"
+            ) {
+                message.className = "success";
+                message.textContent =
+                    "REC terminé et passage en lecture confirmé par SooperLooper.";
+                commandMessageUntil = Date.now() + 5000;
             } else if (
                 commandsInFlight === 0
                 && transitionStatusChanged
@@ -399,10 +443,20 @@
                 if (quantize) quantize.disabled = false;
                 card.querySelectorAll("button").forEach(button => {
                     const action = button.dataset.action;
-                    const unavailable = !hasLoop && !["record", "select"].includes(action);
+                    const playDuringRecording =
+                        action === "play"
+                        && [1, 2].includes(Number(loop.state));
+                    const unavailable = !hasLoop
+                        && !["record", "select"].includes(action)
+                        && !playDuringRecording;
                     const busyAction =
-                        pendingOperation
-                        || (recordingOperation && ["record", "play", "overdub"].includes(action));
+                        (pendingOperation
+                            && !(action === "play" && Number(loop.state) === 1))
+                        || (
+                            recordingOperation
+                            && ["record", "play", "overdub"].includes(action)
+                            && !playDuringRecording
+                        );
                     button.disabled =
                         controlsInFlight.has(button)
                         || unavailable
