@@ -344,57 +344,60 @@ def handle_post(
                     ),
                 )
                 return True
-            if action in {"record", "overdub", "play", "stop"} and settings["play_mode"] == "single":
+            if (
+                action == "play"
+                and settings["play_mode"] == "single"
+                and settings["phrase_change"] == "loop_end"
+            ):
                 status = client.status()
                 available = [loop for loop in status["loops"] if loop["index"] == loop_index]
                 if not available:
                     handler.send_json(400, {"error": "Piste SooperLooper indisponible."})
                     return True
-                if action == "play" and settings["phrase_change"] == "loop_end":
-                    playing_indices = looper_manager.playing_loop_indices(
-                        status["loops"]
-                    )
-                    playing = [
-                        loop for loop in status["loops"]
-                        if loop["index"] in playing_indices
-                    ]
-                    selected = looper_manager.selected_loop()
-                    source_loop = next(
-                        (
-                            loop for loop in playing
-                            if loop["index"] == selected
-                        ),
-                        min(playing, key=lambda loop: loop["index"], default=None),
-                    )
-                    if source_loop is not None and source_loop["index"] != loop_index:
-                        if not looper_manager.is_playback_confirmed(source_loop):
-                            handler.send_json(
-                                409,
-                                {"error": "La piste source a une transition en attente."},
-                            )
-                            return True
-                        try:
-                            looper_manager.request_phrase_change(
-                                source_loop["index"],
-                                loop_index,
-                            )
-                        except SooperLooperError as exc:
-                            handler.send_json(503, {"error": str(exc)})
-                            return True
-                        except (RuntimeError, ValueError) as exc:
-                            handler.send_json(409, {"error": str(exc)})
-                            return True
-                        _send_result(
-                            handler,
-                            {
-                                "status": "pending",
-                                "observed": False,
-                                "confirmed": False,
-                                "pending": True,
-                            },
-                            "Changement prévu à la fin de la boucle.",
+                playing_indices = looper_manager.playing_loop_indices(
+                    status["loops"]
+                )
+                playing = [
+                    loop for loop in status["loops"]
+                    if loop["index"] in playing_indices
+                ]
+                selected = looper_manager.selected_loop()
+                source_loop = next(
+                    (
+                        loop for loop in playing
+                        if loop["index"] == selected
+                    ),
+                    min(playing, key=lambda loop: loop["index"], default=None),
+                )
+                if source_loop is not None and source_loop["index"] != loop_index:
+                    if not looper_manager.is_playback_confirmed(source_loop):
+                        handler.send_json(
+                            409,
+                            {"error": "La piste source a une transition en attente."},
                         )
                         return True
+                    try:
+                        looper_manager.request_phrase_change(
+                            source_loop["index"],
+                            loop_index,
+                        )
+                    except SooperLooperError as exc:
+                        handler.send_json(503, {"error": str(exc)})
+                        return True
+                    except (RuntimeError, ValueError) as exc:
+                        handler.send_json(409, {"error": str(exc)})
+                        return True
+                    _send_result(
+                        handler,
+                        {
+                            "status": "pending",
+                            "observed": False,
+                            "confirmed": False,
+                            "pending": True,
+                        },
+                        "Changement prévu à la fin de la boucle.",
+                    )
+                    return True
             if action in {"record", "overdub", "mute", "clear", "play", "stop"}:
                 operation = {
                     "record": looper_manager.record,

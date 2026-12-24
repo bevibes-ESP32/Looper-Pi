@@ -354,6 +354,103 @@ class SooperLooperWebTests(unittest.TestCase):
             [mock.call(2, "trigger"), mock.call(0, "undo_all")],
         )
 
+    def test_single_route_skips_prerequisite_status_for_non_loop_end_actions(self):
+        import routes.sooperlooper_routes as sooperlooper_routes
+
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "single",
+            "phrase_change": "immediate",
+            "loop_sync": False,
+            "loops": [],
+        }
+        methods = {
+            "record": "record",
+            "overdub": "overdub",
+            "stop": "stop",
+            "play": "play",
+        }
+        with (
+            mock.patch.object(
+                sooperlooper_routes,
+                "load_sooperlooper_settings",
+                return_value=settings,
+            ),
+            mock.patch.object(
+                web.SooperLooperClient,
+                "status",
+            ) as status,
+        ):
+            for action, method_name in methods.items():
+                with self.subTest(action=action):
+                    with mock.patch.object(
+                        web.LOOPER_MODE_MANAGER,
+                        method_name,
+                        return_value={
+                            "status": "runtime_applied",
+                            "confirmed": True,
+                            "observed": True,
+                        },
+                    ) as manager_method:
+                        with urlopen(
+                            self.post(f"/sooperlooper/0/{action}", {}),
+                            timeout=2,
+                        ) as response:
+                            self.assertEqual(response.status, 200)
+                    manager_method.assert_called_once_with(0)
+                    status.assert_not_called()
+
+    def test_single_loop_end_play_keeps_prerequisite_status_read(self):
+        import routes.sooperlooper_routes as sooperlooper_routes
+
+        settings = {
+            "sync_source": -1.0,
+            "play_mode": "single",
+            "phrase_change": "loop_end",
+            "loop_sync": False,
+            "loops": [],
+        }
+        status_value = {
+            "loops": [
+                {
+                    "index": 0,
+                    "state": 0,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": True,
+                }
+            ]
+        }
+        with (
+            mock.patch.object(
+                sooperlooper_routes,
+                "load_sooperlooper_settings",
+                return_value=settings,
+            ),
+            mock.patch.object(
+                web.SooperLooperClient,
+                "status",
+                return_value=status_value,
+            ) as status,
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "play",
+                return_value={
+                    "status": "runtime_applied",
+                    "confirmed": True,
+                    "observed": True,
+                },
+            ) as play,
+        ):
+            with urlopen(
+                self.post("/sooperlooper/0/play", {}),
+                timeout=2,
+            ) as response:
+                self.assertEqual(response.status, 200)
+
+        status.assert_called_once_with()
+        play.assert_called_once_with(0)
+
     def test_action_route_preserves_pending_and_recovery_required_results(self):
         settings = {
             "sync_source": -1.0,
