@@ -56,7 +56,6 @@ SUPPORTED_HIT_COMMANDS = frozenset(
         "oneshot",
         "trigger",
         "substitute",
-        "undo_all",
         "redo_all",
         "mute_on",
         "mute_off",
@@ -102,7 +101,7 @@ def default_sooperlooper_settings() -> dict[str, object]:
                 "round": False,
                 "relative_sync": False,
                 "mute_quantized": False,
-                "overdub_quantized": False,
+                "overdub_quantized": True,
             }
             for _ in range(MAX_WEB_LOOPS)
         ],

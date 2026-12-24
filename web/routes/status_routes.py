@@ -33,11 +33,34 @@ def handle_status_get(
                 else nullcontext()
             )
             with operation_lock:
-                status = sooperlooper_factory().status()
+                transport_status = None
+                transport_error = None
+                try:
+                    transport_status = transport_request("status")
+                except (TransportClientError, AttributeError, OSError) as exc:
+                    transport_error = str(exc)
+
+                cycle_policy = {"status": "idle", "observed": True}
+                sync_profile_result = {"status": "idle", "observed": True}
                 if looper_manager is not None:
                     try:
-                        status["cycle_policy"] = (
-                            looper_manager.reconcile_cycle_policy()
+                        cycle_policy = looper_manager.reconcile_cycle_policy()
+                    except (
+                        OSError,
+                        RuntimeError,
+                        AttributeError,
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                    ) as exc:
+                        cycle_policy = {
+                            "status": "recovery_required",
+                            "observed": False,
+                            "error": str(exc),
+                        }
+                    try:
+                        sync_profile_result = (
+                            looper_manager.reconcile_pending_sync_profile()
                         )
                     except (
                         OSError,
@@ -47,19 +70,30 @@ def handle_status_get(
                         TypeError,
                         ValueError,
                     ) as exc:
-                        status["cycle_policy"] = {
+                        sync_profile_result = {
                             "status": "recovery_required",
                             "observed": False,
                             "error": str(exc),
                         }
-                transport_status = None
-                try:
-                    transport_status = transport_request("status")
-                except (TransportClientError, AttributeError, OSError) as exc:
-                    status["transport_error"] = str(exc)
+
+                status = sooperlooper_factory().status()
+                if transport_error is not None:
+                    status["transport_error"] = transport_error
                 status["transport"] = transport_status
+                status["cycle_policy"] = cycle_policy
+                status["sync_profile_result"] = sync_profile_result
+                if looper_manager is not None:
+                    status["sync_profile"] = looper_manager.sync_profile_status(
+                        status,
+                        transport_status,
+                    )
                 loops = LooperModeManager.annotate_loop_runtime(
-                    status.get("loops", [])
+                    status.get("loops", []),
+                    (
+                        looper_manager.undo_uncertain_loops()
+                        if looper_manager is not None
+                        else None
+                    ),
                 )
                 for loop in loops:
                     loop["timing"] = LOOP_TIMING_TRACKER.analyze(

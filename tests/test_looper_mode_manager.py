@@ -19,23 +19,54 @@ class LooperModeManagerTests(unittest.TestCase):
         settings["loop_sync"] = loop_sync
         for index, preference in enumerate(preferences):
             settings["loops"][index]["sync"] = preference
-        runtime = list(runtime_sync)
+        runtime = [
+            {
+                "index": index,
+                "state": 0,
+                "next_state": -1,
+                "waiting": False,
+                "has_loop": False,
+                **settings["loops"][index],
+                "sync": runtime_sync[index],
+            }
+            for index in range(len(runtime_sync))
+        ]
+        globals_state = {"sync_source": -1.0, "eighth_per_cycle": 8}
         client = mock.Mock()
         client.status.side_effect = lambda: {
-            "loops": [
-                {"index": index, "sync": runtime[index]}
-                for index in range(len(runtime))
-            ]
+            "loop_count": len(runtime),
+            **globals_state,
+            "loops": [dict(loop) for loop in runtime],
         }
 
-        def set_sync(index, enabled):
-            runtime[index] = enabled
+        def set_control(control):
+            def update(index, value):
+                runtime[index][control] = value
+            return update
 
-        client.set_sync.side_effect = set_sync
+        for control in (
+            "sync",
+            "playback_sync",
+            "quantize",
+            "overdub_quantized",
+            "round",
+            "relative_sync",
+            "mute_quantized",
+        ):
+            getattr(client, f"set_{control}").side_effect = set_control(control)
+
+        def set_global(control, value):
+            globals_state[control] = value
+
+        client.set_global.side_effect = set_global
+        client.set_eighth_per_cycle.side_effect = (
+            lambda value: globals_state.__setitem__("eighth_per_cycle", value)
+        )
         manager = looper_mode_manager.LooperModeManager(
             load_settings=lambda: settings,
             save_settings=lambda value: settings.update(value),
             factory=lambda: client,
+            transport_status=lambda: {"meter": "4/4"},
         )
         return manager, settings, runtime, client
 
@@ -945,7 +976,9 @@ class LooperModeManagerTests(unittest.TestCase):
     def test_configuration_changes_use_the_transactional_settings_callback(self):
         settings = sooperlooper_control.default_sooperlooper_settings()
         status = {
+            "loop_count": 4,
             "sync_source": settings["sync_source"],
+            "eighth_per_cycle": 8,
             "loops": [
                 {
                     "index": index,
@@ -957,6 +990,8 @@ class LooperModeManagerTests(unittest.TestCase):
                     "quantize": 0,
                     "round": False,
                     "relative_sync": False,
+                    "mute_quantized": False,
+                    "overdub_quantized": True,
                     "has_loop": True,
                 }
                 for index in range(4)
@@ -971,6 +1006,21 @@ class LooperModeManagerTests(unittest.TestCase):
         client.set_sync.side_effect = (
             lambda index, value: status["loops"][index].update(sync=value)
         )
+        client.set_eighth_per_cycle.side_effect = lambda value: status.update(
+            eighth_per_cycle=value
+        )
+        for control in (
+            "playback_sync",
+            "overdub_quantized",
+            "round",
+            "relative_sync",
+            "mute_quantized",
+        ):
+            getattr(client, f"set_{control}").side_effect = (
+                lambda index, value, control=control: status["loops"][index].update(
+                    **{control: value}
+                )
+            )
         updates = []
 
         def update_settings(mutator):
@@ -985,19 +1035,20 @@ class LooperModeManagerTests(unittest.TestCase):
             save_settings=legacy_save,
             factory=lambda: client,
             update_settings=update_settings,
+            transport_status=lambda: {"meter": "4/4"},
         )
 
         self.assertTrue(manager.set_play_mode("single")["persisted"])
         self.assertTrue(manager.set_phrase_change("loop_end")["persisted"])
-        self.assertTrue(manager.set_sync_source(-2.0)["persisted"])
+        self.assertTrue(manager.set_sync_source(-1.0)["persisted"])
         self.assertTrue(manager.set_sync_control(0, "quantize", 2)["persisted"])
         self.assertTrue(manager.set_loop_sync(True)["persisted"])
 
-        self.assertEqual(len(updates), 4)
+        self.assertEqual(len(updates), 5)
         self.assertEqual(settings["play_mode"], "single")
         self.assertEqual(settings["phrase_change"], "loop_end")
-        self.assertEqual(settings["sync_source"], -2.0)
-        self.assertEqual(settings["loops"][0]["quantize"], 2)
+        self.assertEqual(settings["sync_source"], -1.0)
+        self.assertEqual(settings["loops"][0]["quantize"], 1)
         self.assertTrue(settings["loop_sync"])
         legacy_save.assert_not_called()
 
@@ -1011,12 +1062,22 @@ class LooperModeManagerTests(unittest.TestCase):
             factory=lambda: client,
         )
 
-        result = manager.set_sync_source(-2.0)
+        result = manager.set_sync_source(-1.0)
 
         self.assertEqual(result["status"], "recovery_required")
         self.assertFalse(result["observed"])
         self.assertIn("OSC offline", result["error"])
         self.assertEqual(settings["sync_source"], -1.0)
+
+    def test_sync_source_rejects_non_jack_sources(self):
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda _value: None,
+            factory=mock.Mock,
+        )
+
+        with self.assertRaisesRegex(ValueError, "JACK Transport"):
+            manager.set_sync_source(-2.0)
 
     def test_loop_end_is_cancelled_before_execution(self):
         client = mock.Mock()
@@ -1675,27 +1736,7 @@ class LooperModeManagerTests(unittest.TestCase):
             "target_unmute_sent",
         )
 
-    def test_loop_sync_preserves_individual_sync_preferences(self):
-        settings = sooperlooper_control.default_sooperlooper_settings()
-        settings["loops"][0]["sync"] = False
-        settings["loops"][1]["sync"] = True
-        client = mock.Mock()
-        client.status.return_value = {
-            "loops": [
-                {"index": index, "sync": True}
-                for index in range(4)
-            ]
-        }
-        manager = looper_mode_manager.LooperModeManager(
-            load_settings=lambda: settings,
-            save_settings=lambda value: None,
-            factory=lambda: client,
-        )
-        manager.set_loop_sync(True)
-        self.assertFalse(settings["loops"][0]["sync"])
-        self.assertTrue(settings["loops"][1]["sync"])
-
-    def test_loop_sync_enable_disable_restores_individual_preferences(self):
+    def test_sync_profiles_apply_explicit_values_to_all_tracks(self):
         preferences = [False, True, False, True]
         manager, settings, runtime, client = self.make_sync_manager(
             preferences,
@@ -1704,22 +1745,68 @@ class LooperModeManagerTests(unittest.TestCase):
         )
         enabled = manager.set_loop_sync(True)
         self.assertTrue(enabled["confirmed"])
-        self.assertTrue(enabled["loop_sync"])
-        self.assertEqual(runtime, [True, True, True, True])
+        self.assertTrue(enabled["effective"])
         self.assertEqual(
-            [loop["sync"] for loop in settings["loops"]],
-            preferences,
+            [loop["sync"] for loop in runtime],
+            [True, True, True, True],
         )
+        for loop in runtime:
+            self.assertTrue(loop["playback_sync"])
+            self.assertEqual(loop["quantize"], 1)
+            self.assertTrue(loop["overdub_quantized"])
+            self.assertFalse(loop["round"])
+            self.assertFalse(loop["relative_sync"])
+            self.assertFalse(loop["mute_quantized"])
 
         disabled = manager.set_loop_sync(False)
         self.assertTrue(disabled["confirmed"])
-        self.assertFalse(disabled["loop_sync"])
-        self.assertEqual(runtime, preferences)
+        self.assertFalse(disabled["effective"])
         self.assertEqual(
-            [call.args for call in client.set_sync.call_args_list],
-            [(index, True) for index in range(4)]
-            + [(0, False), (2, False)],
+            [loop["sync"] for loop in runtime],
+            [False, False, False, False],
         )
+        for loop in runtime:
+            self.assertFalse(loop["playback_sync"])
+            self.assertEqual(loop["quantize"], 0)
+            self.assertFalse(loop["overdub_quantized"])
+            self.assertFalse(loop["round"])
+            self.assertFalse(loop["relative_sync"])
+            self.assertFalse(loop["mute_quantized"])
+        self.assertEqual([loop["sync"] for loop in settings["loops"]], [False] * 4)
+        self.assertEqual(settings["sync_source"], -1.0)
+
+    def test_sync_profile_waits_for_all_tracks_to_be_off_or_paused(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        runtime[2]["state"] = 4
+
+        pending = manager.set_loop_sync(False)
+
+        self.assertEqual(pending["status"], "pending")
+        self.assertFalse(pending["confirmed"])
+        client.set_sync.assert_not_called()
+        runtime[2]["state"] = 14
+        applied = manager.reconcile_pending_sync_profile()
+        self.assertEqual(applied["status"], "runtime_applied")
+        self.assertTrue(applied["confirmed"])
+        self.assertEqual([loop["sync"] for loop in runtime], [False] * 4)
+
+    def test_sync_profile_uses_cycle_length_for_active_jack_meter(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        manager._transport_status = lambda: {"meter": "6/8"}
+
+        result = manager.set_loop_sync(True)
+
+        self.assertTrue(result["confirmed"])
+        self.assertEqual(result["eighth_per_cycle"], 6)
+        client.set_eighth_per_cycle.assert_called_once_with(6)
 
     def test_individual_sync_changes_are_saved_without_disabling_loop_sync(self):
         preferences = [True, True, False, True]
@@ -1741,101 +1828,45 @@ class LooperModeManagerTests(unittest.TestCase):
             [loop["sync"] for loop in settings["loops"]],
             [False, False, False, True],
         )
-        self.assertEqual(runtime, [True, True, True, True])
+        self.assertEqual([loop["sync"] for loop in runtime], [True] * 4)
 
         manager.set_loop_sync(False)
-        self.assertEqual(runtime, [False, False, False, True])
+        self.assertEqual([loop["sync"] for loop in runtime], [False] * 4)
 
-    def test_loop_sync_requires_exactly_four_tracks_before_changes(self):
+    def test_sync_profile_requires_exactly_four_tracks_before_changes(self):
         manager, settings, runtime, client = self.make_sync_manager(
             [True, True, True, True],
             False,
             [False, False, False],
         )
-        result = manager.set_loop_sync(True)
 
-        self.assertEqual(result["status"], "failed")
-        self.assertFalse(result["confirmed"])
+        with self.assertRaisesRegex(RuntimeError, "exactly 4"):
+            manager.set_loop_sync(True)
         self.assertEqual(settings["loop_sync"], False)
-        self.assertEqual(runtime, [False, False, False])
+        self.assertEqual([loop["sync"] for loop in runtime], [False] * 3)
         client.set_sync.assert_not_called()
 
-    def test_loop_sync_rolls_back_failures_on_each_track(self):
-        for failing_index in range(4):
-            with self.subTest(failing_index=failing_index):
-                manager, settings, runtime, client = self.make_sync_manager(
-                    [False, False, False, False],
-                    False,
-                    [False, False, False, False],
-                )
-
-                def fail_one_target(index, enabled):
-                    if index == failing_index and enabled:
-                        raise OSError("OSC outcome uncertain")
-                    runtime[index] = enabled
-
-                client.set_sync.side_effect = fail_one_target
-                result = manager.set_loop_sync(True)
-
-                self.assertEqual(result["status"], "failed")
-                self.assertTrue(result["rollback_confirmed"])
-                self.assertTrue(result["loop_sync_confirmed"])
-                self.assertFalse(settings["loop_sync"])
-                self.assertEqual(runtime, [False, False, False, False])
-
-    def test_loop_sync_reports_recovery_required_after_partial_rollback(self):
+    def test_sync_profile_rolls_back_a_failed_write(self):
         manager, settings, runtime, client = self.make_sync_manager(
-            [False, False, False, False],
-            False,
-            [False, False, False, False],
+            [True] * 4,
+            True,
+            [True] * 4,
         )
 
-        def fail_target_and_rollback(index, enabled):
-            if (index == 2 and enabled) or (index == 1 and not enabled):
+        def fail_quantize(index, value):
+            if index == 2 and value == 0:
                 raise OSError("OSC command failed")
-            runtime[index] = enabled
+            runtime[index]["quantize"] = value
 
-        client.set_sync.side_effect = fail_target_and_rollback
-        result = manager.set_loop_sync(True)
-
-        self.assertEqual(result["status"], "recovery_required")
-        self.assertFalse(result["rollback_confirmed"])
-        self.assertFalse(settings["loop_sync"])
-        self.assertTrue(result["effective_sync_state"][1])
-
-    def test_loop_sync_readback_failure_rolls_back_and_confirms_prior_state(self):
-        manager, settings, runtime, client = self.make_sync_manager(
-            [False, False, False, False],
-            False,
-            [False, False, False, False],
-        )
-        status_reads = [0]
-
-        def status():
-            status_reads[0] += 1
-            if 2 <= status_reads[0] <= 7:
-                raise OSError("OSC readback temporarily unavailable")
-            return {
-                "loops": [
-                    {"index": index, "sync": runtime[index]}
-                    for index in range(4)
-                ]
-            }
-
-        client.status.side_effect = status
-        client.set_sync.side_effect = lambda index, enabled: runtime.__setitem__(
-            index,
-            enabled,
-        )
-
-        result = manager.set_loop_sync(True)
+        client.set_quantize.side_effect = fail_quantize
+        result = manager.set_loop_sync(False)
 
         self.assertEqual(result["status"], "failed")
-        self.assertFalse(result["confirmed"])
         self.assertTrue(result["rollback_confirmed"])
-        self.assertEqual(result["effective_sync_state"], [False] * 4)
-        self.assertEqual(runtime, [False] * 4)
-        self.assertFalse(settings["loop_sync"])
+        self.assertTrue(settings["loop_sync"])
+        self.assertTrue(all(loop["sync"] for loop in runtime))
+        self.assertTrue(all(loop["playback_sync"] for loop in runtime))
+        self.assertTrue(all(loop["quantize"] == 1 for loop in runtime))
 
     def test_sync_preference_survives_settings_reload(self):
         import os
@@ -1876,21 +1907,22 @@ class LooperModeManagerTests(unittest.TestCase):
         )
         self.assertTrue(reloaded["loop_sync"])
 
-    def test_loop_sync_readback_validation_failure_is_reported_without_name_error(self):
+    def test_sync_profile_noop_does_not_send_redundant_osc_writes(self):
         manager, settings, runtime, client = self.make_sync_manager(
             [True, True, True, True],
             True,
-            [True, True, True],
+            [True, True, True, True],
         )
 
-        result = manager.set_loop_sync(False)
+        result = manager.set_loop_sync(True)
 
-        self.assertEqual(result["status"], "failed")
-        self.assertFalse(result["confirmed"])
-        self.assertFalse(result["observed"])
-        self.assertTrue(result["loop_sync_requested"])
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertTrue(result["confirmed"])
         self.assertEqual(settings["loop_sync"], True)
+        self.assertEqual([loop["sync"] for loop in runtime], [True] * 4)
         client.set_sync.assert_not_called()
+        client.set_playback_sync.assert_not_called()
+        client.set_quantize.assert_not_called()
 
     def test_custom_cycle_policy_applies_and_persists(self):
         settings = sooperlooper_control.default_sooperlooper_settings()
@@ -1951,62 +1983,246 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertFalse(settings["eighth_per_cycle_pending"])
         client.set_eighth_per_cycle.assert_called_once_with(6)
 
-    def test_loop_sync_noop_skips_osc_and_settings_writes(self):
-        settings = sooperlooper_control.default_sooperlooper_settings()
-        settings["loop_sync"] = True
-        save_settings = mock.Mock()
-        client = mock.Mock()
-        client.status.return_value = {
-            "loops": [{"index": index, "sync": True} for index in range(4)]
-        }
-        manager = looper_mode_manager.LooperModeManager(
-            load_settings=lambda: settings,
-            save_settings=save_settings,
-            factory=lambda: client,
+    def test_sync_profile_reports_runtime_success_when_persistence_fails(self):
+        manager, settings, runtime, _client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        manager._update_settings_callback = lambda _mutator: (_ for _ in ()).throw(
+            OSError("settings are read-only")
         )
 
-        result = manager.set_loop_sync(True)
-
-        self.assertTrue(result["confirmed"])
-        self.assertTrue(result["persisted"])
-        self.assertTrue(result["loop_sync_effective"])
-        self.assertTrue(result["loop_sync_confirmed"])
-        client.set_sync.assert_not_called()
-        save_settings.assert_not_called()
-
-    def test_loop_sync_reports_runtime_success_when_persistence_fails(self):
-        settings = sooperlooper_control.default_sooperlooper_settings()
-        settings["loop_sync"] = False
-        runtime = [False, False, False, False]
-        client = mock.Mock()
-        client.status.side_effect = lambda: {
-            "loops": [
-                {"index": index, "sync": runtime[index]}
-                for index in range(4)
-            ]
-        }
-        client.set_sync.side_effect = lambda index, enabled: runtime.__setitem__(
-            index,
-            enabled,
-        )
-        manager = looper_mode_manager.LooperModeManager(
-            load_settings=lambda: settings,
-            save_settings=lambda value: None,
-            factory=lambda: client,
-            update_settings=lambda mutator: (_ for _ in ()).throw(
-                OSError("settings are read-only")
-            ),
-        )
-
-        result = manager.set_loop_sync(True)
+        result = manager.set_loop_sync(False)
 
         self.assertEqual(result["status"], "runtime_applied")
         self.assertTrue(result["confirmed"])
         self.assertFalse(result["persisted"])
-        self.assertTrue(result["loop_sync_effective"])
-        self.assertTrue(result["loop_sync_confirmed"])
-        self.assertEqual(runtime, [True, True, True, True])
-        self.assertFalse(settings["loop_sync"])
+        self.assertFalse(result["effective"])
+        self.assertEqual([loop["sync"] for loop in runtime], [False] * 4)
+        self.assertTrue(settings["loop_sync"])
+
+    def test_sync_profile_status_does_not_claim_mixed_values(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        status = client.status()
+        confirmed = manager.sync_profile_status(status, {"meter": "4/4"})
+        self.assertTrue(confirmed["confirmed"])
+        self.assertTrue(confirmed["effective"])
+
+        runtime[2]["sync"] = False
+        mixed = manager.sync_profile_status(client.status(), {"meter": "4/4"})
+        self.assertFalse(mixed["confirmed"])
+        self.assertIsNone(mixed["effective"])
+
+    def test_sync_profile_remains_pending_when_transport_meter_is_unavailable(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [False] * 4,
+            False,
+            [False] * 4,
+        )
+        manager._transport_status = lambda: (_ for _ in ()).throw(
+            OSError("transport socket unavailable")
+        )
+
+        result = manager.set_loop_sync(True)
+
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["pending"])
+        self.assertFalse(result["confirmed"])
+        client.set_sync.assert_not_called()
+        self.assertEqual([loop["sync"] for loop in runtime], [False] * 4)
+
+    def test_contextual_button_matrix_disables_transition_states(self):
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda _value: None,
+            factory=mock.Mock,
+        )
+        cases = (
+            (0, False, "REC", None),
+            (0, True, "PLAY", None),
+            (2, True, "PLAY", "STOP"),
+            (4, True, "OVERDUB", "MUTE"),
+            (5, True, "PLAY", "STOP"),
+            (10, True, "UNMUTE", None),
+            (14, True, "PLAY", "UNDO"),
+        )
+        for state, has_loop, primary, secondary in cases:
+            with self.subTest(state=state, has_loop=has_loop):
+                buttons = manager.contextual_buttons(
+                    {
+                        "state": state,
+                        "next_state": -1,
+                        "waiting": False,
+                        "has_loop": has_loop,
+                    }
+                )
+                self.assertEqual(buttons["primary"]["label"], primary)
+                self.assertEqual(
+                    buttons["secondary"]["label"],
+                    secondary or "—",
+                )
+                self.assertEqual(
+                    buttons["secondary"]["enabled"],
+                    secondary is not None,
+                )
+        waiting = manager.contextual_buttons(
+            {
+                "state": 1,
+                "next_state": 2,
+                "waiting": True,
+                "has_loop": False,
+            }
+        )
+        self.assertFalse(waiting["primary"]["enabled"])
+        self.assertFalse(waiting["secondary"]["enabled"])
+        wait_stop = manager.contextual_buttons(
+            {
+                "state": 3,
+                "next_state": 4,
+                "waiting": True,
+                "has_loop": True,
+            }
+        )
+        self.assertFalse(wait_stop["primary"]["enabled"])
+        self.assertFalse(wait_stop["secondary"]["enabled"])
+
+    def test_contextual_record_during_waitstart_is_reported_pending_once(self):
+        status = {
+            "loop_count": 4,
+            "loops": [
+                {
+                    "index": index,
+                    "state": 0,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": False,
+                    "loop_length": 0.0,
+                }
+                for index in range(4)
+            ],
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+
+        def hit(index, command):
+            self.assertEqual(command, "record")
+            status["loops"][index].update(state=1, waiting=False)
+
+        client.hit.side_effect = hit
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda _value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.perform_contextual_action(0, "primary")
+
+        self.assertEqual(result["status"], "pending")
+        self.assertFalse(result["confirmed"])
+        client.hit.assert_called_once_with(0, "record")
+
+    def test_contextual_overdub_and_undo_use_native_single_commands(self):
+        status = {
+            "loop_count": 4,
+            "loops": [
+                {
+                    "index": index,
+                    "state": 5 if index == 0 else 14 if index == 1 else 0,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": index < 2,
+                    "loop_length": 2.0 if index < 2 else 0.0,
+                }
+                for index in range(4)
+            ],
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+
+        def hit(index, command):
+            status["loops"][index]["state"] = (
+                4 if command in {"overdub", "undo"} else status["loops"][index]["state"]
+            )
+
+        client.hit.side_effect = hit
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda _value: None,
+            factory=lambda: client,
+        )
+
+        overdub_end = manager.perform_contextual_action(0, "primary")
+        undo = manager.perform_contextual_action(1, "secondary")
+
+        self.assertEqual(overdub_end["status"], "runtime_applied")
+        self.assertEqual(undo["status"], "runtime_applied")
+        self.assertEqual(
+            client.hit.call_args_list,
+            [mock.call(0, "overdub"), mock.call(1, "undo")],
+        )
+
+    def test_uncertain_undo_disables_repeat_until_track_is_inspected(self):
+        loops = [
+            {
+                "index": index,
+                "state": 14 if index == 0 else 0,
+                "next_state": -1,
+                "waiting": False,
+                "has_loop": index == 0,
+                "loop_length": 2.0 if index == 0 else 0.0,
+            }
+            for index in range(4)
+        ]
+        client = mock.Mock()
+        client.status.return_value = {"loop_count": 4, "loops": loops}
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda _value: None,
+            factory=lambda: client,
+        )
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.perform_contextual_action(0, "secondary")
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertEqual(manager.undo_uncertain_loops(), {0})
+        buttons = manager.contextual_buttons(loops[0], undo_uncertain=True)
+        self.assertFalse(buttons["secondary"]["enabled"])
+        client.hit.assert_called_once_with(0, "undo")
+
+    def test_contextual_stop_uses_pause_without_clearing_loop_content(self):
+        loops = [
+            {
+                "index": index,
+                "state": 2 if index == 0 else 0,
+                "next_state": -1,
+                "waiting": False,
+                "has_loop": index == 0,
+                "loop_length": 2.0 if index == 0 else 0.0,
+            }
+            for index in range(4)
+        ]
+        client = mock.Mock()
+        client.status.return_value = {"loop_count": 4, "loops": loops}
+        client.hit.side_effect = lambda index, command: loops[index].update(
+            state=14 if command == "pause" else loops[index]["state"]
+        )
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda _value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.perform_contextual_action(0, "secondary")
+
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertTrue(loops[0]["has_loop"])
+        client.hit.assert_called_once_with(0, "pause")
 
     def test_stop_pause_and_mute_use_distinct_commands_and_states(self):
         status = {
@@ -2081,8 +2297,6 @@ class SingleAudibilityReliabilityTests(unittest.TestCase):
                 loop.update(state=2, next_state=-1, waiting=False)
             elif command == "overdub":
                 loop.update(state=5, next_state=-1, waiting=False)
-            elif command == "undo_all":
-                loop.update(state=0, next_state=-1, waiting=False, has_loop=False)
         return hit
 
     @staticmethod
@@ -2222,8 +2436,8 @@ class SingleAudibilityReliabilityTests(unittest.TestCase):
         )
         self.assertEqual(self.audible_indices(manager, status["loops"]), [1])
 
-    def test_select_stop_mute_and_clear_preserve_single_audibility(self):
-        for action in ("select", "stop", "mute", "clear"):
+    def test_select_stop_and_mute_preserve_single_audibility(self):
+        for action in ("select", "stop", "mute"):
             with self.subTest(action=action):
                 loops = self.make_loops([4, 0, 0, 0])
                 manager, _, status, _ = self.make_manager(loops)

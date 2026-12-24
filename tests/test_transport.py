@@ -28,6 +28,10 @@ class TransportProtocolTests(unittest.TestCase):
     def test_tempo_and_meter_validation_rejects_out_of_range_values(self):
         self.assertEqual(transport_protocol.validate_tempo("120.5"), 120.5)
         self.assertEqual(transport_protocol.meter_parts("6/8"), (6, 8))
+        self.assertEqual(transport_protocol.eighths_per_bar("4/4"), 8)
+        self.assertEqual(transport_protocol.eighths_per_bar("6/8"), 6)
+        self.assertEqual(transport_protocol.eighths_per_bar("5/4"), 10)
+        self.assertEqual(transport_protocol.eighths_per_bar("12/8"), 12)
         for tempo in ("nan", "inf", "0", "301", "not-a-number"):
             with self.subTest(tempo=tempo):
                 with self.assertRaises(transport_protocol.TransportValidationError):

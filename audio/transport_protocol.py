@@ -45,6 +45,11 @@ def meter_parts(value: str) -> tuple[int, int]:
     return int(numerator), int(denominator)
 
 
+def eighths_per_bar(value: str) -> int:
+    beats_per_bar, beat_type = meter_parts(value)
+    return beats_per_bar * 8 // beat_type
+
+
 def transport_socket_path() -> Path:
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime_dir:

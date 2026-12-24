@@ -188,11 +188,15 @@ def handle_post(
                         handler,
                         result,
                         (
-                            "Loop Sync appliqué et confirmé sur les quatre pistes."
-                            if result["confirmed"]
+                            (
+                                "Profil SYNC appliqué, confirmé et persisté sur les quatre pistes."
+                                if result.get("persisted")
+                                else "Profil SYNC appliqué et confirmé, mais sa persistance a échoué."
+                            )
+                            if result.get("confirmed")
                             else result.get(
                                 "error",
-                                "Loop Sync incomplet; vérifiez les états effectifs.",
+                                "Profil SYNC en attente ou non confirmé.",
                             )
                         ),
                     )
@@ -211,7 +215,7 @@ def handle_post(
             form = handler.read_secure_form()
             sync_source_text = _strict_choice(
                 _field(form, "sync_source"),
-                {"-3", "-2", "-1", "0"},
+                {"-1"},
                 "Sync source",
             )
             sync_source = float(sync_source_text)
@@ -311,8 +315,49 @@ def handle_post(
         )
         return True
 
+    contextual_action = re.fullmatch(
+        r"/sooperlooper/(\d+)/(primary|secondary)",
+        path,
+    )
+    if contextual_action:
+        try:
+            handler.read_secure_form()
+        except (UnicodeDecodeError, ValueError, RuntimeError) as exc:
+            handler.send_json(400, {"error": str(exc)})
+            return True
+        try:
+            loop_index = int(contextual_action.group(1))
+            button = contextual_action.group(2)
+            with looper_manager.operation_lock():
+                result = looper_manager.perform_contextual_action(
+                    loop_index,
+                    button,
+                )
+        except (UnicodeDecodeError, ValueError) as exc:
+            handler.send_json(400, {"error": str(exc)})
+            return True
+        except (SooperLooperError, OSError) as exc:
+            handler.send_json(503, {"error": str(exc)})
+            return True
+        except RuntimeError as exc:
+            handler.send_json(409, {"error": str(exc)})
+            return True
+        _send_result(
+            handler,
+            result,
+            (
+                "Commande observée par SooperLooper."
+                if result.get("confirmed")
+                else result.get(
+                    "error",
+                    "Commande en attente ou état à vérifier.",
+                )
+            ),
+        )
+        return True
+
     match = re.fullmatch(
-        r"/sooperlooper/(\d+)/(record|play|overdub|mute|clear|stop|volume|pan|select)",
+        r"/sooperlooper/(\d+)/(record|play|overdub|mute|stop|volume|pan|select)",
         path,
     )
     if not match:
@@ -404,13 +449,12 @@ def handle_post(
                         "Changement prévu à la fin de la boucle.",
                     )
                     return True
-            if action in {"record", "overdub", "mute", "clear", "play", "stop"}:
+            if action in {"record", "overdub", "mute", "play", "stop"}:
                 operation = {
                     "record": looper_manager.record,
                     "play": looper_manager.play,
                     "overdub": looper_manager.overdub,
                     "mute": looper_manager.mute,
-                    "clear": looper_manager.clear,
                     "stop": looper_manager.stop,
                 }[action]
                 try:

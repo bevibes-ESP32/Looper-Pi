@@ -18,35 +18,32 @@ input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;ba
 .transport-diagnostic p{margin:.35rem 0}
 .timeline-cell{height:1rem;border-radius:3px;background:#374151}
 .timeline-cell.done{background:#16a34a}.timeline-cell.current{background:#f59e0b}
-.looper-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
+.looper-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem}
 .looper-track{border:1px solid #4b5563;border-radius:8px;padding:.8rem;min-width:0}
-.looper-track.selected{border-color:#38bdf8;box-shadow:0 0 0 2px #38bdf833}
-.looper-track.is-audible:not(.selected){border-color:#4ade80}
-.looper-track.is-muted:not(.selected){border-color:#64748b}
-.looper-track.is-audibility-unknown:not(.selected){border-color:#fbbf24}
+.looper-track.is-active{border-color:#9ca3af}
+.looper-track.is-muted{opacity:.78}
 .looper-track.is-pending{border-style:dashed}
-.looper-track h3{margin:.1rem 0 .4rem}.looper-actions{display:flex;flex-wrap:wrap;gap:.4rem}
-.looper-actions button{padding:.5rem .7rem}.looper-actions button[data-action="clear"]{background:#b91c1c}
-.looper-track input[type=range]{width:100%}.looper-track progress{width:100%;height:.8rem}
-.looper-track .track-state{font-weight:700}.looper-track label{margin:.55rem 0 .2rem}
-.loop-diagnostic{display:block;margin:.35rem 0;color:#cbd5e1}
-.sooperlooper-sync{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;align-items:end}
-.looper-mode{display:grid;grid-template-columns:auto auto 1fr 1fr;gap:.6rem;align-items:center}
-.looper-mode label{display:inline-block}
+.track-heading{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
+.track-heading h3{margin:.1rem 0 .4rem}
+.track-led{display:inline-block;width:.8rem;height:.8rem;border-radius:50%;background:#374151;box-shadow:inset 0 0 0 2px #6b7280;flex:none}
+.looper-track.is-active .track-led{background:#e5e7eb;box-shadow:0 0 .6rem #e5e7eb}
+.looper-track.is-pending .track-led{animation:led-pulse 1s ease-in-out infinite alternate}
+@keyframes led-pulse{to{opacity:.35}}
+.track-state{min-height:1.5em;margin:.4rem 0 .7rem;font-weight:700}
+.looper-actions{display:grid;grid-template-columns:1fr 1fr;gap:.45rem}
+.looper-actions button{padding:.65rem .35rem;background:#374151}
+.looper-actions button:disabled{opacity:.48;cursor:not-allowed}
+.looper-mode{display:grid;grid-template-columns:1fr;gap:.4rem}
+.looper-mode p{margin:.15rem 0}
+.looper-mode label{display:flex;align-items:center;gap:.5rem;margin:.2rem 0}
 .looper-mode input{width:auto}
-.loop-sync-status{grid-column:1/-1}
-.looper-sync-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem;margin:.35rem 0}
-.looper-sync-controls label{margin:.15rem 0}
-.sync-effective{grid-column:1/-1;font-size:.82rem;color:#cbd5e1}
-.looper-sync-controls input[type=checkbox]{width:auto}
-.sync-help{display:inline-flex;width:1.1rem;height:1.1rem;align-items:center;justify-content:center;border:1px solid #9ca3af;border-radius:50%;font-size:.75rem;cursor:help}
-.sync-help{position:relative}
-.sync-help::after{content:attr(data-help);display:none;position:absolute;left:50%;bottom:calc(100% + .4rem);transform:translateX(-50%);width:max-content;max-width:18rem;background:#111827;color:#f3f4f6;border:1px solid #6b7280;border-radius:6px;padding:.45rem;z-index:20}
-.sync-help:hover::after,.sync-help:focus::after,.sync-help.active::after{display:block}
+.loop-sync-status{display:block}
 .xrun-counter{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}
 .xrun-counter button{padding:.45rem .75rem;background:#374151}
 .xrun-history{margin:.35rem 0 0;padding-left:1.2rem;max-height:8rem;overflow:auto}
 .xrun-history li{font-size:.85rem}
 .warning{color:#fbbf24}.success{color:#86efac}.error{color:#fecaca;white-space:pre-wrap}
 small{color:#cbd5e1}.row{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
-@media(max-width:600px){.row,.looper-grid{grid-template-columns:1fr}.transport-controls{grid-template-columns:1fr 1fr}.transport-controls button{width:100%}}
+@media(max-width:800px){.looper-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.row{grid-template-columns:1fr}.transport-controls{grid-template-columns:1fr 1fr}.transport-controls button{width:100%}}
+@media(max-width:380px){.looper-grid{grid-template-columns:1fr}}

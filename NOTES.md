@@ -901,8 +901,10 @@ Sur le Raspberry Pi accessible à `192.168.8.51` :
   0/1/2/3 pour off/cycle/8th/loop, et les paramètres par loop `sync`,
   `playback_sync` et `quantize`.
 * Le runner SooperLooper sélectionne JACK comme source globale et active
-  `sync` sur les quatre loops au démarrage.
-* L'interface expose la source globale et les réglages par loop.
+  `sync` sur les quatre loops au démarrage. Il lit la signature active de
+  `jack_transport` avant de régler la longueur du cycle.
+* L'interface expose un profil SYNC global et des boutons contextuels par loop;
+  la source et les réglages techniques individuels ne sont plus affichés.
 * La réponse globale `/get sync_source` de SooperLooper 1.7.8 place la valeur
   réelle dans l'argument float (`-1.0` pour JACK); l'identifiant entier associé
   n'est pas la valeur de la source.
@@ -914,26 +916,29 @@ et une session graphique Hydrogen restent hors portée de cette vérification.
 
 ## Preset de démarrage SooperLooper (dépôt, non déployé)
 
-Le runner applique le preset standard uniquement après que JACK et l'interface
-OSC SooperLooper répondent et que les quatre loops sont présentes. Il force le
-mode Multi, Loop Sync et la source JACK; pour chaque loop, il applique Sync ON,
-Playback Sync ON, Quantize Cycle (`1`), Round OFF, Relative Sync OFF, volume
-100 % et pan centré. Il relit ensuite l'état OSC; les préférences persistantes
-Multi/Loop Sync/source et les préférences par loop ne sont enregistrées qu'après
-confirmation des valeurs moteur. Une erreur ou une divergence empêche le
-runner d'annoncer le démarrage réussi. Les paramètres mute/overdub quantisés et
-la politique/durée du cycle restent issus des réglages existants.
+Le runner applique le preset standard uniquement après que JACK Transport et
+l'interface OSC SooperLooper répondent et que les quatre loops sont présentes.
+Il force Multi, Loop Sync et la source JACK; pour chaque loop, il applique
+`sync=true`, `playback_sync=true`, Quantize Cycle (`1`),
+`overdub_quantized=true`, Round/Relative Sync/Mute Quantized OFF, volume 100 %
+et pan centré. Le nombre de croches par cycle est calculé avec
+`beats_per_bar × 8 / beat_type` depuis la signature JACK active. Il relit
+l'état OSC avant de persister ces valeurs. Une erreur ou une divergence
+empêche le runner d'annoncer le preset comme actif. Le service SooperLooper
+est ordonné après le service transport pour lire cette signature.
 
-Cycle est retenu pour suivre la frontière du cycle musical JACK existant
-(politique `Mesure JACK`), pas comme équivalent exact du Loop Quantize du
-Boss RC-50. Le manuel OSC SooperLooper 1.7.8 distingue Off, Cycle, 8th et Loop;
-Loop utilise une longueur de loop, sans garantir que la première loop devienne
-la référence des suivantes. La source reste JACK comme demandé. Cycle n'assure
-un alignement sur la mesure que si la politique `Mesure JACK` est active; une
-longueur personnalisée est conservée. Le comportement précis du RC-50 n'a pas
-été indépendamment confirmé depuis son manuel téléchargeable, donc aucune
-équivalence exacte n'est revendiquée. La version modifiée du dépôt n'a pas été
-déployée sur le Raspberry Pi.
+Le profil SYNC OFF applique explicitement `sync=false`,
+`playback_sync=false`, Quantize Off et les trois autres options OFF; il ne
+restaure pas d'anciennes préférences de loop. Les changements à chaud restent
+en attente tant que l'une des quatre pistes n'est pas Off ou Paused; après
+application, les quatre pistes sont relues et une tentative de restauration
+est faite en cas d'échec. Cycle suit une mesure de la signature courante, mais
+n'est pas équivalent au Loop Quantize du Boss RC-50. Loop Quantize SooperLooper
+utilise la longueur d'une loop sans garantir que la première loop devienne la
+référence des suivantes. Une demande SYNC pendant la lecture peut rester
+en attente, car l'interface à deux boutons ne propose pas Pause en lecture;
+aucune piste n'est interrompue de force. La version modifiée du dépôt n'a pas
+été déployée sur le Raspberry Pi.
 
 ## État d'accomplissement des suggestions
 
@@ -948,11 +953,10 @@ Toutes les suggestions opérationnelles ne sont pas encore réalisées :
   `web/routes/transport_routes.py` et `web/routes/sooperlooper_routes.py` ;
 * les routes audio/configuration/JACK/XRUN sont dispatchées depuis
   `web/routes/audio_routes.py` ;
-* les modes Single/Multi, Phrase Change, Loop Sync et la sélection de piste
-  sont persistés et protégés contre les transitions concurrentes ;
-* l'indicateur P3 de synchronisation est affiché dans l'état global ;
-* les modes Single/Multi, Phrase Change Immediate/Loop End et Loop Sync sont
-  intégrés à la configuration persistante et aux commandes Web ;
+* le backend conserve ses protections des transitions existantes; l'interface
+  Looper est simplifiée en quatre pistes avec deux boutons contextuels et un
+  unique contrôle SYNC global ;
+* le profil SYNC et les actions contextuelles sont lus/confirmés par le moteur ;
 * les anciens blocs POST dupliqués ont été retirés de `web/web.py` ;
 * `web/web.py` reste principalement monolithique pour la génération HTML et
   l'application des réglages `/apply` ;

@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "web"))
 
 import run_sooperlooper
 import sooperlooper_control
+from sooperlooper_control import SooperLooperError
 import web
 
 
@@ -218,7 +219,7 @@ class SooperLooperOSCClientTests(unittest.TestCase):
                     "round": False,
                     "relative_sync": False,
                     "mute_quantized": False,
-                    "overdub_quantized": False,
+                    "overdub_quantized": True,
                 }
                 for _ in range(4)
             ],
@@ -243,6 +244,11 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.assertIn((0, "set", ("mute_quantized", 1.0)), commands)
         self.assertIn((1, "set", ("overdub_quantized", 0.0)), commands)
         self.assertIn(("global", "set", ("eighth_per_cycle", 8.0)), commands)
+
+    def test_undo_all_is_not_an_allowed_web_command(self):
+        with self.assertRaises(ValueError):
+            self.client.hit(0, "undo_all")
+        self.assertEqual(self.server.commands, [])
 
     def test_invalid_loop_indices_commands_and_control_values_are_rejected(self):
         with self.assertRaises(sooperlooper_control.SooperLooperValidationError):
@@ -302,7 +308,7 @@ class SooperLooperWebTests(unittest.TestCase):
             },
         )
 
-    def test_web_page_renders_four_independent_loop_controls(self):
+    def test_web_page_renders_four_contextual_tracks_and_one_global_sync_control(self):
         settings = {
             "capture_device": "",
             "playback_device": "",
@@ -323,34 +329,35 @@ class SooperLooperWebTests(unittest.TestCase):
         )
 
         self.assertIn('id="sooperlooper-status"', page)
-        self.assertIn('data-action="record"', page)
-        self.assertIn('data-action="overdub"', page)
-        self.assertIn('data-action="clear"', page)
-        self.assertIn(">Annuler</button>", page)
-        self.assertNotIn(">Effacer</button>", page)
-        self.assertIn('data-control="volume"', page)
-        self.assertIn('data-control="pan"', page)
-        self.assertIn('id="sooperlooper-sync-source"', page)
-        self.assertIn('data-loop-sync', page)
-        self.assertIn('data-loop-quantize', page)
-        self.assertIn('id="loop-0-mute-quantized"', page)
-        self.assertIn('id="loop-0-overdub-quantized"', page)
-        self.assertIn('aria-label="À propos de Sync"', page)
-        self.assertIn('aria-label="À propos de Playback Sync"', page)
-        self.assertIn('aria-label="À propos de Round"', page)
-        self.assertIn('aria-label="À propos de Relative Sync"', page)
-        self.assertIn('data-loop-round', page)
-        self.assertIn('data-loop-relative-sync', page)
-        self.assertIn('data-action="select"', page)
-        self.assertIn('data-action="select"', page)
-        self.assertIn('name="looper-play-mode"', page)
+        self.assertIn('data-button="primary"', page)
+        self.assertIn('data-button="secondary"', page)
+        self.assertNotIn('data-action=', page)
+        self.assertNotIn('data-control="volume"', page)
+        self.assertNotIn('data-control="pan"', page)
+        self.assertNotIn('id="sooperlooper-sync-source"', page)
+        self.assertNotIn('data-loop-sync', page)
+        self.assertNotIn('data-loop-quantize', page)
+        self.assertIn('id="loop-sync"', page)
+        self.assertIn('id="loop-sync-status"', page)
+        self.assertIn('class="track-led"', page)
+        self.assertNotIn('undo_all', page)
+        self.assertNotIn('name="looper-play-mode"', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=15"', page)
+        self.assertEqual(page.count('data-button="primary"'), 4)
+        self.assertEqual(page.count('data-button="secondary"'), 4)
+        self.assertIn('src="/static/sooperlooper.js?v=16"', page)
 
-    def test_action_routes_require_csrf_and_map_play_and_clear_to_supported_commands(self):
+    def test_contextual_action_routes_require_csrf_and_use_one_native_command(self):
         status = {
             "loops": [
-                {"index": index, "state": 0, "next_state": -1, "has_loop": True}
+                {
+                    "index": index,
+                    "state": 0 if index == 2 else 4,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": True,
+                    "loop_length": 4.0,
+                }
                 for index in range(4)
             ]
         }
@@ -358,25 +365,28 @@ class SooperLooperWebTests(unittest.TestCase):
             loop = status["loops"][index]
             if command == "trigger":
                 loop["state"] = 4
-            if command == "undo_all":
-                loop["has_loop"] = False
+            elif command == "mute_on":
+                loop["state"] = 10
         with (
             mock.patch.object(web.SooperLooperClient, "status", return_value=status),
             mock.patch.object(web.SooperLooperClient, "hit") as hit,
         ):
             hit.side_effect = hit_side_effect
-            with urlopen(self.post("/sooperlooper/2/play", {}), timeout=2) as response:
+            with urlopen(self.post("/sooperlooper/2/primary", {}), timeout=2) as response:
                 self.assertEqual(json.load(response)["status"], "runtime_applied")
-            with urlopen(self.post("/sooperlooper/0/clear", {}), timeout=2) as response:
+            with urlopen(self.post("/sooperlooper/0/secondary", {}), timeout=2) as response:
                 self.assertEqual(json.load(response)["status"], "runtime_applied")
 
             with self.assertRaises(HTTPError) as raised:
-                urlopen(self.post("/sooperlooper/0/record", {}, token="wrong"), timeout=2)
+                urlopen(self.post("/sooperlooper/0/primary", {}, token="wrong"), timeout=2)
             self.assertEqual(raised.exception.code, 400)
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(self.post("/sooperlooper/0/clear", {}), timeout=2)
+            self.assertEqual(raised.exception.code, 404)
 
         self.assertEqual(
             hit.call_args_list,
-            [mock.call(2, "trigger"), mock.call(0, "undo_all")],
+            [mock.call(2, "trigger"), mock.call(0, "mute_on")],
         )
 
     def test_single_route_skips_prerequisite_status_for_non_loop_end_actions(self):
@@ -1019,83 +1029,42 @@ class SooperLooperWebTests(unittest.TestCase):
                 json.load(response)
         hit.assert_called_with(1, "pause")
 
-    def test_static_script_does_not_disable_all_loop_controls(self):
+    def test_static_script_uses_backend_actions_and_global_profile_readback(self):
         script_path = ROOT / "web" / "static" / "sooperlooper.js"
         script = script_path.read_text(encoding="utf-8")
-        self.assertIn("control.disabled = true;", script)
-        self.assertNotIn(
-            "loops.forEach(card =>",
-            script,
-        )
-        self.assertIn("sync.disabled = false;", script)
-        self.assertIn("relativeSync.disabled = false;", script)
-        self.assertIn(
-            "result.loop_sync_requested ?? result.loop_sync",
-            script,
-        )
-        self.assertIn("commandsInFlight === 0", script)
-        self.assertIn("transitionNeedsRecovery", script)
-        self.assertIn("controlsInFlight.add(control);", script)
+        self.assertIn('data-button="primary"', script)
+        self.assertIn('data-button="secondary"', script)
+        self.assertIn("loop.buttons || {}", script)
+        self.assertIn("profile.effective", script)
+        self.assertIn("inFlightTracks", script)
+        self.assertNotIn("undo_all", script)
         self.assertIn(
             'id="loop-sync-status"',
             (ROOT / "web" / "web.py").read_text(encoding="utf-8"),
         )
-        self.assertIn("timing.mode === \"musical\"", script)
-        self.assertIn("timing.drift_per_second", script)
-        self.assertNotIn("loopOffsetHistory", script)
 
-    def test_loop_sync_route_preserves_and_restores_individual_sync_values(self):
-        status = {
-            "loops": [
-                {"index": index, "sync": index != 1}
-                for index in range(4)
-            ]
-        }
-        settings = {
-            "sync_source": -1.0,
-            "play_mode": "multi",
-            "phrase_change": "immediate",
-            "loop_sync": False,
-            "loop_sync_before": None,
-            "loops": [
-                {"sync": index != 1, "playback_sync": False, "quantize": 0,
-                 "round": False, "relative_sync": False}
-                for index in range(4)
-            ],
-        }
-        import routes.sooperlooper_routes as sooperlooper_routes
-        with (
-            mock.patch.object(sooperlooper_routes, "load_sooperlooper_settings", return_value=settings),
-            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
-            mock.patch.object(web.SooperLooperClient, "set_sync") as set_sync,
-            mock.patch.object(sooperlooper_routes, "save_sooperlooper_settings"),
-            mock.patch.object(web.LOOPER_MODE_MANAGER, "_load_settings", return_value=settings),
-            mock.patch.object(web.LOOPER_MODE_MANAGER, "_save_settings"),
-            mock.patch.object(web.LOOPER_MODE_MANAGER, "_update_settings_callback", None),
+    def test_loop_sync_route_returns_pending_without_claiming_effective_profile(self):
+        with mock.patch.object(
+            web.LOOPER_MODE_MANAGER,
+            "set_loop_sync",
+            return_value={
+                "status": "pending",
+                "pending": True,
+                "confirmed": False,
+                "persisted": False,
+                "requested": True,
+                "error": "Tracks must be stopped.",
+            },
         ):
-            def set_sync_side_effect(index, enabled):
-                status["loops"][index]["sync"] = enabled
-            set_sync.side_effect = set_sync_side_effect
             with urlopen(
                 self.post("/sooperlooper/loop_sync", {"value": "1"}),
                 timeout=2,
             ) as response:
                 result = json.load(response)
-                self.assertEqual(result["status"], "runtime_applied")
-                self.assertTrue(result["confirmed"])
-                self.assertTrue(result["loop_sync"])
-            self.assertEqual(
-                [call.args[1] for call in set_sync.call_args_list],
-                [True],
-            )
-            with urlopen(
-                self.post("/sooperlooper/loop_sync", {"value": "0"}),
-                timeout=2,
-            ) as response:
-                result = json.load(response)
-                self.assertEqual(result["status"], "runtime_applied")
-                self.assertTrue(result["confirmed"])
-                self.assertFalse(result["loop_sync"])
+                self.assertEqual(response.status, 202)
+                self.assertEqual(result["status"], "pending")
+                self.assertFalse(result["confirmed"])
+                self.assertTrue(result["pending"])
 
     def test_loop_end_pending_requires_real_cycle_boundary_and_replaces_only_same_target(self):
         import looper_mode_manager
@@ -1402,6 +1371,7 @@ class SooperLooperRunnerTests(unittest.TestCase):
             "loop_count": 4,
             "version": "1.7.8",
             "sync_source": -1.0,
+            "eighth_per_cycle": 6,
             "play_mode": "multi",
             "loop_sync_requested": True,
             "loop_sync_confirmed": True,
@@ -1412,6 +1382,8 @@ class SooperLooperRunnerTests(unittest.TestCase):
                     "quantize": 1,
                     "round": False,
                     "relative_sync": False,
+                    "mute_quantized": False,
+                    "overdub_quantized": True,
                     "volume": 1.0,
                     "pan": 0.0,
                 }
@@ -1443,6 +1415,15 @@ class SooperLooperRunnerTests(unittest.TestCase):
         self.assertIn("--osc-port=9951", command)
         self.assertIn("--jack-name=sooperlooper", command)
 
+    def test_runner_uses_active_jack_signature_for_cycle_length(self):
+        with mock.patch.object(
+            run_sooperlooper,
+            "request_transport",
+            return_value={"meter": "6/8"},
+        ) as request:
+            self.assertEqual(run_sooperlooper._startup_cycle_length(0.1), 6)
+        request.assert_called_once_with("status")
+
     def test_runner_applies_and_confirms_startup_defaults_on_each_initialization(self):
         client = mock.Mock()
         good_status = self.confirmed_status()
@@ -1471,7 +1452,11 @@ class SooperLooperRunnerTests(unittest.TestCase):
             run_sooperlooper,
             "update_sooperlooper_settings",
             side_effect=persist,
-        ) as update:
+        ) as update, mock.patch.object(
+            run_sooperlooper,
+            "_startup_cycle_length",
+            return_value=6,
+        ):
             run_sooperlooper.verify_osc_service()
             run_sooperlooper.verify_osc_service()
 
@@ -1482,13 +1467,15 @@ class SooperLooperRunnerTests(unittest.TestCase):
                 mock.call("sync_source", -1.0),
             ]
         )
-        self.assertEqual(client.set_eighth_per_cycle.call_args_list, [mock.call(12)] * 2)
+        self.assertEqual(client.set_eighth_per_cycle.call_args_list, [mock.call(6)] * 2)
         for method, value in (
             (client.set_sync, True),
             (client.set_playback_sync, True),
             (client.set_quantize, 1),
             (client.set_round, False),
             (client.set_relative_sync, False),
+            (client.set_mute_quantized, False),
+            (client.set_overdub_quantized, True),
         ):
             self.assertEqual(
                 method.call_args_list,
@@ -1511,9 +1498,10 @@ class SooperLooperRunnerTests(unittest.TestCase):
         self.assertTrue(all(loop["quantize"] == 1 for loop in settings["loops"]))
         self.assertTrue(all(not loop["round"] for loop in settings["loops"]))
         self.assertTrue(all(not loop["relative_sync"] for loop in settings["loops"]))
-        self.assertTrue(settings["loops"][0]["mute_quantized"])
-        self.assertEqual(settings["cycle_mode"], "custom")
-        self.assertEqual(settings["eighth_per_cycle"], 12)
+        self.assertFalse(settings["loops"][0]["mute_quantized"])
+        self.assertTrue(settings["loops"][0]["overdub_quantized"])
+        self.assertEqual(settings["cycle_mode"], "measure")
+        self.assertEqual(settings["eighth_per_cycle"], 6)
         client.hit.assert_not_called()
         client.undo_all.assert_not_called()
 
@@ -1538,7 +1526,11 @@ class SooperLooperRunnerTests(unittest.TestCase):
         ), mock.patch.object(
             run_sooperlooper,
             "update_sooperlooper_settings",
-        ) as update:
+        ) as update, mock.patch.object(
+            run_sooperlooper,
+            "_startup_cycle_length",
+            return_value=6,
+        ):
             with self.assertRaisesRegex(RuntimeError, "loop 3 playback_sync"):
                 run_sooperlooper.verify_osc_service()
 
@@ -1562,7 +1554,11 @@ class SooperLooperRunnerTests(unittest.TestCase):
         ), mock.patch.object(
             run_sooperlooper,
             "update_sooperlooper_settings",
-        ) as update:
+        ) as update, mock.patch.object(
+            run_sooperlooper,
+            "_startup_cycle_length",
+            return_value=6,
+        ):
             with self.assertRaisesRegex(OSError, "OSC send failed"):
                 run_sooperlooper.verify_osc_service()
 
@@ -1577,6 +1573,10 @@ class SooperLooperRunnerTests(unittest.TestCase):
             run_sooperlooper,
             "SooperLooperClient",
             return_value=client,
+        ), mock.patch.object(
+            run_sooperlooper,
+            "_startup_cycle_length",
+            return_value=6,
         ):
             with self.assertRaisesRegex(RuntimeError, "expected four"):
                 run_sooperlooper.verify_osc_service()

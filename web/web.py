@@ -1372,10 +1372,7 @@ def sooperlooper_control_script(csrf_token: str) -> str:
         const index = card.dataset.loop;
         for (const button of card.querySelectorAll("button[data-action]")) {
             button.addEventListener("click", () => {
-                if (button.dataset.action === "clear" &&
-                    !window.confirm(`Annuler la dernière opération de la loop ${Number(index) + 1} via undo_all ?`)) {
-                    return;
-                }
+                if (button.dataset.action === "clear") return;
                 sendCommand(
                     `/sooperlooper/${index}/${button.dataset.action}`,
                     {},
@@ -1614,75 +1611,23 @@ def render_page(
 <h2 id="sooperlooper-heading">SooperLooper</h2>
 <p>État du service : <strong id="sooperlooper-status" class="warning" aria-live="polite">Connexion…</strong></p>
 <fieldset class="looper-mode">
-<legend>Play mode</legend>
-<label><input type="radio" name="looper-play-mode" value="single"> Single</label>
-<label><input type="radio" name="looper-play-mode" value="multi" checked> Multi</label>
-<label for="phrase-change">Phrase Change</label>
-<select id="phrase-change">
-<option value="immediate">Immediate</option>
-<option value="loop_end">Loop End</option>
-</select>
-<label><input id="loop-sync" type="checkbox" checked> Loop Sync</label>
-<small id="loop-sync-status" class="loop-sync-status" aria-live="polite">État Loop Sync en attente.</small>
-<button id="phrase-cancel" type="button" class="secondary">Annuler le changement en attente</button>
+<legend>Configuration standard</legend>
+<p>Play Mode : <strong>MULTI</strong> · Source : <strong>JACK Transport</strong></p>
+<label><input id="loop-sync" type="checkbox" checked disabled> SYNC global</label>
+<small id="loop-sync-status" class="loop-sync-status" aria-live="polite">Profil SYNC en attente de confirmation moteur.</small>
 </fieldset>
-<div class="sooperlooper-sync">
-<label for="sooperlooper-sync-source">Source de synchronisation</label>
-<select id="sooperlooper-sync-source">
-<option value="-3">Interne</option>
-<option value="-2">MIDI</option>
-<option value="-1">JACK transport</option>
-<option value="0">Aucune</option>
-</select>
-<label for="sooperlooper-cycle-mode">Cycle Quantize</label>
-<select id="sooperlooper-cycle-mode">
-<option value="measure">Mesure JACK</option>
-<option value="custom">Personnalisé</option>
-</select>
-<label for="sooperlooper-eighth-per-cycle">Croches par cycle</label>
-<input id="sooperlooper-eighth-per-cycle" type="number" min="1" max="2048" step="1" value="8">
-<small id="sooperlooper-cycle-status" aria-live="polite">Cycle SooperLooper en attente.</small>
-</div>
 <div class="looper-grid">
 {"".join(f'''<article class="looper-track" data-loop="{index}">
-<h3>Loop {index + 1}</h3>
-<div class="looper-sync-controls">
-<label><input id="loop-{index}-sync" type="checkbox" data-loop-sync> Préférence Sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Sync" data-help="Active la quantification des opérations selon la source et Quantize.">ⓘ</span></label>
-<small id="loop-{index}-sync-effective" class="sync-effective" aria-live="polite">Sync effective : en attente</small>
-<label><input id="loop-{index}-playback-sync" type="checkbox" data-loop-playback-sync> Playback sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Playback Sync" data-help="Réaligne automatiquement la lecture de cette boucle sur la source de synchronisation.">ⓘ</span></label>
-<label><input id="loop-{index}-round" type="checkbox" data-loop-round> Round <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Round" data-help="Prolonge l’enregistrement jusqu’au prochain point de synchronisation après la demande d’arrêt.">ⓘ</span></label>
-<label><input id="loop-{index}-relative-sync" type="checkbox" data-loop-relative-sync> Relative sync <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Relative Sync" data-help="Permet de commencer immédiatement tout en conservant une durée de boucle alignée sur la source.">ⓘ</span></label>
-<label><input id="loop-{index}-mute-quantized" type="checkbox" data-loop-mute-quantized> Mute quantifié</label>
-<label><input id="loop-{index}-overdub-quantized" type="checkbox" data-loop-overdub-quantized> Overdub quantifié</label>
-<label for="loop-{index}-quantize">Quantize <span class="sync-help" tabindex="0" role="button" aria-label="À propos de Quantize" data-help="Définit les points de synchronisation utilisés pour démarrer et terminer les opérations sur cette piste.">ⓘ</span></label>
-<select id="loop-{index}-quantize" data-loop-quantize>
-<option value="0">Off</option>
-<option value="1">Cycle</option>
-<option value="2">8th</option>
-<option value="3">Loop</option>
-</select>
-</div>
+<header class="track-heading"><h3>Piste {index + 1}</h3><span id="loop-{index}-led" class="track-led" role="img" aria-label="État inconnu"></span></header>
 <p class="track-state" id="loop-{index}-state" aria-live="polite">Connexion…</p>
-<small id="loop-{index}-diagnostic" class="loop-diagnostic" aria-live="polite">Diagnostic synchronisation en attente.</small>
-<progress id="loop-{index}-progress" max="1" value="0" aria-label="Progression de la loop {index + 1}"></progress>
-<small id="loop-{index}-position">État en attente</small>
 <div class="looper-actions">
-<button type="button" data-action="record" disabled>Rec</button>
-<button type="button" data-action="play" disabled>Play</button>
-<button type="button" data-action="overdub" disabled>Overdub</button>
-<button type="button" data-action="mute" disabled>Mute</button>
-<button type="button" data-action="stop" disabled>Stop</button>
-<button type="button" data-action="clear" disabled>Annuler</button>
-<button type="button" data-action="select">Sélectionner</button>
+<button type="button" data-button="primary" disabled>—</button>
+<button type="button" data-button="secondary" disabled>—</button>
 </div>
-<label for="loop-{index}-volume">Volume <output id="loop-{index}-volume-value">100%</output></label>
-<input id="loop-{index}-volume" type="range" min="0" max="1" step="0.01" value="1" data-control="volume" aria-label="Volume de la loop {index + 1}" disabled>
-<label for="loop-{index}-pan">Panoramique <output id="loop-{index}-pan-value">Centre</output></label>
-<input id="loop-{index}-pan" type="range" min="-1" max="1" step="0.01" value="0" data-control="pan" aria-label="Panoramique de la loop {index + 1}" disabled>
 </article>''' for index in range(MAX_WEB_LOOPS))}
 </div>
 <p id="sooperlooper-message" aria-live="polite"></p>
-<small>Les commandes de loops restent indépendantes du transport JACK. « Annuler » appelle undo_all; il ne garantit pas un effacement complet de la loop.</small>
+<small>Les commandes des pistes restent indépendantes du transport JACK. UNDO utilise la commande native SooperLooper; REDO et la disponibilité de l’historique ne sont pas exposés.</small>
 </section>
 <section class="xrun-counter" aria-live="polite">
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
@@ -1727,7 +1672,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=15"></script>
+<script src="/static/sooperlooper.js?v=16"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 

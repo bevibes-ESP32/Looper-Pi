@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from typing import Callable
 
 from sooperlooper_control import MAX_WEB_LOOPS, SooperLooperError
-from transport_protocol import meter_parts
+from transport_protocol import eighths_per_bar
 
 
 PLAYING_STATES = frozenset({4, 5, 6, 7, 8, 9, 11, 12, 13, 16})
@@ -21,6 +21,7 @@ RUNNING_STATES = PLAYING_STATES | frozenset({10})
 SILENT_STATES = frozenset({0, 10, 14, 20})
 KNOWN_AUDIBILITY_STATES = frozenset(range(15)) | frozenset({20})
 PLAY_BOUNDARY_GRACE_SECONDS = 0.5
+SAFE_SYNC_PROFILE_STATES = frozenset({0, 14})
 
 
 class LooperModeManager:
@@ -49,6 +50,9 @@ class LooperModeManager:
         self._pending_recording_plays: dict[int, dict[str, object]] = {}
         self._recording_play_sequence = 0
         self._last_recording_play: dict[str, object] | None = None
+        self._pending_sync_profile: bool | None = None
+        self._last_sync_profile_result: dict[str, object] | None = None
+        self._undo_uncertain_loops: set[int] = set()
 
     @contextmanager
     def operation_lock(self):
@@ -438,11 +442,108 @@ class LooperModeManager:
     def annotate_loop_runtime(
         cls,
         loops: list[dict[str, object]],
+        undo_uncertain_loops: set[int] | None = None,
     ) -> list[dict[str, object]]:
+        undo_uncertain_loops = undo_uncertain_loops or set()
         return [
-            {**loop, **cls.loop_runtime_state(loop)}
+            {
+                **loop,
+                **cls.loop_runtime_state(loop),
+                "buttons": cls.contextual_buttons(
+                    loop,
+                    int(loop.get("index", -1)) in undo_uncertain_loops,
+                ),
+            }
             for loop in loops
         ]
+
+    @classmethod
+    def contextual_buttons(
+        cls,
+        loop: dict[str, object],
+        undo_uncertain: bool = False,
+    ) -> dict[str, dict[str, object]]:
+        disabled = {"command": None, "label": "—", "enabled": False}
+        if cls._is_pending(loop):
+            return {"primary": dict(disabled), "secondary": dict(disabled)}
+
+        state = int(loop.get("state", -1))
+        has_loop = bool(loop.get("has_loop", False))
+        actions: dict[str, dict[str, object]] = {
+            "primary": dict(disabled),
+            "secondary": dict(disabled),
+        }
+        if state == 0:
+            actions["primary"] = {
+                "command": "trigger" if has_loop else "record",
+                "label": "PLAY" if has_loop else "REC",
+                "enabled": True,
+            }
+        elif state == 2:
+            actions["primary"] = {
+                "command": "record",
+                "label": "PLAY",
+                "enabled": True,
+            }
+            actions["secondary"] = {
+                "command": "pause",
+                "label": "STOP",
+                "enabled": True,
+            }
+        elif state == 4:
+            actions["primary"] = {
+                "command": "overdub",
+                "label": "OVERDUB",
+                "enabled": True,
+            }
+            actions["secondary"] = {
+                "command": "mute_on",
+                "label": "MUTE",
+                "enabled": True,
+            }
+        elif state == 5:
+            actions["primary"] = {
+                "command": "overdub",
+                "label": "PLAY",
+                "enabled": True,
+            }
+            actions["secondary"] = {
+                "command": "pause",
+                "label": "STOP",
+                "enabled": True,
+            }
+        elif state == 10:
+            actions["primary"] = {
+                "command": "mute_off",
+                "label": "UNMUTE",
+                "enabled": True,
+            }
+        elif state == 14:
+            actions["primary"] = {
+                "command": "pause",
+                "label": "PLAY",
+                "enabled": True,
+            }
+            if has_loop:
+                actions["secondary"] = (
+                    {
+                        "command": None,
+                        "label": "UNDO?",
+                        "enabled": False,
+                        "reason": "Undo result is uncertain; do not repeat it.",
+                    }
+                    if undo_uncertain
+                    else {
+                        "command": "undo",
+                        "label": "UNDO",
+                        "enabled": True,
+                    }
+                )
+        return actions
+
+    def undo_uncertain_loops(self) -> set[int]:
+        with self._lock:
+            return set(self._undo_uncertain_loops)
 
     def _single_invariant_target(
         self,
@@ -700,162 +801,384 @@ class LooperModeManager:
             }
 
     def set_loop_sync(self, enabled: bool) -> dict[str, object]:
+        if type(enabled) is not bool:
+            raise ValueError("SYNC profile must be a boolean.")
         with self._lock:
             client = self._factory()
-            try:
-                _, previous_state = self._read_sync_state(client)
-            except (SooperLooperError, OSError):
-                raise
-            except RuntimeError as exc:
-                previous_loop_sync = bool(self._load_settings()["loop_sync"])
-                return self._sync_result(
-                    "failed",
-                    False,
-                    False,
-                    None,
-                    previous_loop_sync,
-                    error=str(exc),
-                )
-            settings = self._load_settings()
-            preferences = [
-                bool(loop_settings["sync"])
-                for loop_settings in settings["loops"]
-            ]
-            previous_loop_sync = bool(settings["loop_sync"])
-            desired_state = {
-                loop_index: (True if enabled else preferences[loop_index])
-                for loop_index in range(MAX_WEB_LOOPS)
-            }
-
-            command_failures: list[int] = []
-            for loop_index in range(MAX_WEB_LOOPS):
-                if previous_state[loop_index] == desired_state[loop_index]:
-                    continue
-                try:
-                    client.set_sync(loop_index, desired_state[loop_index])
-                except (OSError, RuntimeError):
-                    command_failures.append(loop_index)
-            confirmed, observed_state = self._wait_for_sync_state(
-                client,
-                desired_state,
-            )
-            if confirmed:
-                changed_tracks = [
-                    index for index in range(MAX_WEB_LOOPS)
-                    if previous_state[index] != observed_state[index]
-                ]
-                persisted = previous_loop_sync == enabled
-                persistence_error = ""
-                if not persisted:
-                    try:
-                        self._update_settings(
-                            lambda current: self._set_loop_sync_setting(
-                                current,
-                                enabled,
-                            )
-                        )
-                        persisted = True
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        persistence_error = str(exc)
-                return self._sync_result(
-                    "runtime_applied",
-                    True,
-                    persisted,
-                    observed_state,
-                    enabled,
-                    changed_tracks=changed_tracks,
-                    stored_loop_sync=(
-                        enabled if persisted else previous_loop_sync
-                    ),
-                    error=persistence_error or None,
-                )
-
-            changed_tracks = (
-                [
-                    index for index in range(MAX_WEB_LOOPS)
-                    if observed_state[index] != previous_state[index]
-                ]
-                if observed_state is not None
-                else []
-            )
-            rollback_failures: list[int] = []
-            for loop_index in range(MAX_WEB_LOOPS):
-                if (
-                    observed_state is not None
-                    and observed_state[loop_index] == previous_state[loop_index]
-                ):
-                    continue
-                try:
-                    client.set_sync(loop_index, previous_state[loop_index])
-                except (OSError, RuntimeError):
-                    rollback_failures.append(loop_index)
-            rollback_confirmed, rollback_state = self._wait_for_sync_state(
-                client,
-                previous_state,
-            )
-            rollback_unconfirmed_tracks = (
-                [
-                    index for index in range(MAX_WEB_LOOPS)
-                    if rollback_state[index] != previous_state[index]
-                ]
-                if rollback_state is not None
-                else list(range(MAX_WEB_LOOPS))
-            )
-            recovery_required = not rollback_confirmed
-            result_state = rollback_state if rollback_state is not None else observed_state
-            prior_expected_state = {
-                loop_index: (
-                    True if previous_loop_sync else preferences[loop_index]
-                )
-                for loop_index in range(MAX_WEB_LOOPS)
-            }
-            loop_sync_confirmed = bool(
-                rollback_confirmed and rollback_state == prior_expected_state
-            )
-            errors = []
-            if command_failures:
-                errors.append(
-                    "OSC command outcome uncertain for tracks "
-                    + ", ".join(str(index + 1) for index in command_failures)
-                )
-            rollback_reported_tracks = sorted(
-                set(rollback_unconfirmed_tracks)
-            )
-            if rollback_reported_tracks:
-                errors.append(
-                    "rollback could not be confirmed for tracks "
-                    + ", ".join(str(index + 1) for index in rollback_reported_tracks)
-                )
-            elif rollback_failures:
-                errors.append(
-                    "rollback command returned errors, but runtime readback matched the prior state"
-                )
-            return self._sync_result(
-                "recovery_required" if recovery_required else "failed",
-                False,
-                False,
-                result_state,
-                previous_loop_sync,
-                loop_sync_confirmed=loop_sync_confirmed,
-                changed_tracks=changed_tracks,
-                uncertain_tracks=(
-                    list(range(MAX_WEB_LOOPS))
-                    if observed_state is None
-                    else []
-                ),
-                rollback_confirmed=rollback_confirmed,
-                rollback_tracks=rollback_reported_tracks,
-                error="; ".join(errors) or "Effective Sync did not match the requested state.",
-            )
+            status = self._read_sync_profile_status(client)
+            self._pending_sync_profile = enabled
+            self._last_sync_profile_result = None
+            return self._apply_pending_sync_profile(client, status)
 
     @staticmethod
-    def _set_loop_sync_setting(
-        settings: dict[str, object],
+    def _sync_profile_values(enabled: bool) -> dict[str, object]:
+        return {
+            "sync": enabled,
+            "playback_sync": enabled,
+            "quantize": 1 if enabled else 0,
+            "overdub_quantized": enabled,
+            "round": False,
+            "relative_sync": False,
+            "mute_quantized": False,
+        }
+
+    def _read_sync_profile_status(self, client) -> dict[str, object]:
+        status = self._client_status(client)
+        loops = status["loops"]
+        indexes = [loop.get("index") for loop in loops if isinstance(loop, dict)]
+        if (
+            status.get("loop_count", len(loops)) != MAX_WEB_LOOPS
+            or len(loops) != MAX_WEB_LOOPS
+            or indexes != list(range(MAX_WEB_LOOPS))
+        ):
+            raise RuntimeError(
+                f"SYNC profile requires exactly {MAX_WEB_LOOPS} available tracks."
+            )
+        try:
+            float(status["sync_source"])
+            int(status["eighth_per_cycle"])
+            for loop in loops:
+                for control in self._sync_profile_values(True):
+                    if control not in loop:
+                        raise KeyError(control)
+                int(loop["state"])
+                bool(loop["waiting"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                "SooperLooper returned incomplete SYNC profile state."
+            ) from exc
+        return status
+
+    @staticmethod
+    def _sync_profile_is_safe(status: dict[str, object]) -> bool:
+        return all(
+            not bool(loop.get("waiting", False))
+            and int(loop.get("state", -1)) in SAFE_SYNC_PROFILE_STATES
+            for loop in status["loops"]
+        )
+
+    def _sync_profile_cycle_target(self) -> tuple[int | None, str | None]:
+        if self._transport_status is None:
+            return None, "JACK transport status is unavailable."
+        try:
+            transport = self._transport_status()
+            if not isinstance(transport, dict):
+                return None, "JACK transport returned an invalid status."
+            if isinstance(transport.get("pending"), dict):
+                return None, "Waiting for the pending JACK meter change."
+            meter = transport.get("meter")
+            if not isinstance(meter, str):
+                return None, "JACK meter is unavailable."
+            return eighths_per_bar(meter), None
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+            return None, f"Could not read the JACK meter: {exc}"
+
+    @staticmethod
+    def _sync_profile_matches(
+        status: dict[str, object],
         enabled: bool,
+        cycle_target: int | None,
+    ) -> bool:
+        try:
+            if not math.isclose(
+                float(status["sync_source"]),
+                -1.0,
+                abs_tol=0.001,
+            ):
+                return False
+            if enabled and (
+                cycle_target is None
+                or int(status["eighth_per_cycle"]) != cycle_target
+            ):
+                return False
+            expected = LooperModeManager._sync_profile_values(enabled)
+            for loop in status["loops"]:
+                if any(loop.get(key) != value for key, value in expected.items()):
+                    return False
+            return True
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    def _write_sync_profile(
+        self,
+        client,
+        status: dict[str, object],
+        enabled: bool,
+        cycle_target: int | None,
+    ) -> None:
+        client.set_global("sync_source", -1.0)
+        if cycle_target is not None:
+            client.set_eighth_per_cycle(cycle_target)
+        values = self._sync_profile_values(enabled)
+        setters = {
+            "sync": client.set_sync,
+            "playback_sync": client.set_playback_sync,
+            "quantize": client.set_quantize,
+            "overdub_quantized": client.set_overdub_quantized,
+            "round": client.set_round,
+            "relative_sync": client.set_relative_sync,
+            "mute_quantized": client.set_mute_quantized,
+        }
+        for loop_index in range(MAX_WEB_LOOPS):
+            for control, value in values.items():
+                if status["loops"][loop_index].get(control) != value:
+                    setters[control](loop_index, value)
+
+    def _confirm_sync_profile(
+        self,
+        client,
+        enabled: bool,
+        cycle_target: int | None,
+    ) -> tuple[dict[str, object] | None, str | None]:
+        last_status = None
+        last_error = None
+        for attempt in range(6):
+            try:
+                last_status = self._read_sync_profile_status(client)
+                last_error = None
+                if self._sync_profile_matches(last_status, enabled, cycle_target):
+                    return last_status, None
+            except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+                last_error = str(exc)
+            if attempt < 5:
+                time.sleep(0.05)
+        return last_status, last_error
+
+    def _restore_sync_profile(
+        self,
+        client,
+        previous: dict[str, object],
+    ) -> tuple[bool, str | None]:
+        last_error = None
+        try:
+            client.set_global("sync_source", float(previous["sync_source"]))
+            client.set_eighth_per_cycle(int(previous["eighth_per_cycle"]))
+            controls = (
+                "sync",
+                "playback_sync",
+                "quantize",
+                "overdub_quantized",
+                "round",
+                "relative_sync",
+                "mute_quantized",
+            )
+            setters = {
+                "sync": client.set_sync,
+                "playback_sync": client.set_playback_sync,
+                "quantize": client.set_quantize,
+                "overdub_quantized": client.set_overdub_quantized,
+                "round": client.set_round,
+                "relative_sync": client.set_relative_sync,
+                "mute_quantized": client.set_mute_quantized,
+            }
+            for loop_index, loop in enumerate(previous["loops"]):
+                for control in controls:
+                    setters[control](loop_index, loop[control])
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+            return False, str(exc)
+
+        for attempt in range(6):
+            try:
+                current = self._read_sync_profile_status(client)
+                if self._sync_profile_matches_snapshot(current, previous):
+                    return True, None
+            except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+                last_error = str(exc)
+            if attempt < 5:
+                time.sleep(0.05)
+        return False, last_error or "Prior SYNC profile could not be confirmed."
+
+    @staticmethod
+    def _sync_profile_matches_snapshot(
+        status: dict[str, object],
+        snapshot: dict[str, object],
+    ) -> bool:
+        try:
+            if not math.isclose(
+                float(status["sync_source"]),
+                float(snapshot["sync_source"]),
+                abs_tol=0.001,
+            ) or int(status["eighth_per_cycle"]) != int(
+                snapshot["eighth_per_cycle"]
+            ):
+                return False
+            for current, previous in zip(status["loops"], snapshot["loops"]):
+                for control in LooperModeManager._sync_profile_values(True):
+                    if current.get(control) != previous.get(control):
+                        return False
+            return True
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    def _apply_pending_sync_profile(
+        self,
+        client,
+        status: dict[str, object],
     ) -> dict[str, object]:
-        settings["loop_sync"] = enabled
-        settings.pop("loop_sync_before", None)
-        return settings
+        enabled = self._pending_sync_profile
+        if enabled is None:
+            return {"status": "idle", "observed": True}
+        if not self._sync_profile_is_safe(status):
+            result = {
+                "status": "pending",
+                "pending": True,
+                "confirmed": False,
+                "persisted": False,
+                "requested": enabled,
+                "error": "SYNC profile waits until all four tracks are Off or Paused.",
+            }
+            self._last_sync_profile_result = result
+            return result
+
+        cycle_target = None
+        if enabled:
+            cycle_target, error = self._sync_profile_cycle_target()
+            if error is not None:
+                result = {
+                    "status": "pending",
+                    "pending": True,
+                    "confirmed": False,
+                    "persisted": False,
+                    "requested": enabled,
+                    "error": error,
+                }
+                self._last_sync_profile_result = result
+                return result
+
+        snapshot = {
+            "sync_source": status["sync_source"],
+            "eighth_per_cycle": status["eighth_per_cycle"],
+            "loops": [
+                {
+                    control: loop[control]
+                    for control in self._sync_profile_values(True)
+                }
+                for loop in status["loops"]
+            ],
+        }
+        try:
+            if not self._sync_profile_matches(status, enabled, cycle_target):
+                self._write_sync_profile(client, status, enabled, cycle_target)
+            observed, confirm_error = self._confirm_sync_profile(
+                client,
+                enabled,
+                cycle_target,
+            )
+            if observed is None or not self._sync_profile_matches(
+                observed,
+                enabled,
+                cycle_target,
+            ):
+                raise RuntimeError(
+                    confirm_error
+                    or "SooperLooper did not confirm the requested SYNC profile."
+                )
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+            rollback_confirmed, rollback_error = self._restore_sync_profile(
+                client,
+                snapshot,
+            )
+            self._pending_sync_profile = None
+            result = {
+                "status": "failed" if rollback_confirmed else "recovery_required",
+                "pending": False,
+                "confirmed": False,
+                "persisted": False,
+                "requested": enabled,
+                "rollback_confirmed": rollback_confirmed,
+                "error": str(exc),
+                "rollback_error": rollback_error,
+            }
+            self._last_sync_profile_result = result
+            return result
+
+        def persist_profile(current: dict[str, object]) -> dict[str, object]:
+            current["sync_source"] = -1.0
+            current["loop_sync"] = enabled
+            current["cycle_mode"] = "measure"
+            if cycle_target is not None:
+                current["eighth_per_cycle"] = cycle_target
+            current["eighth_per_cycle_pending"] = False
+            for loop in current["loops"]:
+                loop.update(self._sync_profile_values(enabled))
+            return current
+
+        persisted = True
+        persistence_error = None
+        try:
+            self._update_settings(persist_profile)
+        except (OSError, ValueError, RuntimeError) as exc:
+            persisted = False
+            persistence_error = str(exc)
+        self._pending_sync_profile = None
+        result = {
+            "status": "runtime_applied",
+            "pending": False,
+            "confirmed": True,
+            "persisted": persisted,
+            "requested": enabled,
+            "effective": enabled,
+            "eighth_per_cycle": cycle_target,
+            "error": persistence_error,
+        }
+        self._last_sync_profile_result = result
+        return result
+
+    def reconcile_pending_sync_profile(self) -> dict[str, object]:
+        with self._lock:
+            if self._pending_sync_profile is None:
+                return {"status": "idle", "observed": True}
+            try:
+                client = self._factory()
+                status = self._read_sync_profile_status(client)
+            except (SooperLooperError, OSError, RuntimeError) as exc:
+                result = {
+                    "status": "recovery_required",
+                    "pending": True,
+                    "confirmed": False,
+                    "requested": self._pending_sync_profile,
+                    "error": str(exc),
+                }
+                self._last_sync_profile_result = result
+                return result
+            return self._apply_pending_sync_profile(client, status)
+
+    def sync_profile_status(
+        self,
+        status: dict[str, object],
+        transport: dict[str, object] | None,
+    ) -> dict[str, object]:
+        with self._lock:
+            settings = self._load_settings()
+            target = None
+            if transport is not None and not isinstance(transport.get("pending"), dict):
+                meter = transport.get("meter")
+                if isinstance(meter, str):
+                    try:
+                        target = eighths_per_bar(meter)
+                    except ValueError:
+                        target = None
+            effective = None
+            if self._sync_profile_matches(status, False, None):
+                effective = False
+            elif target is not None and self._sync_profile_matches(
+                status,
+                True,
+                target,
+            ):
+                effective = True
+            requested = (
+                self._pending_sync_profile
+                if self._pending_sync_profile is not None
+                else bool(settings["loop_sync"])
+            )
+            return {
+                "requested": requested,
+                "effective": effective,
+                "confirmed": effective is not None,
+                "pending": self._pending_sync_profile is not None,
+                "last_result": self._last_sync_profile_result,
+            }
 
     def _update_settings(
         self,
@@ -889,24 +1212,6 @@ class LooperModeManager:
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError("SooperLooper returned an incomplete Sync state.") from exc
         return status, state
-
-    def _wait_for_sync_state(
-        self,
-        client,
-        expected: dict[int, bool],
-        attempts: int = 6,
-    ) -> tuple[bool, dict[int, bool] | None]:
-        last_state = None
-        for attempt in range(attempts):
-            try:
-                _, last_state = self._read_sync_state(client)
-                if last_state == expected:
-                    return True, last_state
-            except (OSError, RuntimeError, KeyError, TypeError, ValueError):
-                last_state = None
-            if attempt + 1 < attempts:
-                time.sleep(0.05)
-        return False, last_state
 
     @staticmethod
     def _sync_result(
@@ -958,8 +1263,8 @@ class LooperModeManager:
         transition["phase_started_at"] = timestamp
 
     def set_sync_source(self, value: float) -> dict[str, object]:
-        if value not in {-3.0, -2.0, -1.0, 0.0}:
-            raise ValueError("Unsupported sync source.")
+        if value != -1.0:
+            raise ValueError("JACK Transport is the only supported sync source.")
         with self._lock:
             client = self._factory()
             client.set_global("sync_source", value)
@@ -1026,8 +1331,7 @@ class LooperModeManager:
                 )
                 if not isinstance(meter, str):
                     raise RuntimeError("JACK meter is unavailable.")
-                beats_per_bar, _ = meter_parts(meter)
-                target = 2 * beats_per_bar
+                target = eighths_per_bar(meter)
                 pending = isinstance(pending_status, dict)
             else:
                 if (
@@ -1139,8 +1443,7 @@ class LooperModeManager:
                     "observed": False,
                     "error": "JACK meter is unavailable.",
                 }
-            beats_per_bar, _ = meter_parts(meter)
-            target = 2 * beats_per_bar
+            target = eighths_per_bar(meter)
             if (
                 int(settings["eighth_per_cycle"]) == target
                 and not bool(settings.get("eighth_per_cycle_pending", False))
@@ -1434,6 +1737,108 @@ class LooperModeManager:
                     if settings["play_mode"] == "single"
                     else {}
                 ),
+            }
+
+    def perform_contextual_action(
+        self,
+        loop_index: int,
+        button: str,
+    ) -> dict[str, object]:
+        if button not in {"primary", "secondary"}:
+            raise ValueError("Button must be primary or secondary.")
+        with self._lock:
+            client = self._factory()
+            status = self._client_status(client)
+            loop = self._validate_loop(status, loop_index)
+            action = self.contextual_buttons(
+                loop,
+                loop_index in self._undo_uncertain_loops,
+            )[button]
+            command = action["command"]
+            if not action["enabled"] or not isinstance(command, str):
+                raise RuntimeError("No action is available for this track state.")
+
+            state_before = int(loop.get("state", -1))
+            has_loop_before = bool(loop.get("has_loop", False))
+            length_before = loop.get("loop_length")
+            if command == "record":
+                target_states = {1, 2} if state_before == 0 else {3, 4}
+            elif command == "trigger":
+                target_states = {4, 16}
+            elif command == "overdub":
+                target_states = {5} if state_before == 4 else {4}
+            elif command == "mute_on":
+                target_states = {10}
+            elif command == "mute_off":
+                target_states = {4}
+            elif command == "pause":
+                target_states = {4} if state_before == 14 else {14}
+            else:
+                target_states = set()
+
+            command_error = None
+            try:
+                client.hit(loop_index, command)
+            except (OSError, RuntimeError) as exc:
+                command_error = str(exc)
+
+            def observed_transition(after: dict[str, object]) -> bool:
+                state_after = int(after.get("state", -1))
+                waiting = bool(after.get("waiting", False))
+                next_state = int(after.get("next_state", -1))
+                if command == "undo":
+                    return (
+                        state_after != state_before
+                        or bool(after.get("has_loop", False)) != has_loop_before
+                        or after.get("loop_length") != length_before
+                    )
+                return state_after in target_states or (
+                    waiting and next_state in target_states
+                )
+
+            confirmation = self._wait_for_loop(
+                client,
+                loop_index,
+                observed_transition,
+            )
+            after = confirmation.get("loop")
+            if confirmation["observed"] and isinstance(after, dict):
+                pending = self._is_pending(after) or int(after.get("state", -1)) in {
+                    16,
+                    15,
+                    17,
+                    18,
+                    19,
+                }
+                return {
+                    "status": "pending" if pending else "runtime_applied",
+                    "observed": True,
+                    "confirmed": not pending,
+                    "pending": pending,
+                    "button": button,
+                    "command": command,
+                    "command_error": command_error,
+                    "loop": after,
+                }
+
+            message = (
+                "Undo was sent but its result cannot be confirmed from OSC state; "
+                "do not repeat it until the track is inspected."
+                if command == "undo"
+                else "SooperLooper did not confirm the requested state transition."
+            )
+            if command == "undo":
+                self._undo_uncertain_loops.add(loop_index)
+            return {
+                "status": "recovery_required",
+                "observed": confirmation.get("loop") is not None,
+                "confirmed": False,
+                "pending": False,
+                "button": button,
+                "command": command,
+                "command_error": command_error,
+                "error": confirmation.get("error") or message,
+                "loop": confirmation.get("loop"),
             }
 
     def play(self, loop_index: int) -> dict[str, object]:
@@ -1838,43 +2243,7 @@ class LooperModeManager:
                 client, play_mode, loop_index, result
             )
 
-    def clear(self, loop_index: int) -> dict[str, object]:
-        with self._lock:
-            client = self._factory()
-            status = self._client_status(client)
-            self._validate_loop(status, loop_index)
-            play_mode = str(self._load_settings()["play_mode"])
-            if play_mode == "single":
-                focus = self._single_invariant_target(status, loop_index)
-                result = self._enforce_single_playback(client, status, focus)
-                if not result["confirmed"]:
-                    return {"cleared": loop_index, **result}
-            command_error = None
-            try:
-                client.hit(loop_index, "undo_all")
-            except (OSError, RuntimeError) as exc:
-                command_error = str(exc)
-            confirmation = self._wait_for_loop(
-                client,
-                loop_index,
-                lambda loop: not bool(loop.get("has_loop")),
-            )
-            result = {
-                "cleared": loop_index,
-                "confirmed": confirmation["observed"],
-                "observed": confirmation["loop"] is not None,
-                "status": (
-                    "runtime_applied"
-                    if confirmation["observed"]
-                    else "recovery_required"
-                    if confirmation["status"] == "unavailable" or command_error
-                    else "failed"
-                ),
-                "error": confirmation.get("error") or command_error,
-            }
-            return self._with_single_verification(
-                client, play_mode, loop_index, result
-            )
+
 
     def request_phrase_change(self, source_loop: int, target_loop: int) -> dict[str, object]:
         with self._lock:

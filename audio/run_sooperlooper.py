@@ -17,6 +17,8 @@ from sooperlooper_control import (
     load_sooperlooper_settings,
     update_sooperlooper_settings,
 )
+from transport_client import TransportClientError, request_transport
+from transport_protocol import eighths_per_bar
 
 
 JACK_CLIENT_NAME = "sooperlooper"
@@ -129,7 +131,10 @@ def connect_audio_ports() -> None:
         print(f"SooperLooper JACK connection: {source} -> {destination}", flush=True)
 
 
-def _verify_startup_readback(status: dict[str, object]) -> list[str]:
+def _verify_startup_readback(
+    status: dict[str, object],
+    expected_eighth_per_cycle: int,
+) -> list[str]:
     problems = []
     if status.get("loop_count") != MAX_WEB_LOOPS:
         raise RuntimeError(
@@ -144,6 +149,15 @@ def _verify_startup_readback(status: dict[str, object]) -> list[str]:
             "sync_source expected JACK "
             f"({GLOBAL_SYNC_SOURCE_JACK}), got {status.get('sync_source')}"
         )
+    try:
+        actual_eighth_per_cycle = int(status["eighth_per_cycle"])
+    except (KeyError, TypeError, ValueError):
+        actual_eighth_per_cycle = -1
+    if actual_eighth_per_cycle != expected_eighth_per_cycle:
+        problems.append(
+            "eighth_per_cycle expected "
+            f"{expected_eighth_per_cycle}, got {status.get('eighth_per_cycle')}"
+        )
 
     loops = status.get("loops")
     if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
@@ -154,6 +168,8 @@ def _verify_startup_readback(status: dict[str, object]) -> list[str]:
         "quantize": STARTUP_QUANTIZE_CYCLE,
         "round": False,
         "relative_sync": False,
+        "mute_quantized": False,
+        "overdub_quantized": True,
     }
     for index, loop in enumerate(loops):
         if not isinstance(loop, dict):
@@ -176,20 +192,46 @@ def _verify_startup_readback(status: dict[str, object]) -> list[str]:
     return problems
 
 
-def _persist_startup_defaults(settings: dict[str, object]) -> dict[str, object]:
+def _persist_startup_defaults(
+    settings: dict[str, object],
+    eighth_per_cycle: int,
+) -> dict[str, object]:
     settings["sync_source"] = GLOBAL_SYNC_SOURCE_JACK
     settings["play_mode"] = "multi"
     settings["loop_sync"] = True
+    settings["cycle_mode"] = "measure"
+    settings["eighth_per_cycle"] = eighth_per_cycle
+    settings["eighth_per_cycle_pending"] = False
     for loop in settings["loops"]:
         loop["sync"] = True
         loop["playback_sync"] = True
         loop["quantize"] = STARTUP_QUANTIZE_CYCLE
         loop["round"] = False
         loop["relative_sync"] = False
+        loop["mute_quantized"] = False
+        loop["overdub_quantized"] = True
     return settings
 
 
+def _startup_cycle_length(timeout: float = 10.0) -> int:
+    deadline = time.monotonic() + timeout
+    last_error = "JACK transport did not report its active meter."
+    while time.monotonic() < deadline:
+        try:
+            transport = request_transport("status")
+            meter = transport.get("meter")
+            if isinstance(meter, str):
+                return eighths_per_bar(meter)
+            last_error = "JACK transport did not report its active meter."
+        except (TransportClientError, OSError, RuntimeError) as exc:
+            last_error = str(exc)
+        time.sleep(0.1)
+    raise RuntimeError(f"JACK transport was not ready for startup sync: {last_error}")
+
+
 def verify_osc_service() -> None:
+    eighth_per_cycle = _startup_cycle_length()
+
     client = SooperLooperClient()
     status = client.status()
     if status["loop_count"] != MAX_WEB_LOOPS:
@@ -198,8 +240,8 @@ def verify_osc_service() -> None:
         )
     settings = load_sooperlooper_settings()
     client.set_global("sync_source", GLOBAL_SYNC_SOURCE_JACK)
-    client.set_eighth_per_cycle(int(settings["eighth_per_cycle"]))
-    for loop_index, loop_settings in enumerate(settings["loops"]):
+    client.set_eighth_per_cycle(eighth_per_cycle)
+    for loop_index, _loop_settings in enumerate(settings["loops"]):
         client.set_sync(loop_index, True)
         client.set_playback_sync(
             loop_index,
@@ -212,30 +254,36 @@ def verify_osc_service() -> None:
         client.set_pan(loop_index, 0.0)
         client.set_mute_quantized(
             loop_index,
-            bool(loop_settings["mute_quantized"]),
+            False,
         )
         client.set_overdub_quantized(
             loop_index,
-            bool(loop_settings["overdub_quantized"]),
+            True,
         )
     readback = client.status()
-    problems = _verify_startup_readback(readback)
+    problems = _verify_startup_readback(readback, eighth_per_cycle)
     if problems:
         raise SooperLooperError(
             "Startup defaults were not confirmed by SooperLooper: "
             + "; ".join(problems)
         )
-    persisted = update_sooperlooper_settings(_persist_startup_defaults)
+    persisted = update_sooperlooper_settings(
+        lambda current: _persist_startup_defaults(current, eighth_per_cycle)
+    )
     if (
         persisted["play_mode"] != "multi"
         or persisted["loop_sync"] is not True
         or persisted["sync_source"] != GLOBAL_SYNC_SOURCE_JACK
+        or persisted["cycle_mode"] != "measure"
+        or persisted["eighth_per_cycle"] != eighth_per_cycle
+        or any(loop["mute_quantized"] for loop in persisted["loops"])
+        or any(not loop["overdub_quantized"] for loop in persisted["loops"])
     ):
         raise SooperLooperError(
             "Startup play mode, Loop Sync, or JACK source could not be persisted."
         )
     confirmed = client.status()
-    problems = _verify_startup_readback(confirmed)
+    problems = _verify_startup_readback(confirmed, eighth_per_cycle)
     if confirmed.get("play_mode") != "multi":
         problems.append(f"play_mode expected multi, got {confirmed.get('play_mode')}")
     if confirmed.get("loop_sync_requested") is not True:

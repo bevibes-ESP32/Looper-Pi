@@ -73,104 +73,54 @@ les callbacks OSC du moteur, de `slconsole` et de l'interface graphique à
 `liblo` 0.32+ (Trixie). Le service utilisateur démarre quatre loops stéréo
 après détection des ports JACK stéréo (il ne lance pas SooperLooper tant que
 JACK n'est pas prêt), puis connecte les ports communs à la capture et à la lecture
-système. La page affiche leur état OSC, permet Rec, Play/reprise, Overdub,
-Mute et Effacer, et règle le volume et le panoramique par loop. Play reprend
-une loop muette en lecture continue; Effacer utilise `undo_all`, la commande
-SooperLooper disponible. Le runner sélectionne JACK comme source de
-synchronisation globale et active la synchronisation des quatre loops. La page
-permet de changer la source, `sync`, `playback_sync` et quantize par loop
-(off/cycle/8th/loop). Les commandes restent indépendantes de la commande Play/
-Stop du transport; elles peuvent suivre les positions JACK selon les réglages
-SooperLooper. Le service, les connexions audio et les réponses OSC restent à
-vérifier sur le Pi.
+système. JACK Transport demeure l'unique source de tempo et de position; les
+commandes de piste ne démarrent ni n'arrêtent le transport. L'interface présente
+quatre cartes, chacune avec un indicateur monochrome et deux boutons contextuels.
+Le bouton principal propose REC, PLAY/UNMUTE ou OVERDUB selon l'état confirmé.
+Le bouton secondaire propose MUTE, STOP (commande native `pause`) ou UNDO
+(commande native `undo`). REDO n'est pas proposé, et aucun bouton n'utilise
+`undo_all`. L'état d'Undo n'étant pas exposé par l'API OSC, son résultat doit
+être confirmé par changement d'état avant d'être présenté comme réussi; si le
+résultat reste incertain, UNDO est désactivé sur cette piste pour éviter une
+seconde annulation involontaire.
 
-À chaque démarrage du service, après réponse des ports JACK et de l'interface
-OSC SooperLooper avec quatre loops, le runner applique puis relit le preset
-standard : Multi, Loop Sync actif, JACK comme source et, sur chaque loop,
-`sync`/`playback_sync` actifs, Quantize Cycle, Round/Relative Sync désactivés,
-volume 100 % et pan centré. Les préférences Multi/Loop Sync/source et les
-préférences de loop ne sont persistées qu'après confirmation OSC; une erreur
-d'écriture ou un écart de relecture empêche le service de déclarer le preset
-actif. Les modifications de l'utilisateur restent possibles pendant la
-session et ce preset est réappliqué au prochain démarrage. L'état affiché par
-la page provient des valeurs OSC réelles.
+À chaque démarrage, le service SooperLooper dépend du service transport JACK
+afin de lire sa signature active. Après disponibilité des ports audio, des
+quatre loops et de l'OSC, le runner impose Multi, JACK, SYNC ON et le cycle
+correspondant à la mesure, puis relit le moteur avant de persister ces valeurs.
+Il impose également volume 100 % et pan centré. Une erreur ou une divergence
+de lecture empêche de déclarer la configuration active. Les commandes de
+démarrage ne réinitialisent pas le contenu audio des loops.
 
-Quantize Cycle (`1`) suit la longueur du cycle SooperLooper; avec la politique
-`Mesure JACK` existante, ce cycle est dérivé de la mesure JACK. Quantize 8th
-(`2`) suit les frontières de croche; Quantize Loop (`3`) suit une longueur de
-loop. Loop Sync dans Looper-Pi synchronise les quatre loops mais ne transforme
-pas la première en maître de durée : Quantize Loop n'est pas une référence
-garantie à une autre loop. Cycle est donc le meilleur ajustement aux frontières
-de mesure avec JACK comme source si la politique `Mesure JACK` est sélectionnée;
-un cycle personnalisé est conservé. C'est l'approximation retenue pour
-l'utilisation RC-50-like demandée, pas une reproduction exacte d'un maître de
-durée fondé sur la première phrase. Le comportement précis du RC-50 n'a pas
-été indépendamment confirmé depuis le manuel téléchargeable, donc aucune
-équivalence exacte n'est revendiquée.
+Cycle Quantize (`1`) n'est pas intrinsèquement une mesure JACK : sa longueur
+est réglée explicitement au nombre de croches de la signature active, soit
+`beats_per_bar × 8 / beat_type` (4/4 = 8, 6/8 = 6). Les cycles ne désignent
+pas la longueur de la première loop; Quantize Loop (`3`) n'est pas une référence
+garantie à une autre piste. Cette configuration aligne le cycle sur la mesure
+JACK, sans revendiquer une équivalence exacte avec le Loop Quantize du Boss
+RC-50 ni un test audio matériel.
 
-Les paramètres natifs `mute_quantized` et `overdub_quantized` sont lus,
-persistés et modifiables par loop. Le réglage global `eighth_per_cycle` possède
-deux politiques: `Mesure JACK` calcule `2 × beats_per_bar`, tandis que
-`Personnalisé` conserve la valeur choisie. Une modification de signature
-pendante est appliquée à la mesure suivante sans écraser un cycle personnalisé.
-Play utilise `trigger` pour une loop arrêtée, `mute_off` pour une loop muette,
-`pause` pour une loop en pause et aucune commande pour une loop déjà active.
-Record et Overdub conservent les commandes OSC natives et affichent `pending`
-tant que SooperLooper attend une frontière de synchronisation.
-Pendant `WaitStart`, Play mémorise la demande sans renvoyer `record`; dès que
-SooperLooper confirme l'état Recording, le gestionnaire envoie une seule
-commande `record` pour demander la fin quantifiée de la prise. Pendant
-Recording, cette commande est envoyée immédiatement. Le backend confirme
-WaitStop puis Playing par relecture OSC; il exige un BBT JACK roulant pour
-borner l'attente. Si la transition ou son état ne peut pas être confirmé,
-l'interface signale une récupération nécessaire sans renvoyer la commande.
-Les autres transitions d'enregistrement, notamment Overdub, restent protégées.
+Le seul réglage de synchronisation visible est SYNC global. SYNC ON applique
+sur les quatre pistes `sync=true`, `playback_sync=true`, Quantize Cycle,
+`overdub_quantized=true`, Round/Relative Sync/Mute Quantized désactivés.
+SYNC OFF applique explicitement `sync=false`, `playback_sync=false`,
+Quantize Off, `overdub_quantized=false` et Round/Relative Sync/Mute Quantized
+désactivés; il ne restaure aucune préférence individuelle sauvegardée. Toute
+modification en session attend que les quatre pistes soient Off ou Paused,
+puis est confirmée par lecture OSC. Une erreur
+déclenche une tentative de restauration de l'état précédent; l'interface ne
+présente pas le nouveau profil comme effectif avant sa confirmation. Une
+demande pendant la lecture peut donc rester en attente : les deux boutons
+n'offrent pas de commande Pause pour une piste en lecture. La piste doit
+atteindre Off ou Paused par un autre chemin; le système ne la met pas en pause
+de force.
 
-La page propose les modes Single/Multi, Phrase Change Immediate/Loop End et
-Loop Sync. Single garantit au plus une sortie de loop audible; Loop End reporte
-un changement de phrase à la fin de la loop courante. Loop Sync est distinct de
-Sync Source: il pilote la politique Looper Pi de synchronisation commune des
-pistes, tandis que Sync Source choisit JACK, MIDI, le tempo interne ou une autre
-loop.
-En Single, les autres pistes audibles sont confirmées muettes avant Play, Rec ou
-Overdub; le passage en Single conserve la piste active sélectionnée et mute les
-autres. SooperLooper peut continuer à faire tourner une loop après son mute :
-`playing` et `audible` sont donc distincts. Le statut OSC expose aussi `muted`
-et `pending`; un mute ou un unmute en attente est traité comme potentiellement
-audible pour préserver l'invariant, et un changement de mode n'est confirmé
-qu'après lecture de l'état effectif. Les états OSC inconnus restent signalés
-comme une audibilité indéterminée et bloquent une confirmation Single.
-Le contrôle Loop Sync reflète la demande persistée; son indicateur séparé
-confirme si les quatre valeurs Sync effectives correspondent à cette demande
-ou aux préférences individuelles. Une transition en attente reçoit HTTP 202,
-un conflit d'exécution HTTP 409 et un état nécessitant une récupération HTTP 503;
-dans chaque cas, la réponse JSON conserve le statut détaillé.
-Sélectionner une piste ne la démarre pas;
-utiliser Play pour lancer sa lecture. En Multi, les pistes peuvent rester
-actives ensemble et passer en Multi ne coupe pas les boucles. Les transitions
-Loop End utilisent la position/cycle réelle de SooperLooper et sont protégées
-contre les demandes concurrentes; les réglages sont persistés dans
-`~/.config/looper-pi/sooperlooper.json`.
-
-La durée des loops utilise les secondes lorsque `Sync` ou `Playback Sync`
-n'est pas effectivement actif, lorsque la source est `Aucune`, ou lorsque
-JACK ne fournit pas une phase fiable. Lorsque `Sync`, `Playback Sync`, une
-source réelle, une durée entière en temps JACK et une phase JACK concordante
-sont observés, la page affiche la durée en mesures/temps et la position relative
-à la loop. `Quantize`, `Round` et `Relative Sync` restent visibles comme
-réglages d'opération mais ne déclenchent pas seuls l'affichage musical.
-Le diagnostic expose le tempo, la mesure, le temps, le tick, l'offset observé
-entre la boucle et JACK et une dérive indicative; il ne présente pas une
-synchronisation comme correcte lorsque la phase ne concorde pas.
-La phase est confirmée à partir d'une référence observée pour chaque boucle:
-une phase initiale non nulle est acceptée lorsqu'elle reste stable, tandis
-qu'un changement de source, de tempo/signature, de transport ou de boucle
-invalide la référence. La dérive est calculée sur une différence de phase
-cyclique après une période d'observation minimale.
-
-Le Stop de piste utilise la commande OSC SooperLooper `pause`, distincte de
-Mute. Le gestionnaire `looper_mode_manager.py` centralise les transitions
-Single/Multi et la sélection afin d'éviter les requêtes HTTP concurrentes.
+Les boutons contextuels sont traités et sérialisés par
+`looper_mode_manager.py`. Les transitions en attente désactivent les actions
+jusqu'à confirmation. STOP utilise `pause`; il arrête la piste sans effacer
+volontairement sa boucle, mais la finalisation propre d'une capture par cette
+commande reste à vérifier sur un loop jetable. Les préférences actives sont
+persistées dans `~/.config/looper-pi/sooperlooper.json`.
 
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés

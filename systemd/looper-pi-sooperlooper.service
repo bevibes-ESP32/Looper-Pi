@@ -1,7 +1,7 @@
 [Unit]
 Description=Looper Pi SooperLooper engine
-After=looper-pi-audio.service
-Requires=looper-pi-audio.service
+After=looper-pi-audio.service looper-pi-transport.service
+Requires=looper-pi-audio.service looper-pi-transport.service
 PartOf=looper-pi-audio.service
 StartLimitIntervalSec=60
 StartLimitBurst=5

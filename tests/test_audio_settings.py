@@ -553,7 +553,7 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertNotIn("Contrôle matériel ALSA", page)
         self.assertIn('src="/static/system-status.js?v=2"', page)
         self.assertIn('src="/static/transport.js"', page)
-        self.assertIn('src="/static/sooperlooper.js?v=15"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=16"', page)
         self.assertIn('id="system-sync"', page)
         self.assertIn("16,00", page)
         self.assertNotIn('value="16"', page)
