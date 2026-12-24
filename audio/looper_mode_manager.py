@@ -26,7 +26,11 @@ SILENT_STATES = frozenset({0, 10, 14, 20})
 KNOWN_AUDIBILITY_STATES = frozenset(range(15)) | frozenset({20})
 PLAY_BOUNDARY_GRACE_SECONDS = 0.5
 SAFE_SYNC_PROFILE_STATES = frozenset({0, 14})
-INACTIVE_SYNC_NEXT_STATE = -1
+# SooperLooper keeps completed transition targets in nextState until another
+# operation updates it; restrict the field to destinations used by v1.7.8.
+KNOWN_SYNC_PROFILE_NEXT_STATES = frozenset(
+    {-1, 4, 5, 6, 7, 8, 10, 12, 13, 14, 16}
+)
 
 
 class LooperModeManager:
@@ -940,7 +944,7 @@ class LooperModeManager:
                 or type(loop.get("waiting")) is not bool
                 or loop["waiting"]
                 or type(loop.get("next_state")) is not int
-                or loop["next_state"] != INACTIVE_SYNC_NEXT_STATE
+                or loop["next_state"] not in KNOWN_SYNC_PROFILE_NEXT_STATES
             ):
                 return False
         return True

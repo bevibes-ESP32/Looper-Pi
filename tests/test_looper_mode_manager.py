@@ -1830,27 +1830,60 @@ class LooperModeManagerTests(unittest.TestCase):
         client.set_sync.assert_not_called()
         client.set_playback_sync.assert_not_called()
 
-    def test_sync_profile_requires_inactive_next_state_and_waiting_false(self):
-        for state in (0, 14):
-            with self.subTest(state=state):
-                manager, _settings, runtime, client = self.make_sync_manager(
-                    [True] * 4,
-                    True,
-                    [True] * 4,
-                )
-                runtime[1]["state"] = state
-                runtime[1]["next_state"] = -1
+    def test_sync_profile_accepts_four_off_tracks(self):
+        manager, _settings, runtime, _client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
 
-                result = manager.set_loop_sync(False)
+        result = manager.set_loop_sync(False)
 
-                self.assertEqual(result["status"], "runtime_applied")
-                self.assertTrue(result["confirmed"])
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertTrue(result["confirmed"])
+        self.assertEqual([loop["state"] for loop in runtime], [0] * 4)
 
+    def test_sync_profile_accepts_four_paused_tracks_with_retained_target(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        for loop in runtime:
+            loop.update(state=14, next_state=14, waiting=False)
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertTrue(result["confirmed"])
+        self.assertEqual([loop["state"] for loop in runtime], [14] * 4)
+
+    def test_sync_profile_accepts_mixed_inactive_tracks_and_known_stale_targets(self):
+        manager, _settings, runtime, _client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        for loop, state, next_state in zip(
+            runtime,
+            (0, 14, 0, 14),
+            (-1, 14, 4, -1),
+        ):
+            loop.update(state=state, next_state=next_state, waiting=False)
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertTrue(result["confirmed"])
+
+    def test_sync_profile_rejects_unknown_next_state_or_inactive_transition(self):
         for state, next_state, waiting in (
-            (0, 14, False),
+            (0, 0, False),
             (14, 0, False),
+            (14, 99, False),
+            (14, 14, True),
+            (3, 14, True),
             (99, -1, False),
-            (0, -1, True),
         ):
             with self.subTest(
                 state=state,
@@ -1872,11 +1905,42 @@ class LooperModeManagerTests(unittest.TestCase):
 
                 self.assertEqual(result["status"], "pending")
                 self.assertTrue(manager.has_pending_sync_profile())
-                client.set_global.assert_not_called()
-                client.set_sync.assert_not_called()
-                client.set_playback_sync.assert_not_called()
-                client.set_quantize.assert_not_called()
-                client.set_overdub_quantized.assert_not_called()
+                for setter in (
+                    "set_global",
+                    "set_eighth_per_cycle",
+                    "set_sync",
+                    "set_playback_sync",
+                    "set_quantize",
+                    "set_overdub_quantized",
+                    "set_round",
+                    "set_relative_sync",
+                    "set_mute_quantized",
+                ):
+                    getattr(client, setter).assert_not_called()
+
+    def test_sync_profile_rejects_one_invalid_track_without_any_writes(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        runtime[3].update(state=14, next_state=19, waiting=False)
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "pending")
+        for setter in (
+            "set_global",
+            "set_eighth_per_cycle",
+            "set_sync",
+            "set_playback_sync",
+            "set_quantize",
+            "set_overdub_quantized",
+            "set_round",
+            "set_relative_sync",
+            "set_mute_quantized",
+        ):
+            getattr(client, setter).assert_not_called()
 
     def test_sync_profile_rechecks_safety_immediately_before_writes(self):
         manager, _settings, runtime, client = self.make_sync_manager(
