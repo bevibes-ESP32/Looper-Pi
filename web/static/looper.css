@@ -26,12 +26,25 @@ input[type=range],input[type=checkbox]{width:auto}button{padding:.8rem 1.2rem;ba
 .track-heading{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
 .track-heading h3{margin:.1rem 0 .4rem}
 .track-led{display:inline-block;width:.8rem;height:.8rem;border-radius:50%;background:#374151;box-shadow:inset 0 0 0 2px #6b7280;flex:none}
-.looper-track.is-active .track-led{background:#e5e7eb;box-shadow:0 0 .6rem #e5e7eb}
-.looper-track.is-pending .track-led{animation:led-pulse 1s ease-in-out infinite alternate}
-@keyframes led-pulse{to{opacity:.35}}
+.track-led[data-led-state="playing"]{background:#e5e7eb;box-shadow:0 0 .6rem #e5e7eb}
+.track-led[data-led-state="recording"]{background:#e5e7eb;animation:led-record 1.2s ease-in-out infinite}
+.track-led[data-led-state="overdubbing"]{background:#e5e7eb;animation:led-overdub .32s ease-in-out infinite alternate}
+.track-led[data-led-state="wait-start"]{background:#e5e7eb;animation:led-wait-start 1.2s linear infinite}
+.track-led[data-led-state="wait-stop"]{background:#e5e7eb;animation:led-wait-stop 1.2s linear infinite}
+.track-led[data-led-state="muted"]{background:#e5e7eb;animation:led-muted 1.5s linear infinite}
+.track-led[data-led-state="transition"]{background:#e5e7eb;animation:led-transition .7s ease-in-out infinite alternate}
+.track-led[data-led-state="error"]{background:#e5e7eb;animation:led-error 1.2s steps(1,end) infinite}
+@keyframes led-record{0%,100%{opacity:1}50%{opacity:.2}}
+@keyframes led-overdub{to{opacity:.2}}
+@keyframes led-wait-start{0%,18%,100%{opacity:.2}35%,55%{opacity:1}}
+@keyframes led-wait-stop{0%,10%,22%,100%{opacity:.2}15%,27%{opacity:1}}
+@keyframes led-muted{0%,12%,24%,100%{opacity:.2}18%,30%{opacity:1}}
+@keyframes led-transition{to{opacity:.2}}
+@keyframes led-error{0%,14%,28%,42%,100%{opacity:.2}7%,21%,35%{opacity:1}}
 .track-state{min-height:1.5em;margin:.4rem 0 .7rem;font-weight:700}
+.track-timing{display:flex;justify-content:space-between;gap:.25rem;flex-wrap:wrap;margin:.1rem 0 .7rem;font:600 .72rem ui-monospace,monospace;color:#cbd5e1}
 .looper-actions{display:grid;grid-template-columns:1fr 1fr;gap:.45rem}
-.looper-actions button{padding:.65rem .35rem;background:#374151}
+.looper-actions button{padding:.65rem .35rem;background:#374151;touch-action:manipulation;user-select:none;-webkit-user-select:none}
 .looper-actions button:disabled{opacity:.48;cursor:not-allowed}
 .looper-mode{display:grid;grid-template-columns:1fr;gap:.4rem}
 .looper-mode p{margin:.15rem 0}
@@ -47,3 +60,4 @@ small{color:#cbd5e1}.row{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 @media(max-width:800px){.looper-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.row{grid-template-columns:1fr}.transport-controls{grid-template-columns:1fr 1fr}.transport-controls button{width:100%}}
 @media(max-width:380px){.looper-grid{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.track-led[data-led-state]{animation-duration:2.4s}}

@@ -370,12 +370,16 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('id="loop-sync"', page)
         self.assertIn('id="loop-sync-status"', page)
         self.assertIn('class="track-led"', page)
+        self.assertIn('class="track-position"', page)
+        self.assertIn('class="track-signature"', page)
+        self.assertIn('class="track-length"', page)
         self.assertNotIn('undo_all', page)
         self.assertNotIn('name="looper-play-mode"', page)
         self.assertEqual(page.count('class="looper-track"'), 4)
         self.assertEqual(page.count('data-button="primary"'), 4)
         self.assertEqual(page.count('data-button="secondary"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=17"', page)
+        self.assertIn('src="/static/sooperlooper-ui.js?v=1"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=18"', page)
 
     def test_contextual_action_routes_require_csrf_and_use_one_native_command(self):
         status = {
@@ -1082,6 +1086,9 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn("profile.last_requested", script)
         self.assertIn("error.syncProfile", script)
         self.assertIn("inFlightTracks", script)
+        self.assertIn("SooperLooperUI.bindPressActions", script)
+        self.assertIn("SooperLooperUI.historyAction", script)
+        self.assertIn("CLEAR n’est pas exposé", script)
         self.assertNotIn("undo_all", script)
         self.assertIn(
             'id="loop-sync-status"',

@@ -359,6 +359,7 @@ class LoopTimingTracker:
             "position_bar": position_bar,
             "position_beat": position_beat,
             "tempo": tempo,
+            "meter": meter,
             "beats_per_bar": beats_per_bar,
             "beat_type": beat_type,
             "phase_offset_seconds": relative_offset,

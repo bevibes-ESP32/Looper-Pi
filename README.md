@@ -84,6 +84,14 @@ Le bouton secondaire propose MUTE, STOP (commande native `pause`) ou UNDO
 résultat reste incertain, UNDO est désactivé sur cette piste pour éviter une
 seconde annulation involontaire.
 
+Un appui court exécute l'action contextuelle affichée. Un appui long sur le
+bouton principal demande UNDO seulement si le serveur expose cette action pour
+la piste; sinon aucune commande n'est envoyée. L'interface n'invente pas REDO
+ni CLEAR: l'API utilisée n'expose ni un état d'historique fiable ni une
+commande d'effacement distincte sûre. La position et la longueur en mesures
+ne sont affichées que lorsque le suivi de phase de la boucle est confirmé par
+JACK BBT; sinon elles restent explicitement indéterminées.
+
 À chaque démarrage, le service SooperLooper dépend du service transport JACK
 afin de lire sa signature active. Après disponibilité des ports audio, des
 quatre loops et de l'OSC, le runner impose Multi, JACK, SYNC ON et le cycle

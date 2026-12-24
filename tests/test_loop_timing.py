@@ -316,6 +316,49 @@ class LoopTimingTests(unittest.TestCase):
         )
         self.assertEqual(results[1]["duration_bars"], 2)
 
+    def test_confirmed_position_and_length_use_the_active_meter(self):
+        cases = (
+            (
+                "4/4",
+                4.0,
+                4.0,
+                2.0,
+                1.0,
+                1,
+                3,
+            ),
+            (
+                "6/8",
+                6.0,
+                8.0,
+                3.0,
+                1.5,
+                1,
+                4,
+            ),
+        )
+        for meter, beats_per_bar, beat_type, length, position, bar, beat in cases:
+            with self.subTest(meter=meter):
+                tracker = self.make_tracker()
+                item = loop(length=length, position=position, cycle=length)
+                active_transport = transport(
+                    meter=meter,
+                    beats_per_bar=beats_per_bar,
+                    beat_type=beat_type,
+                )
+                tracker.analyze(item, active_transport, -1.0, now=0.0)
+                timing = tracker.analyze(
+                    item,
+                    active_transport,
+                    -1.0,
+                    now=1.0,
+                )
+                self.assertEqual(timing["meter"], meter)
+                self.assertEqual(timing["beats_per_bar"], beats_per_bar)
+                self.assertEqual(timing["duration_bars"], 1)
+                self.assertEqual(timing["position_bar"], bar)
+                self.assertEqual(timing["position_beat"], beat)
+
     def test_concurrent_web_status_updates_are_serialized(self):
         tracker = loop_timing.LoopTimingTracker()
         barrier = threading.Barrier(5)

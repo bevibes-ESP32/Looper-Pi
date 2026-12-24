@@ -1771,6 +1771,7 @@ def render_page(
 {"".join(f'''<article class="looper-track" data-loop="{index}">
 <header class="track-heading"><h3>Piste {index + 1}</h3><span id="loop-{index}-led" class="track-led" role="img" aria-label="État inconnu"></span></header>
 <p class="track-state" id="loop-{index}-state" aria-live="polite">Connexion…</p>
+<p class="track-timing"><span class="track-position">BAR —</span><span class="track-signature">—</span><span class="track-length">LOOP ? BAR</span></p>
 <div class="looper-actions">
 <button type="button" data-button="primary" disabled>—</button>
 <button type="button" data-button="secondary" disabled>—</button>
@@ -1778,7 +1779,7 @@ def render_page(
 </article>''' for index in range(MAX_WEB_LOOPS))}
 </div>
 <p id="sooperlooper-message" aria-live="polite"></p>
-<small>Les commandes des pistes restent indépendantes du transport JACK. UNDO utilise la commande native SooperLooper; REDO et la disponibilité de l’historique ne sont pas exposés.</small>
+<small>Les commandes courtes restent contextuelles. Maintenir REC/PLAY/OVERDUB demande UNDO uniquement si le serveur le confirme; REDO n’est pas exposé. Maintenir MUTE n’efface rien: l’API actuelle n’offre pas de commande CLEAR distincte sûre.</small>
 </section>
 <section class="xrun-counter" aria-live="polite">
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
@@ -1823,7 +1824,8 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=17"></script>
+<script src="/static/sooperlooper-ui.js?v=1"></script>
+<script src="/static/sooperlooper.js?v=18"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 
