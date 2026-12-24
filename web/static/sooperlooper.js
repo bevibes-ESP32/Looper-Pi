@@ -73,6 +73,13 @@
         const persistenceLabel = profile.persisted === true
             ? "Persistance confirmée."
             : "Persistance non confirmée.";
+        const rollbackDetail = Array.isArray(lastResult.rollback_not_restored)
+            && lastResult.rollback_not_restored.length
+            ? `Valeurs non restaurées: ${lastResult.rollback_not_restored.join(", ")}.`
+            : Array.isArray(lastResult.rollback_unverified)
+                && lastResult.rollback_unverified.length
+                ? `Valeurs non vérifiables: ${lastResult.rollback_unverified.join(", ")}.`
+                : "";
         if (
             !profile.pending
             && profile.persisted === false
@@ -85,9 +92,23 @@
             !profile.pending
             && ["failed", "recovery_required"].includes(lastResult.status)
         ) {
-            syncStatus.textContent =
-                `${attemptedLabel} en échec; ${effectiveLabel}. `
-                + (profile.last_error || lastResult.error || "Récupération requise.");
+            const rollbackLabel = lastResult.rollback_confirmed === true
+                ? "Rollback complet confirmé."
+                : lastResult.rollback_confirmed === false
+                    ? "Rollback incomplet ou non confirmé; récupération manuelle requise."
+                    : profile.recovery_required
+                        ? "Récupération manuelle requise."
+                        : "";
+            syncStatus.textContent = [
+                `${attemptedLabel} en échec; ${effectiveLabel}.`,
+                rollbackLabel,
+                rollbackDetail,
+                profile.last_error || lastResult.error || "Récupération requise.",
+                lastResult.rollback_error || "",
+                lastResult.recovery_persistence_error
+                    ? `L'alerte de récupération n'a pas été persistée: ${lastResult.recovery_persistence_error}`
+                    : "",
+            ].filter(Boolean).join(" ");
             syncStatus.className = "warning";
         } else if (profile.pending) {
             syncStatus.textContent =

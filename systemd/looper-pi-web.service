@@ -20,6 +20,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=90s
+SendSIGKILL=no
 
 [Install]
 WantedBy=multi-user.target

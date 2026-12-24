@@ -9,7 +9,11 @@ import time
 from contextlib import contextmanager
 from typing import Callable
 
-from sooperlooper_control import MAX_WEB_LOOPS, SooperLooperError
+from sooperlooper_control import (
+    MAX_WEB_LOOPS,
+    SooperLooperError,
+    sooperlooper_mutation_lock,
+)
 from transport_protocol import eighths_per_bar
 
 
@@ -22,6 +26,7 @@ SILENT_STATES = frozenset({0, 10, 14, 20})
 KNOWN_AUDIBILITY_STATES = frozenset(range(15)) | frozenset({20})
 PLAY_BOUNDARY_GRACE_SECONDS = 0.5
 SAFE_SYNC_PROFILE_STATES = frozenset({0, 14})
+INACTIVE_SYNC_NEXT_STATE = -1
 
 
 class LooperModeManager:
@@ -52,12 +57,19 @@ class LooperModeManager:
         self._last_recording_play: dict[str, object] | None = None
         self._pending_sync_profile: bool | None = None
         self._last_sync_profile_result: dict[str, object] | None = None
+        self._sync_recovery_required = False
+        self._sync_recovery_error = ""
+        self._last_cycle_policy_result: dict[str, object] = {
+            "status": "not_observed",
+            "observed": False,
+        }
         self._undo_uncertain_loops: set[int] = set()
 
     @contextmanager
     def operation_lock(self):
         with self._lock:
-            yield
+            with sooperlooper_mutation_lock():
+                yield
 
     def _client_status(self, client):
         status = client.status()
@@ -803,7 +815,23 @@ class LooperModeManager:
     def set_loop_sync(self, enabled: bool) -> dict[str, object]:
         if type(enabled) is not bool:
             raise ValueError("SYNC profile must be a boolean.")
-        with self._lock:
+        with self._lock, sooperlooper_mutation_lock():
+            self._refresh_sync_recovery_state()
+            if self._sync_recovery_required:
+                result = {
+                    **(self._last_sync_profile_result or {}),
+                    "status": "recovery_required",
+                    "pending": False,
+                    "confirmed": False,
+                    "persisted": False,
+                    "requested": enabled,
+                    "error": self._sync_recovery_error or (
+                        "A previous SYNC rollback is unconfirmed; "
+                        "manual recovery is required before another change."
+                    ),
+                }
+                self._last_sync_profile_result = result
+                return result
             client = self._factory()
             status = self._read_sync_profile_status(client)
             self._pending_sync_profile = enabled
@@ -841,8 +869,12 @@ class LooperModeManager:
                 for control in self._sync_profile_values(True):
                     if control not in loop:
                         raise KeyError(control)
-                int(loop["state"])
-                bool(loop["waiting"])
+                if type(loop["state"]) is not int:
+                    raise TypeError("state must be an integer.")
+                if type(loop["next_state"]) is not int:
+                    raise TypeError("next_state must be an integer.")
+                if type(loop["waiting"]) is not bool:
+                    raise TypeError("waiting must be a boolean.")
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError(
                 "SooperLooper returned incomplete SYNC profile state."
@@ -872,8 +904,12 @@ class LooperModeManager:
             )
         try:
             for loop in loops:
-                int(loop["state"])
-                bool(loop["waiting"])
+                if type(loop["state"]) is not int:
+                    raise TypeError("state must be an integer.")
+                if type(loop["next_state"]) is not int:
+                    raise TypeError("next_state must be an integer.")
+                if type(loop["waiting"]) is not bool:
+                    raise TypeError("waiting must be a boolean.")
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError(
                 "SooperLooper returned incomplete track safety state."
@@ -882,11 +918,32 @@ class LooperModeManager:
 
     @staticmethod
     def _sync_profile_is_safe(status: dict[str, object]) -> bool:
-        return all(
-            not bool(loop.get("waiting", False))
-            and int(loop.get("state", -1)) in SAFE_SYNC_PROFILE_STATES
-            for loop in status["loops"]
-        )
+        loops = status.get("loops")
+        if (
+            not isinstance(loops, list)
+            or status.get("loop_count", len(loops)) != MAX_WEB_LOOPS
+            or len(loops) != MAX_WEB_LOOPS
+            or [
+                loop.get("index")
+                for loop in loops
+                if isinstance(loop, dict)
+            ]
+            != list(range(MAX_WEB_LOOPS))
+        ):
+            return False
+        for loop in loops:
+            if not isinstance(loop, dict):
+                return False
+            if (
+                type(loop.get("state")) is not int
+                or loop["state"] not in SAFE_SYNC_PROFILE_STATES
+                or type(loop.get("waiting")) is not bool
+                or loop["waiting"]
+                or type(loop.get("next_state")) is not int
+                or loop["next_state"] != INACTIVE_SYNC_NEXT_STATE
+            ):
+                return False
+        return True
 
     def _sync_profile_cycle_target(self) -> tuple[int | None, str | None]:
         if self._transport_status is None:
@@ -979,45 +1036,129 @@ class LooperModeManager:
         self,
         client,
         previous: dict[str, object],
-    ) -> tuple[bool, str | None]:
-        last_error = None
-        try:
-            client.set_global("sync_source", float(previous["sync_source"]))
-            client.set_eighth_per_cycle(int(previous["eighth_per_cycle"]))
-            controls = (
-                "sync",
-                "playback_sync",
-                "quantize",
-                "overdub_quantized",
-                "round",
-                "relative_sync",
-                "mute_quantized",
-            )
-            setters = {
-                "sync": client.set_sync,
-                "playback_sync": client.set_playback_sync,
-                "quantize": client.set_quantize,
-                "overdub_quantized": client.set_overdub_quantized,
-                "round": client.set_round,
-                "relative_sync": client.set_relative_sync,
-                "mute_quantized": client.set_mute_quantized,
-            }
-            for loop_index, loop in enumerate(previous["loops"]):
-                for control in controls:
-                    setters[control](loop_index, loop[control])
-        except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
-            return False, str(exc)
+    ) -> dict[str, object]:
+        controls = tuple(self._sync_profile_values(True))
+        labels = ["sync_source", "eighth_per_cycle"] + [
+            f"loop {loop_index + 1} {control}"
+            for loop_index in range(MAX_WEB_LOOPS)
+            for control in controls
+        ]
+        write_errors = []
 
+        def attempt_restore(label: str, operation, *arguments) -> None:
+            try:
+                operation(*arguments)
+            except (
+                SooperLooperError,
+                OSError,
+                RuntimeError,
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                write_errors.append(f"{label}: {exc}")
+
+        attempt_restore(
+            "sync_source",
+            client.set_global,
+            "sync_source",
+            float(previous["sync_source"]),
+        )
+        attempt_restore(
+            "eighth_per_cycle",
+            client.set_eighth_per_cycle,
+            int(previous["eighth_per_cycle"]),
+        )
+        setters = {
+            "sync": client.set_sync,
+            "playback_sync": client.set_playback_sync,
+            "quantize": client.set_quantize,
+            "overdub_quantized": client.set_overdub_quantized,
+            "round": client.set_round,
+            "relative_sync": client.set_relative_sync,
+            "mute_quantized": client.set_mute_quantized,
+        }
+        for loop_index, loop in enumerate(previous["loops"]):
+            for control in controls:
+                attempt_restore(
+                    f"loop {loop_index + 1} {control}",
+                    setters[control],
+                    loop_index,
+                    loop[control],
+                )
+
+        last_status = None
+        last_differences = None
+        last_read_error = None
         for attempt in range(6):
             try:
                 current = self._read_sync_profile_status(client)
-                if self._sync_profile_matches_snapshot(current, previous):
-                    return True, None
+                differences = []
+                if not math.isclose(
+                    float(current["sync_source"]),
+                    float(previous["sync_source"]),
+                    abs_tol=0.001,
+                ):
+                    differences.append("sync_source")
+                if int(current["eighth_per_cycle"]) != int(
+                    previous["eighth_per_cycle"]
+                ):
+                    differences.append("eighth_per_cycle")
+                for loop_index, (actual, expected) in enumerate(
+                    zip(current["loops"], previous["loops"])
+                ):
+                    for control in controls:
+                        if actual.get(control) != expected.get(control):
+                            differences.append(
+                                f"loop {loop_index + 1} {control}"
+                            )
+                last_status = current
+                last_differences = differences
+                last_read_error = None
+                if not differences:
+                    return {
+                        "confirmed": True,
+                        "restored": labels,
+                        "not_restored": [],
+                        "unverified": [],
+                        "write_errors": write_errors,
+                        "error": None,
+                    }
             except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
-                last_error = str(exc)
+                last_status = None
+                last_differences = None
+                last_read_error = str(exc)
             if attempt < 5:
                 time.sleep(0.05)
-        return False, last_error or "Prior SYNC profile could not be confirmed."
+
+        if last_status is None:
+            not_restored = []
+            unverified = labels
+            verification_error = (
+                last_read_error
+                if last_read_error is not None
+                else "SooperLooper did not return verifiable profile values."
+            )
+        else:
+            not_restored = last_differences or []
+            unverified = []
+            verification_error = "Snapshot values still differ after rollback."
+        errors = list(write_errors)
+        if verification_error:
+            errors.append(verification_error)
+        return {
+            "confirmed": False,
+            "restored": [
+                label
+                for label in labels
+                if label not in not_restored and label not in unverified
+            ],
+            "not_restored": not_restored,
+            "unverified": unverified,
+            "write_errors": write_errors,
+            "error": "; ".join(errors),
+        }
 
     @staticmethod
     def _sync_profile_matches_snapshot(
@@ -1076,6 +1217,31 @@ class LooperModeManager:
                 self._last_sync_profile_result = result
                 return result
 
+        try:
+            status = self._read_sync_profile_status(client)
+        except (SooperLooperError, OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+            result = {
+                "status": "pending",
+                "pending": True,
+                "confirmed": False,
+                "persisted": False,
+                "requested": enabled,
+                "error": f"Final track safety check failed: {exc}",
+            }
+            self._last_sync_profile_result = result
+            return result
+        if not self._sync_profile_is_safe(status):
+            result = {
+                "status": "pending",
+                "pending": True,
+                "confirmed": False,
+                "persisted": False,
+                "requested": enabled,
+                "error": "SYNC profile waits until all four tracks are Off or Paused.",
+            }
+            self._last_sync_profile_result = result
+            return result
+
         snapshot = {
             "sync_source": status["sync_source"],
             "eighth_per_cycle": status["eighth_per_cycle"],
@@ -1105,20 +1271,50 @@ class LooperModeManager:
                     or "SooperLooper did not confirm the requested SYNC profile."
                 )
         except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
-            rollback_confirmed, rollback_error = self._restore_sync_profile(
+            rollback = self._restore_sync_profile(
                 client,
                 snapshot,
             )
             self._pending_sync_profile = None
+            recovery_persistence_error = None
+            if not rollback["confirmed"]:
+                self._sync_recovery_required = True
+                self._sync_recovery_error = (
+                    rollback["error"] or "Rollback could not be confirmed."
+                )
+                recovery_persisted = True
+                try:
+                    self._update_settings(
+                        lambda current: {
+                            **current,
+                            "sync_recovery_required": True,
+                            "sync_recovery_error": self._sync_recovery_error,
+                        }
+                    )
+                except (OSError, ValueError, RuntimeError) as persist_exc:
+                    recovery_persisted = False
+                    recovery_persistence_error = str(persist_exc)
+                    self._sync_recovery_error = (
+                        f"{self._sync_recovery_error}; "
+                        f"recovery state could not be persisted: {persist_exc}"
+                    )
             result = {
-                "status": "failed" if rollback_confirmed else "recovery_required",
+                "status": "failed" if rollback["confirmed"] else "recovery_required",
                 "pending": False,
                 "confirmed": False,
                 "persisted": False,
                 "requested": enabled,
-                "rollback_confirmed": rollback_confirmed,
+                "rollback_confirmed": rollback["confirmed"],
+                "rollback_restored": rollback["restored"],
+                "rollback_not_restored": rollback["not_restored"],
+                "rollback_unverified": rollback["unverified"],
+                "rollback_write_errors": rollback["write_errors"],
                 "error": str(exc),
-                "rollback_error": rollback_error,
+                "rollback_error": rollback["error"],
+                "recovery_persisted": (
+                    recovery_persisted if not rollback["confirmed"] else None
+                ),
+                "recovery_persistence_error": recovery_persistence_error,
             }
             self._last_sync_profile_result = result
             return result
@@ -1156,7 +1352,21 @@ class LooperModeManager:
         return result
 
     def reconcile_pending_sync_profile(self) -> dict[str, object]:
-        with self._lock:
+        with self._lock, sooperlooper_mutation_lock():
+            self._refresh_sync_recovery_state()
+            if self._sync_recovery_required:
+                result = {
+                    "status": "recovery_required",
+                    "pending": self._pending_sync_profile is not None,
+                    "confirmed": False,
+                    "requested": self._pending_sync_profile,
+                    "error": self._sync_recovery_error or (
+                        "A previous SYNC rollback is unconfirmed; "
+                        "manual recovery is required."
+                    ),
+                }
+                self._last_sync_profile_result = result
+                return result
             if self._pending_sync_profile is None:
                 return {"status": "idle", "observed": True}
             try:
@@ -1191,6 +1401,25 @@ class LooperModeManager:
         with self._lock:
             return self._pending_sync_profile is not None
 
+    def record_sync_worker_failure(self, error: str) -> None:
+        with self._lock:
+            self._last_sync_profile_result = {
+                "status": "recovery_required",
+                "pending": self._pending_sync_profile is not None,
+                "confirmed": False,
+                "persisted": False,
+                "requested": self._pending_sync_profile,
+                "error": error,
+            }
+
+    def _refresh_sync_recovery_state(self) -> None:
+        settings = self._load_settings()
+        if settings.get("sync_recovery_required") is True:
+            self._sync_recovery_required = True
+            self._sync_recovery_error = str(
+                settings.get("sync_recovery_error", "")
+            )
+
     def sync_profile_status(
         self,
         status: dict[str, object] | None,
@@ -1198,6 +1427,11 @@ class LooperModeManager:
     ) -> dict[str, object]:
         with self._lock:
             settings = self._load_settings()
+            if settings.get("sync_recovery_required") is True:
+                self._sync_recovery_required = True
+                self._sync_recovery_error = str(
+                    settings.get("sync_recovery_error", "")
+                )
             target = None
             if transport is not None and not isinstance(transport.get("pending"), dict):
                 meter = transport.get("meter")
@@ -1216,23 +1450,41 @@ class LooperModeManager:
                     target,
                 ):
                     effective = True
+            last_result = self._last_sync_profile_result
+            if last_result is None and self._sync_recovery_required:
+                last_result = {
+                    "status": "recovery_required",
+                    "pending": False,
+                    "confirmed": False,
+                    "persisted": False,
+                    "error": self._sync_recovery_error,
+                }
             requested = (
                 self._pending_sync_profile
                 if self._pending_sync_profile is not None
-                else bool(settings["loop_sync"])
+                else (
+                    bool(last_result["requested"])
+                    if last_result is not None
+                    and type(last_result.get("requested")) is bool
+                    else bool(settings["loop_sync"])
+                )
             )
-            last_result = self._last_sync_profile_result
             last_status = last_result.get("status") if last_result else None
             last_error = (
                 last_result.get("error")
-                if last_status in {"failed", "recovery_required"}
+                if last_result and last_result.get("error")
                 else None
             )
             return {
                 "requested": requested,
                 "effective": effective,
+                "applied": effective,
+                "persisted_profile": bool(settings["loop_sync"]),
                 "confirmed": effective is not None,
                 "pending": self._pending_sync_profile is not None,
+                "recovery_required": self._sync_recovery_required,
+                "recovery_error": self._sync_recovery_error or None,
+                "transaction_status": last_status,
                 "last_requested": (
                     last_result.get("requested") if last_result else None
                 ),
@@ -1486,33 +1738,56 @@ class LooperModeManager:
             }
 
     def reconcile_cycle_policy(self) -> dict[str, object]:
-        with self._lock:
+        with self._lock, sooperlooper_mutation_lock():
             settings = self._load_settings()
             if settings["cycle_mode"] != "measure":
-                return {"status": "idle", "observed": True}
+                result = {"status": "idle", "observed": True}
+                self._last_cycle_policy_result = result
+                return result
             if self._transport_status is None:
-                return {
+                result = {
                     "status": "recovery_required",
                     "observed": False,
                     "error": "JACK transport status is unavailable.",
                 }
+                self._last_cycle_policy_result = result
+                return result
             transport = self._transport_status()
+            if not isinstance(transport, dict):
+                result = {
+                    "status": "recovery_required",
+                    "observed": False,
+                    "error": "JACK transport returned an invalid status.",
+                }
+                self._last_cycle_policy_result = result
+                return result
             if isinstance(transport.get("pending"), dict):
-                return {"status": "pending", "observed": False, "pending": True}
+                result = {"status": "pending", "observed": False, "pending": True}
+                self._last_cycle_policy_result = result
+                return result
             meter = transport.get("meter")
             if not isinstance(meter, str):
-                return {
+                result = {
                     "status": "recovery_required",
                     "observed": False,
                     "error": "JACK meter is unavailable.",
                 }
+                self._last_cycle_policy_result = result
+                return result
             target = eighths_per_bar(meter)
             if (
                 int(settings["eighth_per_cycle"]) == target
                 and not bool(settings.get("eighth_per_cycle_pending", False))
             ):
-                return {"status": "idle", "observed": True}
-            return self.set_cycle_policy("measure")
+                result = {"status": "idle", "observed": True}
+            else:
+                result = self.set_cycle_policy("measure")
+            self._last_cycle_policy_result = result
+            return result
+
+    def cycle_policy_status(self) -> dict[str, object]:
+        with self._lock:
+            return dict(self._last_cycle_policy_result)
 
     def set_sync_control(
         self,

@@ -1776,7 +1776,7 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertEqual(settings["sync_source"], -1.0)
 
     def test_sync_profile_waits_for_all_tracks_to_be_off_or_paused(self):
-        manager, _settings, runtime, client = self.make_sync_manager(
+        manager, settings, runtime, client = self.make_sync_manager(
             [True] * 4,
             True,
             [True] * 4,
@@ -1829,6 +1829,100 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertEqual(result["status"], "pending")
         client.set_sync.assert_not_called()
         client.set_playback_sync.assert_not_called()
+
+    def test_sync_profile_requires_inactive_next_state_and_waiting_false(self):
+        for state in (0, 14):
+            with self.subTest(state=state):
+                manager, _settings, runtime, client = self.make_sync_manager(
+                    [True] * 4,
+                    True,
+                    [True] * 4,
+                )
+                runtime[1]["state"] = state
+                runtime[1]["next_state"] = -1
+
+                result = manager.set_loop_sync(False)
+
+                self.assertEqual(result["status"], "runtime_applied")
+                self.assertTrue(result["confirmed"])
+
+        for state, next_state, waiting in (
+            (0, 14, False),
+            (14, 0, False),
+            (99, -1, False),
+            (0, -1, True),
+        ):
+            with self.subTest(
+                state=state,
+                next_state=next_state,
+                waiting=waiting,
+            ):
+                manager, _settings, runtime, client = self.make_sync_manager(
+                    [True] * 4,
+                    True,
+                    [True] * 4,
+                )
+                runtime[2].update(
+                    state=state,
+                    next_state=next_state,
+                    waiting=waiting,
+                )
+
+                result = manager.set_loop_sync(False)
+
+                self.assertEqual(result["status"], "pending")
+                self.assertTrue(manager.has_pending_sync_profile())
+                client.set_global.assert_not_called()
+                client.set_sync.assert_not_called()
+                client.set_playback_sync.assert_not_called()
+                client.set_quantize.assert_not_called()
+                client.set_overdub_quantized.assert_not_called()
+
+    def test_sync_profile_rechecks_safety_immediately_before_writes(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        original_status = client.status.side_effect
+        status_reads = 0
+
+        def transition_between_reads():
+            nonlocal status_reads
+            status_reads += 1
+            status = original_status()
+            if status_reads == 2:
+                status["loops"][3].update(state=4, next_state=-1)
+            return status
+
+        client.status.side_effect = transition_between_reads
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(status_reads, 2)
+        client.set_global.assert_not_called()
+        client.set_sync.assert_not_called()
+        client.set_playback_sync.assert_not_called()
+        client.set_quantize.assert_not_called()
+        client.set_overdub_quantized.assert_not_called()
+
+    def test_sync_profile_rejects_incomplete_safety_reply_without_writes(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        runtime[3].pop("next_state")
+
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            manager.set_loop_sync(False)
+
+        client.set_global.assert_not_called()
+        client.set_sync.assert_not_called()
+        client.set_playback_sync.assert_not_called()
+        client.set_quantize.assert_not_called()
+        client.set_overdub_quantized.assert_not_called()
 
     def test_sync_profile_reconciliation_serializes_with_track_operations(self):
         manager, _settings, runtime, client = self.make_sync_manager(
@@ -1937,7 +2031,10 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertTrue(profile["pending"])
         self.assertFalse(profile["last_requested"])
         self.assertFalse(profile["persisted"])
-        self.assertIsNone(profile["last_error"])
+        self.assertEqual(
+            profile["last_error"],
+            "SYNC profile waits until all four tracks are Off or Paused.",
+        )
 
     def test_sync_profile_uses_cycle_length_for_active_jack_meter(self):
         manager, _settings, runtime, client = self.make_sync_manager(
@@ -2012,6 +2109,114 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertTrue(all(loop["sync"] for loop in runtime))
         self.assertTrue(all(loop["playback_sync"] for loop in runtime))
         self.assertTrue(all(loop["quantize"] == 1 for loop in runtime))
+
+    def test_sync_profile_rolls_back_when_confirmation_reads_fail(self):
+        manager, settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        original_status = client.status.side_effect
+        read_count = 0
+
+        def fail_confirmation_reads():
+            nonlocal read_count
+            read_count += 1
+            if 3 <= read_count <= 8:
+                raise OSError("confirmation read failed")
+            return original_status()
+
+        client.status.side_effect = fail_confirmation_reads
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(read_count, 9)
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(result["rollback_confirmed"])
+        self.assertTrue(settings["loop_sync"])
+        self.assertEqual([loop["sync"] for loop in runtime], [True] * 4)
+
+    def test_sync_rollback_attempts_all_setters_and_marks_partial_recovery(self):
+        manager, settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+
+        def fail_profile_write(index, value):
+            if index == 2 and value == 0:
+                raise OSError("profile write failed")
+            runtime[index]["quantize"] = value
+
+        def fail_two_restores(index, value):
+            if value is True and index == 0:
+                raise OSError("first restore failed")
+            runtime[index]["sync"] = value
+
+        def fail_another_restore(index, value):
+            if value is True and index == 1:
+                raise OSError("second restore failed")
+            runtime[index]["overdub_quantized"] = value
+
+        client.set_quantize.side_effect = fail_profile_write
+        client.set_sync.side_effect = fail_two_restores
+        client.set_overdub_quantized.side_effect = fail_another_restore
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertFalse(result["rollback_confirmed"])
+        self.assertEqual(
+            result["rollback_not_restored"],
+            ["loop 1 sync", "loop 2 overdub_quantized"],
+        )
+        self.assertTrue(settings["sync_recovery_required"])
+        self.assertTrue(client.set_playback_sync.call_count >= 4)
+        self.assertTrue(client.set_mute_quantized.call_count >= 4)
+        self.assertTrue(manager.sync_profile_status(None, None)["recovery_required"])
+        prior_calls = client.set_sync.call_count
+        rejected = manager.set_loop_sync(True)
+        self.assertEqual(rejected["status"], "recovery_required")
+        self.assertEqual(client.set_sync.call_count, prior_calls)
+        restarted_manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: settings.update(value),
+            factory=lambda: client,
+        )
+        status_reads = client.status.call_count
+        restarted_result = restarted_manager.set_loop_sync(True)
+        self.assertEqual(restarted_result["status"], "recovery_required")
+        self.assertEqual(client.status.call_count, status_reads)
+
+    def test_sync_recovery_marker_persistence_failure_is_reported(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+
+        def fail_profile_write(index, value):
+            if index == 2 and value == 0:
+                raise OSError("profile write failed")
+            runtime[index]["quantize"] = value
+
+        def fail_restore(index, value):
+            if value is True and index == 0:
+                raise OSError("restore failed")
+            runtime[index]["sync"] = value
+
+        client.set_quantize.side_effect = fail_profile_write
+        client.set_sync.side_effect = fail_restore
+        manager._update_settings_callback = lambda _mutator: (_ for _ in ()).throw(
+            OSError("configuration is read-only")
+        )
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertFalse(result["recovery_persisted"])
+        self.assertIn("configuration is read-only", result["recovery_persistence_error"])
+        self.assertTrue(manager.sync_profile_status(None, None)["recovery_required"])
 
     def test_sync_preference_survives_settings_reload(self):
         import os
@@ -2129,7 +2334,7 @@ class LooperModeManagerTests(unittest.TestCase):
         client.set_eighth_per_cycle.assert_called_once_with(6)
 
     def test_sync_profile_reports_runtime_success_when_persistence_fails(self):
-        manager, settings, runtime, _client = self.make_sync_manager(
+        manager, settings, runtime, client = self.make_sync_manager(
             [True] * 4,
             True,
             [True] * 4,
@@ -2146,6 +2351,12 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertFalse(result["effective"])
         self.assertEqual([loop["sync"] for loop in runtime], [False] * 4)
         self.assertTrue(settings["loop_sync"])
+        profile = manager.sync_profile_status(client.status(), {"meter": "4/4"})
+        self.assertFalse(profile["requested"])
+        self.assertFalse(profile["effective"])
+        self.assertTrue(profile["persisted_profile"])
+        self.assertFalse(profile["persisted"])
+        self.assertEqual(profile["transaction_status"], "runtime_applied")
 
     def test_sync_profile_status_does_not_claim_mixed_values(self):
         manager, _settings, runtime, client = self.make_sync_manager(

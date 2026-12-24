@@ -940,13 +940,33 @@ en attente, car l'interface à deux boutons ne propose pas Pause en lecture;
 aucune piste n'est interrompue de force. La version modifiée du dépôt n'a pas
 été déployée sur le Raspberry Pi.
 
-La réconciliation SYNC est maintenant confiée à un worker du service web,
-indépendant du navigateur. Il interroge seulement les états de transition tant
-qu'une demande reste pendante, puis lit et confirme le profil complet avant
-persistance. L'intervalle est limité à 500 ms avec backoff plafonné à 5 s si
-SooperLooper est indisponible; sans demande, le worker ne contacte pas OSC.
-`/sooperlooper/status` expose le profil et son résultat sans déclencher
-l'application.
+La réconciliation SYNC est confiée à un worker du service web, indépendant du
+navigateur. La piste doit avoir `state` Off/Paused, `waiting=false` et
+`next_state=-1` pour chacune des quatre loops, lors de la lecture initiale et
+juste avant la transaction. Cette sentinelle inactive est confirmée dans le
+code SooperLooper 1.7.8. L'intervalle du worker est de 500 ms avec backoff
+plafonné à 5 s si le moteur est indisponible; sans demande, il ne contacte pas
+OSC. Les lectures qui alimentent le diagnostic de phase et la réconciliation
+Cycle sont faites par une maintenance serveur séparée, limitée à une fois par
+seconde. Les GET de statut ne lancent ni cette réconciliation ni l'analyse
+mutable de phase.
+
+Les mutations du web et du runner de démarrage prennent un verrou fichier
+commun au compte opérateur, en complément du verrou de thread; l'attente expire
+après 30 secondes. Il ne couvre pas les clients OSC externes au projet. Un
+rollback non confirmé conserve
+`recovery_required`, la liste des paramètres non restaurés/non vérifiables et
+bloque les demandes suivantes jusqu'à une récupération manuelle; le marqueur
+`sync_recovery_required` est sauvegardé dans le fichier de configuration et ne
+peut être effacé qu'explicitement après la vérification manuelle du moteur.
+Si cette persistance elle-même échoue, l'interface le signale mais le marqueur
+ne survivra pas à un redémarrage du service.
+SIGTERM
+arrête l'acceptation des requêtes et les nouveaux cycles worker, mais laisse
+finir une transaction engagée. Le service a un délai de 90 secondes et
+`SendSIGKILL=no`: si une transaction dépasse ce délai, systemd ne l'interrompt
+pas et le service peut rester en cours d'arrêt jusqu'à sa sortie. Aucun test
+audio ni déploiement Raspberry Pi n'est associé à ce changement.
 
 ## État d'accomplissement des suggestions
 

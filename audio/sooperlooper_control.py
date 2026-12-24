@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import contextlib
 import json
 import math
 import os
@@ -20,7 +21,10 @@ SOOPERLOOPER_PORT = 9951
 MAX_WEB_LOOPS = 4
 OSC_REPLY_PATH = "/looper-pi/reply"
 OSC_TIMEOUT = 0.6
+SOOPERLOOPER_MUTATION_LOCK_TIMEOUT = 30.0
 SOOPERLOOPER_SETTINGS_LOCK = threading.RLock()
+SOOPERLOOPER_MUTATION_LOCK = threading.RLock()
+SOOPERLOOPER_MUTATION_LOCK_STATE = threading.local()
 SOOPERLOOPER_SETTINGS_WARNING = ""
 LOOP_CONTROLS = (
     "state",
@@ -80,6 +84,73 @@ class SooperLooperValidationError(ValueError):
     """Raised when a requested loop action or control value is invalid."""
 
 
+@contextlib.contextmanager
+def sooperlooper_mutation_lock():
+    with SOOPERLOOPER_MUTATION_LOCK:
+        depth = getattr(SOOPERLOOPER_MUTATION_LOCK_STATE, "depth", 0)
+        if depth:
+            SOOPERLOOPER_MUTATION_LOCK_STATE.depth = depth + 1
+            try:
+                yield
+            finally:
+                SOOPERLOOPER_MUTATION_LOCK_STATE.depth -= 1
+            return
+
+        lock_path = sooperlooper_settings_path().with_name(
+            "sooperlooper-control.lock"
+        )
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            deadline = time.monotonic() + SOOPERLOOPER_MUTATION_LOCK_TIMEOUT
+            if os.name == "nt":
+                import msvcrt
+
+                if os.fstat(descriptor).st_size == 0:
+                    os.write(descriptor, b"\0")
+                while True:
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    try:
+                        msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "Timed out waiting for the SooperLooper mutation lock."
+                            )
+                        time.sleep(min(0.05, remaining))
+            else:
+                import fcntl
+
+                while True:
+                    try:
+                        fcntl.flock(
+                            descriptor,
+                            fcntl.LOCK_EX | fcntl.LOCK_NB,
+                        )
+                        break
+                    except BlockingIOError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "Timed out waiting for the SooperLooper mutation lock."
+                            )
+                        time.sleep(min(0.05, remaining))
+            SOOPERLOOPER_MUTATION_LOCK_STATE.depth = 1
+            try:
+                yield
+            finally:
+                SOOPERLOOPER_MUTATION_LOCK_STATE.depth = 0
+                if os.name == "nt":
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+
 def sooperlooper_settings_path() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "looper-pi" / "sooperlooper.json"
 
@@ -93,6 +164,8 @@ def default_sooperlooper_settings() -> dict[str, object]:
         "cycle_mode": "measure",
         "eighth_per_cycle": 8,
         "eighth_per_cycle_pending": False,
+        "sync_recovery_required": False,
+        "sync_recovery_error": "",
         "loops": [
             {
                 "sync": True,
@@ -131,6 +204,11 @@ def load_sooperlooper_settings() -> dict[str, object]:
                 "eighth_per_cycle_pending",
                 False,
             )
+            sync_recovery_required = settings.get(
+                "sync_recovery_required",
+                False,
+            )
+            sync_recovery_error = settings.get("sync_recovery_error", "")
             if play_mode not in ("single", "multi"):
                 raise ValueError
             if phrase_change not in ("immediate", "loop_end"):
@@ -140,6 +218,11 @@ def load_sooperlooper_settings() -> dict[str, object]:
             if cycle_mode not in ("measure", "custom"):
                 raise ValueError
             if eighth_per_cycle_pending not in (True, False):
+                raise ValueError
+            if (
+                type(sync_recovery_required) is not bool
+                or not isinstance(sync_recovery_error, str)
+            ):
                 raise ValueError
             if (
                 isinstance(eighth_per_cycle, bool)
@@ -189,6 +272,8 @@ def load_sooperlooper_settings() -> dict[str, object]:
                 "cycle_mode": cycle_mode,
                 "eighth_per_cycle": int(eighth_per_cycle),
                 "eighth_per_cycle_pending": bool(eighth_per_cycle_pending),
+                "sync_recovery_required": sync_recovery_required,
+                "sync_recovery_error": sync_recovery_error,
                 "loops": normalized,
             }
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:

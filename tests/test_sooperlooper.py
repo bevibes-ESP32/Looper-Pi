@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -22,6 +23,7 @@ import run_sooperlooper
 import sooperlooper_control
 from sooperlooper_control import SooperLooperError
 import web
+import routes.status_routes as status_routes
 
 
 class FakeSooperLooper:
@@ -790,6 +792,10 @@ class SooperLooperWebTests(unittest.TestCase):
                 settings["phrase_change"] = "loop_end"
                 settings["cycle_mode"] = "custom"
                 settings["eighth_per_cycle"] = 10
+                settings["sync_recovery_required"] = True
+                settings["sync_recovery_error"] = (
+                    "loop 2 sync was not restored"
+                )
                 settings["loops"][0]["mute_quantized"] = True
                 settings["loops"][0]["overdub_quantized"] = True
                 path = sooperlooper_control.save_sooperlooper_settings(settings)
@@ -798,6 +804,11 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.assertEqual(loaded["phrase_change"], "loop_end")
                 self.assertEqual(loaded["cycle_mode"], "custom")
                 self.assertEqual(loaded["eighth_per_cycle"], 10)
+                self.assertTrue(loaded["sync_recovery_required"])
+                self.assertEqual(
+                    loaded["sync_recovery_error"],
+                    "loop 2 sync was not restored",
+                )
                 self.assertTrue(loaded["loops"][0]["mute_quantized"])
                 self.assertTrue(loaded["loops"][0]["overdub_quantized"])
                 if os.name != "nt":
@@ -1392,11 +1403,21 @@ class SooperLooperWebTests(unittest.TestCase):
                 side_effect=[0.0, 1.0],
             ),
         ):
+            status_routes.update_loop_timing(
+                status,
+                transport,
+                web.LOOPER_MODE_MANAGER,
+            )
             with urlopen(
                 f"{self.base_url}/sooperlooper/status",
                 timeout=2,
             ) as response:
                 initial = json.load(response)
+            status_routes.update_loop_timing(
+                status,
+                transport,
+                web.LOOPER_MODE_MANAGER,
+            )
             with urlopen(
                 f"{self.base_url}/sooperlooper/status",
                 timeout=2,
@@ -1541,6 +1562,219 @@ class SyncProfileWorkerTests(unittest.TestCase):
         self.assertFalse(worker.is_alive)
         manager.reconcile_pending_sync_profile.assert_not_called()
 
+    def test_worker_concurrent_start_and_repeated_stop_are_atomic(self):
+        manager = mock.Mock()
+        manager.has_pending_sync_profile.return_value = False
+        worker = web.SyncProfileWorker(manager, interval=30.0, max_backoff=30.0)
+        barrier = threading.Barrier(3)
+        errors = []
+
+        def start_worker():
+            try:
+                barrier.wait()
+                worker.start()
+            except Exception as exc:
+                errors.append(exc)
+
+        starters = [threading.Thread(target=start_worker) for _ in range(2)]
+        for starter in starters:
+            starter.start()
+        barrier.wait()
+        for starter in starters:
+            starter.join(timeout=1)
+
+        self.assertEqual(errors, [])
+        self.assertTrue(worker.is_alive)
+        self.assertTrue(worker.stop(timeout=1))
+        self.assertTrue(worker.stop(timeout=1))
+        self.assertFalse(worker.is_alive)
+
+    def test_sigterm_handler_stops_idle_worker_without_orphan_thread(self):
+        self.addCleanup(web.WEB_SHUTDOWN_EVENT.clear)
+        manager = mock.Mock()
+        manager.has_pending_sync_profile.return_value = False
+        worker = web.SyncProfileWorker(manager, interval=30.0, max_backoff=30.0)
+        worker.start()
+        requested = threading.Event()
+        phrase_stop = threading.Event()
+        maintenance_stop = threading.Event()
+        web.WEB_SHUTDOWN_EVENT.clear()
+        previous = signal.signal(
+            signal.SIGTERM,
+            lambda signum, frame: web.request_web_shutdown(
+                requested,
+                phrase_stop,
+                maintenance_stop,
+                worker,
+            ),
+        )
+        try:
+            signal.raise_signal(signal.SIGTERM)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+        self.assertTrue(requested.is_set())
+        self.assertTrue(phrase_stop.is_set())
+        self.assertTrue(maintenance_stop.is_set())
+        self.assertTrue(web.WEB_SHUTDOWN_EVENT.is_set())
+        self.assertTrue(worker.stop(timeout=1))
+        self.assertFalse(worker.is_alive)
+
+    def test_sigterm_during_reconciliation_allows_active_transaction_to_finish(self):
+        self.addCleanup(web.WEB_SHUTDOWN_EVENT.clear)
+        entered = threading.Event()
+        release = threading.Event()
+
+        class InFlightManager:
+            def has_pending_sync_profile(self):
+                return True
+
+            def reconcile_pending_sync_profile(self):
+                entered.set()
+                release.wait(2)
+                return {"status": "runtime_applied", "pending": False}
+
+        worker = web.SyncProfileWorker(
+            InFlightManager(),
+            interval=0.01,
+            max_backoff=0.02,
+        )
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        requested = threading.Event()
+        phrase_stop = threading.Event()
+        maintenance_stop = threading.Event()
+        web.WEB_SHUTDOWN_EVENT.clear()
+        previous = signal.signal(
+            signal.SIGTERM,
+            lambda signum, frame: web.request_web_shutdown(
+                requested,
+                phrase_stop,
+                maintenance_stop,
+                worker,
+            ),
+        )
+        try:
+            signal.raise_signal(signal.SIGTERM)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+        self.assertFalse(worker.stop(timeout=0.01))
+        self.assertTrue(worker.is_alive)
+        release.set()
+        self.assertTrue(worker.stop(timeout=1))
+        self.assertFalse(worker.is_alive)
+
+    def test_worker_stops_and_logs_after_unexpected_programming_error(self):
+        manager = mock.Mock()
+        manager.has_pending_sync_profile.return_value = True
+        manager.reconcile_pending_sync_profile.side_effect = AssertionError(
+            "unexpected programming error"
+        )
+        worker = web.SyncProfileWorker(manager, interval=0.01, max_backoff=0.02)
+
+        with mock.patch("builtins.print") as print_mock:
+            worker.start()
+            deadline = time.monotonic() + 1
+            while worker.is_alive and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        self.assertFalse(worker.is_alive)
+        self.assertEqual(manager.reconcile_pending_sync_profile.call_count, 1)
+        self.assertTrue(print_mock.called)
+
+    def test_worker_retries_a_safe_unexpected_status_check_once(self):
+        class RecoveringManager:
+            def __init__(self):
+                self.status_checks = 0
+                self.applied = threading.Event()
+
+            def has_pending_sync_profile(self):
+                self.status_checks += 1
+                if self.status_checks == 1:
+                    raise AssertionError("transient status check bug")
+                return True
+
+            def reconcile_pending_sync_profile(self):
+                self.applied.set()
+                return {"status": "runtime_applied", "pending": False}
+
+        manager = RecoveringManager()
+        worker = web.SyncProfileWorker(manager, interval=0.01, max_backoff=0.02)
+        with mock.patch("builtins.print"):
+            worker.start()
+            self.assertTrue(manager.applied.wait(1))
+            self.assertTrue(worker.stop(timeout=1))
+
+        self.assertGreaterEqual(manager.status_checks, 2)
+        self.assertFalse(worker.is_alive)
+
+
+class StatusRouteSideEffectTests(unittest.TestCase):
+    def test_get_status_only_reads_status_and_cached_policy_and_timing(self):
+        handler = mock.Mock()
+        status = {
+            "loop_count": 4,
+            "sync_source": -1.0,
+            "eighth_per_cycle": 8,
+            "loops": [
+                {
+                    "index": index,
+                    "state": 0,
+                    "next_state": -1,
+                    "waiting": False,
+                    "has_loop": False,
+                    "sync": True,
+                    "playback_sync": True,
+                    "loop_position": 0.0,
+                    "loop_length": 0.0,
+                    "cycle_len": 0.0,
+                }
+                for index in range(4)
+            ],
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        manager = mock.Mock()
+        manager.operation_lock.return_value = mock.MagicMock()
+        manager.cycle_policy_status.return_value = {
+            "status": "pending",
+            "observed": False,
+            "pending": True,
+        }
+        manager.sync_profile_status.return_value = {
+            "requested": True,
+            "effective": False,
+            "pending": True,
+            "persisted": False,
+            "last_result": None,
+        }
+        manager.undo_uncertain_loops.return_value = set()
+        manager.recording_play_status.return_value = {"pending": [], "last": None}
+
+        with mock.patch.object(
+            status_routes.LOOP_TIMING_TRACKER,
+            "analyze",
+        ) as analyze:
+            handled = status_routes.handle_status_get(
+                handler,
+                "/sooperlooper/status",
+                mock.Mock(),
+                lambda: client,
+                mock.Mock(return_value={"meter": "4/4"}),
+                looper_manager=manager,
+            )
+
+        self.assertTrue(handled)
+        manager.reconcile_cycle_policy.assert_not_called()
+        manager.reconcile_pending_sync_profile.assert_not_called()
+        analyze.assert_not_called()
+        client.status.assert_called_once_with()
+        payload = handler.send_json.call_args.args[1]
+        self.assertEqual(
+            payload["cycle_policy"],
+            {"status": "pending", "observed": False, "pending": True},
+        )
 
 class SooperLooperRunnerTests(unittest.TestCase):
     @staticmethod
@@ -1601,6 +1835,25 @@ class SooperLooperRunnerTests(unittest.TestCase):
         ) as request:
             self.assertEqual(run_sooperlooper._startup_cycle_length(0.1), 6)
         request.assert_called_once_with("status")
+
+    def test_runner_holds_shared_lock_while_applying_startup_profile(self):
+        lock = mock.MagicMock()
+        locked_verify = mock.Mock()
+        with mock.patch.object(
+            run_sooperlooper,
+            "sooperlooper_mutation_lock",
+            return_value=lock,
+        ) as lock_factory, mock.patch.object(
+            run_sooperlooper,
+            "_verify_osc_service_locked",
+            locked_verify,
+        ):
+            run_sooperlooper.verify_osc_service()
+
+        lock_factory.assert_called_once_with()
+        locked_verify.assert_called_once_with()
+        lock.__enter__.assert_called_once_with()
+        lock.__exit__.assert_called_once()
 
     def test_runner_applies_and_confirms_startup_defaults_on_each_initialization(self):
         client = mock.Mock()

@@ -15,6 +15,7 @@ from sooperlooper_control import (
     SooperLooperClient,
     SooperLooperError,
     load_sooperlooper_settings,
+    sooperlooper_mutation_lock,
     update_sooperlooper_settings,
 )
 from transport_client import TransportClientError, request_transport
@@ -230,6 +231,11 @@ def _startup_cycle_length(timeout: float = 10.0) -> int:
 
 
 def verify_osc_service() -> None:
+    with sooperlooper_mutation_lock():
+        _verify_osc_service_locked()
+
+
+def _verify_osc_service_locked() -> None:
     eighth_per_cycle = _startup_cycle_length()
 
     client = SooperLooperClient()

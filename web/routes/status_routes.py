@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import subprocess
+import copy
+import threading
 from contextlib import nullcontext
 
 import loop_timing
@@ -11,6 +13,35 @@ from transport_client import TransportClientError, request_transport
 
 
 LOOP_TIMING_TRACKER = loop_timing.LoopTimingTracker()
+_LOOP_TIMING_LOCK = threading.Lock()
+_LOOP_TIMING_RESULTS: dict[int, dict[str, object]] = {}
+
+
+def update_loop_timing(
+    status: dict[str, object],
+    transport: dict[str, object] | None,
+    looper_manager: LooperModeManager,
+) -> None:
+    global _LOOP_TIMING_RESULTS
+    results = {}
+    loops = LooperModeManager.annotate_loop_runtime(
+        status.get("loops", []),
+        looper_manager.undo_uncertain_loops(),
+    )
+    for loop in loops:
+        results[int(loop["index"])] = LOOP_TIMING_TRACKER.analyze(
+            loop,
+            transport,
+            status.get("sync_source"),
+        )
+    with _LOOP_TIMING_LOCK:
+        _LOOP_TIMING_RESULTS = results
+
+
+def loop_timing_status(loop_index: int) -> dict[str, object] | None:
+    with _LOOP_TIMING_LOCK:
+        result = _LOOP_TIMING_RESULTS.get(loop_index)
+        return copy.deepcopy(result) if result is not None else None
 
 
 def handle_status_get(
@@ -34,101 +65,80 @@ def handle_status_get(
                 else nullcontext()
             )
             with operation_lock:
-                transport_status = None
                 transport_error = None
                 try:
                     transport_status = transport_request("status")
                 except (TransportClientError, AttributeError, OSError) as exc:
                     transport_error = str(exc)
 
-                cycle_policy = {"status": "idle", "observed": True}
-                sync_profile_result = {"status": "idle", "observed": True}
-                if looper_manager is not None:
-                    try:
-                        cycle_policy = looper_manager.reconcile_cycle_policy()
-                    except (
-                        OSError,
-                        RuntimeError,
-                        AttributeError,
-                        KeyError,
-                        TypeError,
-                        ValueError,
-                    ) as exc:
-                        cycle_policy = {
-                            "status": "recovery_required",
-                            "observed": False,
-                            "error": str(exc),
-                        }
-
                 status = sooperlooper_factory().status()
-                if transport_error is not None:
-                    status["transport_error"] = transport_error
-                status["transport"] = transport_status
-                status["cycle_policy"] = cycle_policy
-                if looper_manager is not None:
-                    sync_profile = looper_manager.sync_profile_status(
-                        status,
-                        transport_status,
-                    )
-                    status["sync_profile"] = sync_profile
-                    status["sync_profile_result"] = (
-                        sync_profile.get("last_result")
-                        or sync_profile_result
-                    )
-                else:
-                    status["sync_profile_result"] = sync_profile_result
-                loops = LooperModeManager.annotate_loop_runtime(
-                    status.get("loops", []),
-                    (
-                        looper_manager.undo_uncertain_loops()
-                        if looper_manager is not None
-                        else None
-                    ),
+            if transport_error is not None:
+                status["transport_error"] = transport_error
+            status["transport"] = transport_status
+            if looper_manager is not None:
+                status["cycle_policy"] = looper_manager.cycle_policy_status()
+                sync_profile = looper_manager.sync_profile_status(
+                    status,
+                    transport_status,
                 )
-                for loop in loops:
-                    loop["timing"] = LOOP_TIMING_TRACKER.analyze(
-                        loop,
-                        transport_status,
-                        status.get("sync_source"),
-                    )
-                status["loops"] = loops
-                status["playing_loop_indices"] = [
-                    int(loop["index"]) for loop in loops if loop["playing"]
-                ]
-                status["muted_loop_indices"] = [
-                    int(loop["index"]) for loop in loops if loop["muted"]
-                ]
-                status["audible_loop_indices"] = [
-                    int(loop["index"]) for loop in loops if loop["audible"]
-                ]
-                status["pending_loop_indices"] = [
-                    int(loop["index"]) for loop in loops if loop["pending"]
-                ]
-                status["audibility_unknown_loop_indices"] = [
-                    int(loop["index"])
-                    for loop in loops
-                    if not loop["audibility_known"]
-                ]
-                status["pending_phrase"] = (
-                    looper_manager.pending_phrase()
+                status["sync_profile"] = sync_profile
+                status["sync_profile_result"] = (
+                    sync_profile.get("last_result")
+                    or {"status": "idle", "observed": True}
+                )
+            else:
+                status["sync_profile_result"] = {
+                    "status": "idle",
+                    "observed": True,
+                }
+            loops = LooperModeManager.annotate_loop_runtime(
+                status.get("loops", []),
+                (
+                    looper_manager.undo_uncertain_loops()
                     if looper_manager is not None
                     else None
-                )
-                status["phrase_transition_last"] = (
-                    looper_manager.last_phrase_result()
-                    if looper_manager is not None
-                    else None
-                )
-                status["recording_play_transition"] = (
-                    looper_manager.recording_play_status()
-                    if looper_manager is not None
-                    else {"pending": [], "last": None}
-                )
-                status["selected_loop"] = (
-                    looper_manager.selected_loop()
-                    if looper_manager is not None
-                    else None
-                )
+                ),
+            )
+            for loop in loops:
+                loop["timing"] = loop_timing_status(int(loop["index"]))
+            status["loops"] = loops
+            status["playing_loop_indices"] = [
+                int(loop["index"]) for loop in loops if loop["playing"]
+            ]
+            status["muted_loop_indices"] = [
+                int(loop["index"]) for loop in loops if loop["muted"]
+            ]
+            status["audible_loop_indices"] = [
+                int(loop["index"]) for loop in loops if loop["audible"]
+            ]
+            status["pending_loop_indices"] = [
+                int(loop["index"]) for loop in loops if loop["pending"]
+            ]
+            status["audibility_unknown_loop_indices"] = [
+                int(loop["index"])
+                for loop in loops
+                if not loop["audibility_known"]
+            ]
+            status["pending_phrase"] = (
+                looper_manager.pending_phrase()
+                if looper_manager is not None
+                else None
+            )
+            status["phrase_transition_last"] = (
+                looper_manager.last_phrase_result()
+                if looper_manager is not None
+                else None
+            )
+            status["recording_play_transition"] = (
+                looper_manager.recording_play_status()
+                if looper_manager is not None
+                else {"pending": [], "last": None}
+            )
+            status["selected_loop"] = (
+                looper_manager.selected_loop()
+                if looper_manager is not None
+                else None
+            )
             handler.send_json(200, status)
         except (SooperLooperError, AttributeError, OSError) as exc:
             payload = {"error": str(exc)}
@@ -155,23 +165,7 @@ def handle_status_get(
             handler.send_json(503, {"error": str(exc)})
             return True
         if looper_manager is not None:
-            try:
-                status["cycle_policy"] = (
-                    looper_manager.reconcile_cycle_policy()
-                )
-            except (
-                OSError,
-                RuntimeError,
-                AttributeError,
-                KeyError,
-                TypeError,
-                ValueError,
-            ) as exc:
-                status["cycle_policy"] = {
-                    "status": "recovery_required",
-                    "observed": False,
-                    "error": str(exc),
-                }
+            status["cycle_policy"] = looper_manager.cycle_policy_status()
         try:
             status["metronome"] = metronome_request("status")
         except (MetronomeClientError, AttributeError, OSError) as exc:

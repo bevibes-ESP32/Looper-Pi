@@ -113,13 +113,34 @@ présente pas le nouveau profil comme effectif avant sa confirmation. Une
 demande pendant la lecture peut donc rester en attente : les deux boutons
 n'offrent pas de commande Pause pour une piste en lecture. La piste doit
 atteindre Off ou Paused par un autre chemin; le système ne la met pas en pause
-de force. Un worker du service web reprend cette demande sans navigateur, vérifie
-d'abord seulement les états OSC des quatre pistes, puis lit/écrit le profil
-complet lorsqu'elles sont sûres. Il ne fait aucune requête OSC de profil à
-l'état idle; en cas d'indisponibilité SooperLooper, il réessaie avec un backoff
-plafonné à cinq secondes. La route de statut expose l'état et le dernier résultat
-sans déclencher cette réconciliation. Pendant l'attente, le contrôle SYNC
-continue d'afficher le profil effectif, pas le profil demandé.
+de force. La sécurité exige, pour chaque piste, `state` Off/Paused, `waiting=false`
+et `next_state=-1` (sentinelle inactive vérifiée dans SooperLooper 1.7.8), y
+compris lors de la relecture juste avant les écritures. Un worker du service web
+reprend cette demande sans navigateur; il ne fait aucune requête OSC lorsqu'il
+n'y a pas de demande et réessaie après indisponibilité avec un backoff plafonné
+à cinq secondes. Les lectures qui alimentent l'indicateur de phase et la
+réconciliation du cycle sont exécutées par une maintenance serveur limitée à
+une fois par seconde; les routes GET ne déclenchent plus ces changements d'état.
+Pendant l'attente, le contrôle SYNC continue d'afficher le profil effectif, pas
+le profil demandé.
+
+Les commandes du web et le réglage de démarrage du runner coopèrent au moyen
+d'un verrou fichier local au compte opérateur, en plus du verrou de thread.
+L'attente du verrou expire après 30 secondes. Cela sérialise les processus
+Looper-Pi participants, mais ne bloque pas un client OSC tiers qui écrit
+directement sur le port SooperLooper. Un rollback
+non confirmé laisse l'état `recovery_required`, décrit les paramètres non
+restaurés ou non vérifiables et bloque les nouvelles demandes SYNC jusqu'à une
+récupération manuelle. Cette alerte est persistée dans
+`~/.config/looper-pi/sooperlooper.json`; après vérification/correction manuelle
+du moteur, l'opérateur doit explicitement effacer `sync_recovery_required` et
+`sync_recovery_error`. Si l'écriture de cette alerte échoue, l'interface le
+signale mais l'état de récupération ne survivra pas à un redémarrage du service.
+À l'arrêt, SIGTERM ferme l'acceptation des requêtes,
+empêche une nouvelle réconciliation et laisse finir une transaction déjà
+engagée. Le délai systemd est de 90 secondes; le service ne force pas SIGKILL à
+son expiration, donc une transaction bloquée peut laisser le service en arrêt
+jusqu'à sa sortie.
 
 Les boutons contextuels sont traités et sérialisés par
 `looper_mode_manager.py`. Les transitions en attente désactivent les actions

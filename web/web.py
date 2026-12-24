@@ -8,10 +8,12 @@ import http.cookies
 import json
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 from collections.abc import Collection
 from datetime import datetime, timezone
@@ -53,7 +55,7 @@ from sooperlooper_control import (
     validate_control_value,
     SooperLooperValidationError,
 )
-from routes.status_routes import handle_status_get
+from routes.status_routes import handle_status_get, update_loop_timing
 from routes.audio_routes import handle_post as handle_audio_post
 from routes.sooperlooper_routes import handle_post as handle_sooperlooper_post
 from routes.transport_routes import handle_post as handle_transport_post
@@ -72,8 +74,11 @@ JACK_READY_POLL_INTERVAL = 0.25
 RECORDING_PLAY_POLL_INTERVAL = 0.1
 SYNC_PROFILE_POLL_INTERVAL = 0.5
 SYNC_PROFILE_MAX_BACKOFF = 5.0
+SYNC_PROFILE_STOP_GRACE = 60.0
+STATUS_MAINTENANCE_INTERVAL = 1.0
 SAMPLE_RATE_CACHE_TTL = 300.0
 AUDIO_LIFECYCLE_LOCK = threading.RLock()
+WEB_SHUTDOWN_EVENT = threading.Event()
 SAMPLE_RATE_CACHE: dict[
     tuple[str, str, int, int],
     tuple[float, dict[str, tuple[int, ...]]],
@@ -269,21 +274,44 @@ class SyncProfileWorker:
         self._max_backoff = max_backoff
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.Lock()
+        self._started = False
+        self._stop_requested = False
 
     def start(self) -> None:
-        if self._thread is not None:
-            raise RuntimeError("SYNC profile worker has already been started.")
-        self._thread = threading.Thread(
-            target=self._run,
-            name="looper-pi-sync-profile",
-            daemon=True,
-        )
-        self._thread.start()
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            if self._started or self._stop_requested:
+                raise RuntimeError("SYNC profile worker cannot be restarted.")
+            self._started = True
+            self._thread = threading.Thread(
+                target=self._run,
+                name="looper-pi-sync-profile",
+                daemon=False,
+            )
+            self._thread.start()
 
-    def stop(self) -> None:
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join()
+    def request_stop(self) -> None:
+        with self._lifecycle_lock:
+            if self._stop_requested:
+                return
+            self._stop_requested = True
+            self._stop_event.set()
+
+    def stop(self, timeout: float = SYNC_PROFILE_STOP_GRACE) -> bool:
+        self.request_stop()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, timeout))
+        stopped = thread is None or not thread.is_alive()
+        if not stopped:
+            print(
+                "SYNC profile worker exceeded its soft shutdown deadline; "
+                "the in-flight transaction will finish before process exit.",
+                flush=True,
+            )
+        return stopped
 
     @property
     def is_alive(self) -> bool:
@@ -291,8 +319,32 @@ class SyncProfileWorker:
 
     def _run(self) -> None:
         delay = self._interval
+        pending_check_failures = 0
         while not self._stop_event.wait(delay):
-            if not self._manager.has_pending_sync_profile():
+            try:
+                pending = self._manager.has_pending_sync_profile()
+            except (
+                SooperLooperError,
+                OSError,
+                RuntimeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                print(f"SYNC profile worker status check failed: {exc}", flush=True)
+                delay = min(max(delay * 2, self._interval), self._max_backoff)
+                continue
+            except Exception:
+                pending_check_failures += 1
+                self._log_unexpected_failure(
+                    "SYNC profile worker encountered an unexpected "
+                    "status-check error."
+                )
+                if pending_check_failures > 1:
+                    return
+                delay = min(max(delay * 2, self._interval), self._max_backoff)
+                continue
+            if not pending:
                 delay = self._interval
                 continue
             try:
@@ -311,6 +363,12 @@ class SyncProfileWorker:
                 )
                 delay = min(max(delay * 2, self._interval), self._max_backoff)
                 continue
+            except Exception:
+                self._log_unexpected_failure(
+                    "SYNC profile worker stopped after an unexpected "
+                    "reconciliation error."
+                )
+                return
 
             if result.get("status") == "recovery_required":
                 error = result.get("error")
@@ -326,6 +384,24 @@ class SyncProfileWorker:
                     delay = self._interval
             else:
                 delay = self._interval
+
+    def _log_unexpected_failure(self, message: str) -> None:
+        print(message, flush=True)
+        traceback.print_exc()
+        record_failure = getattr(
+            self._manager,
+            "record_sync_worker_failure",
+            None,
+        )
+        if record_failure is not None:
+            try:
+                record_failure("Unexpected error; see web service journal.")
+            except Exception:
+                print(
+                    "Could not record the SYNC worker failure in profile status.",
+                    flush=True,
+                )
+                traceback.print_exc()
 
 
 def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
@@ -1844,6 +1920,9 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         return devices, settings, settings_error
 
     def do_GET(self) -> None:
+        if WEB_SHUTDOWN_EVENT.is_set():
+            self.send_error(503, "Server is shutting down")
+            return
         request_url = urlsplit(self.path)
         path = request_url.path
         if handle_status_get(
@@ -1892,6 +1971,9 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         self.send_html(200, page, token)
 
     def do_POST(self) -> None:
+        if WEB_SHUTDOWN_EVENT.is_set():
+            self.send_error(503, "Server is shutting down")
+            return
         path = urlsplit(self.path).path
         if handle_sooperlooper_post(
             self,
@@ -2017,6 +2099,19 @@ def page_token(page: str) -> str | None:
     return match.group(1) if match else None
 
 
+def request_web_shutdown(
+    shutdown_requested: threading.Event,
+    phrase_stop: threading.Event,
+    maintenance_stop: threading.Event,
+    sync_profile_worker: SyncProfileWorker,
+) -> None:
+    shutdown_requested.set()
+    WEB_SHUTDOWN_EVENT.set()
+    phrase_stop.set()
+    maintenance_stop.set()
+    sync_profile_worker.request_stop()
+
+
 def main() -> int:
     host = WEB_HOST
     port = WEB_PORT
@@ -2026,8 +2121,10 @@ def main() -> int:
         print(f"Could not start Looper Pi web configurator on {host}:{port}: {exc}")
         return 1
     print(f"Looper Pi audio configurator listening on http://{host}/", flush=True)
+    WEB_SHUTDOWN_EVENT.clear()
     XRUN_COUNTER.start()
     phrase_stop = threading.Event()
+    maintenance_stop = threading.Event()
     next_recording_play_poll = 0.0
 
     def reconcile_phrases() -> None:
@@ -2040,24 +2137,120 @@ def main() -> int:
                 next_recording_play_poll = now + RECORDING_PLAY_POLL_INTERVAL
             phrase_stop.wait(0.05)
 
+    def maintain_status() -> None:
+        while not maintenance_stop.is_set():
+            try:
+                with LOOPER_MODE_MANAGER.operation_lock():
+                    try:
+                        transport_status = request_transport("status")
+                    except (TransportClientError, OSError, RuntimeError) as exc:
+                        transport_status = None
+                        print(
+                            "Status maintenance: JACK transport unavailable: "
+                            f"{exc}",
+                            flush=True,
+                        )
+                    try:
+                        status = SooperLooperClient().status()
+                        update_loop_timing(
+                            status,
+                            transport_status,
+                            LOOPER_MODE_MANAGER,
+                        )
+                    except (
+                        SooperLooperError,
+                        OSError,
+                        RuntimeError,
+                        AttributeError,
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                    ) as exc:
+                        print(
+                            "Status maintenance: SooperLooper unavailable: "
+                            f"{exc}",
+                            flush=True,
+                        )
+            except (OSError, RuntimeError) as exc:
+                print(
+                    f"Status maintenance could not acquire the OSC lock: {exc}",
+                    flush=True,
+                )
+            try:
+                LOOPER_MODE_MANAGER.reconcile_cycle_policy()
+            except (
+                OSError,
+                RuntimeError,
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                print(f"Cycle policy reconciliation failed: {exc}", flush=True)
+            maintenance_stop.wait(STATUS_MAINTENANCE_INTERVAL)
+
     phrase_thread = threading.Thread(
         target=reconcile_phrases,
         name="looper-pi-phrase-transition",
-        daemon=True,
+        daemon=False,
+    )
+    maintenance_thread = threading.Thread(
+        target=maintain_status,
+        name="looper-pi-status-maintenance",
+        daemon=False,
     )
     sync_profile_worker = SyncProfileWorker(LOOPER_MODE_MANAGER)
-    phrase_thread.start()
-    sync_profile_worker.start()
+    shutdown_requested = threading.Event()
+
+    def request_shutdown(_signum, _frame) -> None:
+        request_web_shutdown(
+            shutdown_requested,
+            phrase_stop,
+            maintenance_stop,
+            sync_profile_worker,
+        )
+
+    old_sigterm_handler = signal.signal(signal.SIGTERM, request_shutdown)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        old_sigint_handler = signal.signal(signal.SIGINT, request_shutdown)
+    except ValueError:
+        old_sigint_handler = signal.SIG_DFL
+
+    phrase_thread.start()
+    maintenance_thread.start()
+    sync_profile_worker.start()
+    server_thread = threading.Thread(
+        target=server.serve_forever,
+        name="looper-pi-http-server",
+        kwargs={"poll_interval": 0.25},
+        daemon=True,
+    )
+    server_thread.start()
+    try:
+        while not shutdown_requested.wait(0.1):
+            pass
     finally:
+        WEB_SHUTDOWN_EVENT.set()
+        shutdown_requested.set()
         phrase_stop.set()
-        phrase_thread.join(timeout=1)
-        sync_profile_worker.stop()
+        maintenance_stop.set()
+        sync_profile_worker.request_stop()
+        server.shutdown()
+        server_thread.join()
+        phrase_stop.set()
+        maintenance_stop.set()
+        shutdown_deadline = time.monotonic() + SYNC_PROFILE_STOP_GRACE
+        phrase_thread.join(timeout=max(0.0, shutdown_deadline - time.monotonic()))
+        maintenance_thread.join(
+            timeout=max(0.0, shutdown_deadline - time.monotonic())
+        )
+        sync_profile_worker.stop(
+            timeout=max(0.0, shutdown_deadline - time.monotonic())
+        )
         server.server_close()
         XRUN_COUNTER.stop()
+        signal.signal(signal.SIGTERM, old_sigterm_handler)
+        signal.signal(signal.SIGINT, old_sigint_handler)
     return 0
 
 
