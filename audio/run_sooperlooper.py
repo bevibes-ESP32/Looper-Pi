@@ -3,14 +3,19 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import sys
 import time
 
 from sooperlooper_control import (
+    GLOBAL_SYNC_SOURCE_JACK,
+    MAX_WEB_LOOPS,
     SooperLooperClient,
+    SooperLooperError,
     load_sooperlooper_settings,
+    update_sooperlooper_settings,
 )
 
 
@@ -26,6 +31,7 @@ SOOPERLOOPER_PORTS = {
     for direction in ("in", "out")
     for channel in (1, 2)
 }
+STARTUP_QUANTIZE_CYCLE = 1
 
 
 def build_command(executable: str) -> list[str]:
@@ -123,37 +129,87 @@ def connect_audio_ports() -> None:
         print(f"SooperLooper JACK connection: {source} -> {destination}", flush=True)
 
 
+def _verify_startup_readback(status: dict[str, object]) -> list[str]:
+    problems = []
+    if status.get("loop_count") != MAX_WEB_LOOPS:
+        raise RuntimeError(
+            f"SooperLooper OSC reports {status.get('loop_count')} loop(s); expected four."
+        )
+    try:
+        sync_source = float(status["sync_source"])
+    except (KeyError, TypeError, ValueError):
+        sync_source = math.nan
+    if not math.isclose(sync_source, GLOBAL_SYNC_SOURCE_JACK, abs_tol=0.001):
+        problems.append(
+            "sync_source expected JACK "
+            f"({GLOBAL_SYNC_SOURCE_JACK}), got {status.get('sync_source')}"
+        )
+
+    loops = status.get("loops")
+    if not isinstance(loops, list) or len(loops) != MAX_WEB_LOOPS:
+        return problems + ["SooperLooper did not return all four loop states."]
+    expected = {
+        "sync": True,
+        "playback_sync": True,
+        "quantize": STARTUP_QUANTIZE_CYCLE,
+        "round": False,
+        "relative_sync": False,
+    }
+    for index, loop in enumerate(loops):
+        if not isinstance(loop, dict):
+            problems.append(f"loop {index + 1} state is invalid.")
+            continue
+        for control, value in expected.items():
+            if loop.get(control) != value:
+                problems.append(
+                    f"loop {index + 1} {control} expected {value}, got {loop.get(control)}"
+                )
+        for control, value in (("volume", 1.0), ("pan", 0.0)):
+            try:
+                actual = float(loop[control])
+            except (KeyError, TypeError, ValueError):
+                actual = math.nan
+            if not math.isclose(actual, value, abs_tol=0.001):
+                problems.append(
+                    f"loop {index + 1} {control} expected {value:g}, got {loop.get(control)}"
+                )
+    return problems
+
+
+def _persist_startup_defaults(settings: dict[str, object]) -> dict[str, object]:
+    settings["sync_source"] = GLOBAL_SYNC_SOURCE_JACK
+    settings["play_mode"] = "multi"
+    settings["loop_sync"] = True
+    for loop in settings["loops"]:
+        loop["sync"] = True
+        loop["playback_sync"] = True
+        loop["quantize"] = STARTUP_QUANTIZE_CYCLE
+        loop["round"] = False
+        loop["relative_sync"] = False
+    return settings
+
+
 def verify_osc_service() -> None:
     client = SooperLooperClient()
     status = client.status()
-    if status["loop_count"] != 4:
+    if status["loop_count"] != MAX_WEB_LOOPS:
         raise RuntimeError(
             f"SooperLooper OSC reports {status['loop_count']} loop(s); expected four."
         )
     settings = load_sooperlooper_settings()
-    client.set_global("sync_source", float(settings["sync_source"]))
+    client.set_global("sync_source", GLOBAL_SYNC_SOURCE_JACK)
     client.set_eighth_per_cycle(int(settings["eighth_per_cycle"]))
-    loop_sync_before = settings.get("loop_sync_before")
-    if bool(settings["loop_sync"]):
-        for loop_index in range(4):
-            client.set_sync(loop_index, True)
-    elif isinstance(loop_sync_before, list) and len(loop_sync_before) == 4:
-        for loop_index, sync in enumerate(loop_sync_before):
-            client.set_sync(loop_index, bool(sync))
     for loop_index, loop_settings in enumerate(settings["loops"]):
-        if not bool(settings["loop_sync"]):
-            if not isinstance(loop_sync_before, list):
-                client.set_sync(loop_index, bool(loop_settings["sync"]))
+        client.set_sync(loop_index, True)
         client.set_playback_sync(
             loop_index,
-            bool(loop_settings["playback_sync"]),
+            True,
         )
-        client.set_quantize(loop_index, int(loop_settings["quantize"]))
-        client.set_round(loop_index, bool(loop_settings["round"]))
-        client.set_relative_sync(
-            loop_index,
-            bool(loop_settings["relative_sync"]),
-        )
+        client.set_quantize(loop_index, STARTUP_QUANTIZE_CYCLE)
+        client.set_round(loop_index, False)
+        client.set_relative_sync(loop_index, False)
+        client.set_volume(loop_index, 1.0)
+        client.set_pan(loop_index, 0.0)
         client.set_mute_quantized(
             loop_index,
             bool(loop_settings["mute_quantized"]),
@@ -162,8 +218,41 @@ def verify_osc_service() -> None:
             loop_index,
             bool(loop_settings["overdub_quantized"]),
         )
+    readback = client.status()
+    problems = _verify_startup_readback(readback)
+    if problems:
+        raise SooperLooperError(
+            "Startup defaults were not confirmed by SooperLooper: "
+            + "; ".join(problems)
+        )
+    persisted = update_sooperlooper_settings(_persist_startup_defaults)
+    if (
+        persisted["play_mode"] != "multi"
+        or persisted["loop_sync"] is not True
+        or persisted["sync_source"] != GLOBAL_SYNC_SOURCE_JACK
+    ):
+        raise SooperLooperError(
+            "Startup play mode, Loop Sync, or JACK source could not be persisted."
+        )
+    confirmed = client.status()
+    problems = _verify_startup_readback(confirmed)
+    if confirmed.get("play_mode") != "multi":
+        problems.append(f"play_mode expected multi, got {confirmed.get('play_mode')}")
+    if confirmed.get("loop_sync_requested") is not True:
+        problems.append(
+            f"Loop Sync expected enabled, got {confirmed.get('loop_sync_requested')}"
+        )
+    if confirmed.get("loop_sync_confirmed") is not True:
+        problems.append(
+            "Loop Sync was not confirmed against all four effective track states."
+        )
+    if problems:
+        raise SooperLooperError(
+            "Startup defaults were not confirmed after persistence: "
+            + "; ".join(problems)
+        )
     print(
-        f"SooperLooper OSC is responding ({status['version']}, four loops, saved sync settings applied).",
+        f"SooperLooper OSC is responding ({confirmed['version']}, four loops, startup defaults confirmed).",
         flush=True,
     )
 

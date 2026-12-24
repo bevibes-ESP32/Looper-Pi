@@ -84,6 +84,30 @@ Stop du transport; elles peuvent suivre les positions JACK selon les réglages
 SooperLooper. Le service, les connexions audio et les réponses OSC restent à
 vérifier sur le Pi.
 
+À chaque démarrage du service, après réponse des ports JACK et de l'interface
+OSC SooperLooper avec quatre loops, le runner applique puis relit le preset
+standard : Multi, Loop Sync actif, JACK comme source et, sur chaque loop,
+`sync`/`playback_sync` actifs, Quantize Cycle, Round/Relative Sync désactivés,
+volume 100 % et pan centré. Les préférences Multi/Loop Sync/source et les
+préférences de loop ne sont persistées qu'après confirmation OSC; une erreur
+d'écriture ou un écart de relecture empêche le service de déclarer le preset
+actif. Les modifications de l'utilisateur restent possibles pendant la
+session et ce preset est réappliqué au prochain démarrage. L'état affiché par
+la page provient des valeurs OSC réelles.
+
+Quantize Cycle (`1`) suit la longueur du cycle SooperLooper; avec la politique
+`Mesure JACK` existante, ce cycle est dérivé de la mesure JACK. Quantize 8th
+(`2`) suit les frontières de croche; Quantize Loop (`3`) suit une longueur de
+loop. Loop Sync dans Looper-Pi synchronise les quatre loops mais ne transforme
+pas la première en maître de durée : Quantize Loop n'est pas une référence
+garantie à une autre loop. Cycle est donc le meilleur ajustement aux frontières
+de mesure avec JACK comme source si la politique `Mesure JACK` est sélectionnée;
+un cycle personnalisé est conservé. C'est l'approximation retenue pour
+l'utilisation RC-50-like demandée, pas une reproduction exacte d'un maître de
+durée fondé sur la première phrase. Le comportement précis du RC-50 n'a pas
+été indépendamment confirmé depuis le manuel téléchargeable, donc aucune
+équivalence exacte n'est revendiquée.
+
 Les paramètres natifs `mute_quantized` et `overdub_quantized` sont lus,
 persistés et modifiables par loop. Le réglage global `eighth_per_cycle` possède
 deux politiques: `Mesure JACK` calcule `2 × beats_per_bar`, tandis que

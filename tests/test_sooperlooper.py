@@ -199,6 +199,31 @@ class SooperLooperOSCClientTests(unittest.TestCase):
             [False, True, True, True],
         )
 
+    def test_default_settings_match_the_confirmed_startup_preset(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+
+        self.assertEqual(settings["play_mode"], "multi")
+        self.assertTrue(settings["loop_sync"])
+        self.assertEqual(
+            settings["sync_source"],
+            sooperlooper_control.GLOBAL_SYNC_SOURCE_JACK,
+        )
+        self.assertEqual(
+            settings["loops"],
+            [
+                {
+                    "sync": True,
+                    "playback_sync": True,
+                    "quantize": 1,
+                    "round": False,
+                    "relative_sync": False,
+                    "mute_quantized": False,
+                    "overdub_quantized": False,
+                }
+                for _ in range(4)
+            ],
+        )
+
     def test_commands_and_track_controls_use_the_verified_osc_paths(self):
         self.client.hit(2, "record")
         self.client.set_volume(1, 0.4)
@@ -1371,6 +1396,43 @@ class SooperLooperWebTests(unittest.TestCase):
 
 
 class SooperLooperRunnerTests(unittest.TestCase):
+    @staticmethod
+    def confirmed_status():
+        return {
+            "loop_count": 4,
+            "version": "1.7.8",
+            "sync_source": -1.0,
+            "play_mode": "multi",
+            "loop_sync_requested": True,
+            "loop_sync_confirmed": True,
+            "loops": [
+                {
+                    "sync": True,
+                    "playback_sync": True,
+                    "quantize": 1,
+                    "round": False,
+                    "relative_sync": False,
+                    "volume": 1.0,
+                    "pan": 0.0,
+                }
+                for _ in range(4)
+            ],
+        }
+
+    @staticmethod
+    def saved_settings():
+        settings = sooperlooper_control.default_sooperlooper_settings()
+        settings["play_mode"] = "single"
+        settings["loop_sync"] = False
+        settings["sync_source"] = 0.0
+        settings["loops"][0]["sync"] = False
+        settings["loops"][0]["playback_sync"] = False
+        settings["loops"][0]["quantize"] = 0
+        settings["loops"][0]["mute_quantized"] = True
+        settings["cycle_mode"] = "custom"
+        settings["eighth_per_cycle"] = 12
+        return settings
+
     def test_runner_starts_four_stereo_loops_without_discrete_ports(self):
         command = run_sooperlooper.build_command("/usr/bin/sooperlooper")
 
@@ -1381,49 +1443,144 @@ class SooperLooperRunnerTests(unittest.TestCase):
         self.assertIn("--osc-port=9951", command)
         self.assertIn("--jack-name=sooperlooper", command)
 
-    def test_runner_requires_a_responding_four_loop_osc_server(self):
-        status = {"loop_count": 4, "version": "1.7.8"}
-        with mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "status",
-            return_value=status,
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_global",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_sync",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_playback_sync",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_quantize",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_round",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_relative_sync",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_mute_quantized",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_overdub_quantized",
-        ), mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "set_eighth_per_cycle",
-        ):
-            run_sooperlooper.verify_osc_service()
+    def test_runner_applies_and_confirms_startup_defaults_on_each_initialization(self):
+        client = mock.Mock()
+        good_status = self.confirmed_status()
+        client.status.side_effect = [
+            {"loop_count": 4, "version": "1.7.8"},
+            good_status,
+            good_status,
+            {"loop_count": 4, "version": "1.7.8"},
+            good_status,
+            good_status,
+        ]
+        settings = self.saved_settings()
+
+        def persist(mutator):
+            return mutator(settings)
 
         with mock.patch.object(
-            run_sooperlooper.SooperLooperClient,
-            "status",
-            return_value={"loop_count": 3, "version": "1.7.8"},
+            run_sooperlooper,
+            "SooperLooperClient",
+            return_value=client,
+        ), mock.patch.object(
+            run_sooperlooper,
+            "load_sooperlooper_settings",
+            return_value=settings,
+        ), mock.patch.object(
+            run_sooperlooper,
+            "update_sooperlooper_settings",
+            side_effect=persist,
+        ) as update:
+            run_sooperlooper.verify_osc_service()
+            run_sooperlooper.verify_osc_service()
+
+        self.assertEqual(client.status.call_count, 6)
+        client.set_global.assert_has_calls(
+            [
+                mock.call("sync_source", -1.0),
+                mock.call("sync_source", -1.0),
+            ]
+        )
+        self.assertEqual(client.set_eighth_per_cycle.call_args_list, [mock.call(12)] * 2)
+        for method, value in (
+            (client.set_sync, True),
+            (client.set_playback_sync, True),
+            (client.set_quantize, 1),
+            (client.set_round, False),
+            (client.set_relative_sync, False),
+        ):
+            self.assertEqual(
+                method.call_args_list,
+                [mock.call(index, value) for index in range(4)] * 2,
+            )
+        self.assertEqual(
+            client.set_volume.call_args_list,
+            [mock.call(index, 1.0) for index in range(4)] * 2,
+        )
+        self.assertEqual(
+            client.set_pan.call_args_list,
+            [mock.call(index, 0.0) for index in range(4)] * 2,
+        )
+        self.assertEqual(update.call_count, 2)
+        self.assertEqual(settings["play_mode"], "multi")
+        self.assertTrue(settings["loop_sync"])
+        self.assertEqual(settings["sync_source"], -1.0)
+        self.assertTrue(all(loop["sync"] for loop in settings["loops"]))
+        self.assertTrue(all(loop["playback_sync"] for loop in settings["loops"]))
+        self.assertTrue(all(loop["quantize"] == 1 for loop in settings["loops"]))
+        self.assertTrue(all(not loop["round"] for loop in settings["loops"]))
+        self.assertTrue(all(not loop["relative_sync"] for loop in settings["loops"]))
+        self.assertTrue(settings["loops"][0]["mute_quantized"])
+        self.assertEqual(settings["cycle_mode"], "custom")
+        self.assertEqual(settings["eighth_per_cycle"], 12)
+        client.hit.assert_not_called()
+        client.undo_all.assert_not_called()
+
+    def test_runner_does_not_persist_defaults_without_engine_readback(self):
+        client = mock.Mock()
+        invalid_status = self.confirmed_status()
+        invalid_status["loops"][2]["playback_sync"] = False
+        settings = self.saved_settings()
+        client.status.side_effect = [
+            {"loop_count": 4, "version": "1.7.8"},
+            invalid_status,
+        ]
+
+        with mock.patch.object(
+            run_sooperlooper,
+            "SooperLooperClient",
+            return_value=client,
+        ), mock.patch.object(
+            run_sooperlooper,
+            "load_sooperlooper_settings",
+            return_value=settings,
+        ), mock.patch.object(
+            run_sooperlooper,
+            "update_sooperlooper_settings",
+        ) as update:
+            with self.assertRaisesRegex(RuntimeError, "loop 3 playback_sync"):
+                run_sooperlooper.verify_osc_service()
+
+        update.assert_not_called()
+        client.hit.assert_not_called()
+        client.undo_all.assert_not_called()
+
+    def test_runner_stops_on_osc_write_error_without_persisting_defaults(self):
+        client = mock.Mock()
+        client.status.return_value = {"loop_count": 4, "version": "1.7.8"}
+        client.set_quantize.side_effect = OSError("OSC send failed")
+
+        with mock.patch.object(
+            run_sooperlooper,
+            "SooperLooperClient",
+            return_value=client,
+        ), mock.patch.object(
+            run_sooperlooper,
+            "load_sooperlooper_settings",
+            return_value=self.saved_settings(),
+        ), mock.patch.object(
+            run_sooperlooper,
+            "update_sooperlooper_settings",
+        ) as update:
+            with self.assertRaisesRegex(OSError, "OSC send failed"):
+                run_sooperlooper.verify_osc_service()
+
+        update.assert_not_called()
+        client.hit.assert_not_called()
+        client.undo_all.assert_not_called()
+
+    def test_runner_rejects_an_osc_server_with_the_wrong_loop_count(self):
+        client = mock.Mock()
+        client.status.return_value = {"loop_count": 3, "version": "1.7.8"}
+        with mock.patch.object(
+            run_sooperlooper,
+            "SooperLooperClient",
+            return_value=client,
         ):
             with self.assertRaisesRegex(RuntimeError, "expected four"):
                 run_sooperlooper.verify_osc_service()
+        client.set_sync.assert_not_called()
 
     def test_runner_waits_for_jack_before_starting_sooperlooper(self):
         events = []
@@ -1446,13 +1603,34 @@ class SooperLooperRunnerTests(unittest.TestCase):
                 side_effect=lambda command: events.append("sooperlooper-started")
                 or process,
             ),
-            mock.patch.object(run_sooperlooper, "wait_for_ports"),
-            mock.patch.object(run_sooperlooper, "connect_audio_ports"),
-            mock.patch.object(run_sooperlooper, "verify_osc_service"),
+            mock.patch.object(
+                run_sooperlooper,
+                "wait_for_ports",
+                side_effect=lambda _process: events.append("sooperlooper-ready"),
+            ),
+            mock.patch.object(
+                run_sooperlooper,
+                "connect_audio_ports",
+                side_effect=lambda: events.append("audio-routed"),
+            ),
+            mock.patch.object(
+                run_sooperlooper,
+                "verify_osc_service",
+                side_effect=lambda: events.append("startup-preset-confirmed"),
+            ),
         ):
             self.assertEqual(run_sooperlooper.main(), 0)
 
-        self.assertEqual(events, ["jack-ready", "sooperlooper-started"])
+        self.assertEqual(
+            events,
+            [
+                "jack-ready",
+                "sooperlooper-started",
+                "sooperlooper-ready",
+                "audio-routed",
+                "startup-preset-confirmed",
+            ],
+        )
 
     def test_runner_connects_common_stereo_ports_without_touching_transport(self):
         with mock.patch.object(

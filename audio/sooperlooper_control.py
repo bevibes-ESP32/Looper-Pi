@@ -97,8 +97,8 @@ def default_sooperlooper_settings() -> dict[str, object]:
         "loops": [
             {
                 "sync": True,
-                "playback_sync": False,
-                "quantize": 0,
+                "playback_sync": True,
+                "quantize": 1,
                 "round": False,
                 "relative_sync": False,
                 "mute_quantized": False,
