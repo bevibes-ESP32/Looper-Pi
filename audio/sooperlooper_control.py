@@ -472,6 +472,49 @@ class SooperLooperClient:
             "loops": loops,
         }
 
+    def sync_safety_status(self) -> dict[str, object]:
+        controls = ("state", "next_state", "waiting")
+        with self._open_socket() as client_socket:
+            _, loop_count, return_url = self._ping(client_socket)
+            query_count = min(loop_count, MAX_WEB_LOOPS)
+            expected = {
+                (loop_index, control)
+                for loop_index in range(query_count)
+                for control in controls
+            }
+            for loop_index, control in expected:
+                self._send(
+                    client_socket,
+                    encode_osc_message(
+                        f"/sl/{loop_index}/get",
+                        "sss",
+                        (control, return_url, OSC_REPLY_PATH),
+                    ),
+                )
+            values = self._collect_loop_values(client_socket, expected)
+
+        loops = []
+        for loop_index in range(query_count):
+            loops.append(
+                {
+                    "index": loop_index,
+                    "state": self._integer_control(
+                        values[(loop_index, "state")],
+                        "state",
+                    ),
+                    "next_state": self._integer_control(
+                        values[(loop_index, "next_state")],
+                        "next_state",
+                    ),
+                    "waiting": self._finite_control(
+                        values[(loop_index, "waiting")],
+                        "waiting",
+                    )
+                    > 0.5,
+                }
+            )
+        return {"loop_count": loop_count, "loops": loops}
+
     def hit(self, loop_index: int, command: str) -> None:
         self._validate_loop_index(loop_index)
         if command not in SUPPORTED_HIT_COMMANDS:

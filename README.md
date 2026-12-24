@@ -113,7 +113,13 @@ présente pas le nouveau profil comme effectif avant sa confirmation. Une
 demande pendant la lecture peut donc rester en attente : les deux boutons
 n'offrent pas de commande Pause pour une piste en lecture. La piste doit
 atteindre Off ou Paused par un autre chemin; le système ne la met pas en pause
-de force.
+de force. Un worker du service web reprend cette demande sans navigateur, vérifie
+d'abord seulement les états OSC des quatre pistes, puis lit/écrit le profil
+complet lorsqu'elles sont sûres. Il ne fait aucune requête OSC de profil à
+l'état idle; en cas d'indisponibilité SooperLooper, il réessaie avec un backoff
+plafonné à cinq secondes. La route de statut expose l'état et le dernier résultat
+sans déclencher cette réconciliation. Pendant l'attente, le contrôle SYNC
+continue d'afficher le profil effectif, pas le profil demandé.
 
 Les boutons contextuels sont traités et sérialisés par
 `looper_mode_manager.py`. Les transitions en attente désactivent les actions

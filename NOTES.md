@@ -940,6 +940,14 @@ en attente, car l'interface à deux boutons ne propose pas Pause en lecture;
 aucune piste n'est interrompue de force. La version modifiée du dépôt n'a pas
 été déployée sur le Raspberry Pi.
 
+La réconciliation SYNC est maintenant confiée à un worker du service web,
+indépendant du navigateur. Il interroge seulement les états de transition tant
+qu'une demande reste pendante, puis lit et confirme le profil complet avant
+persistance. L'intervalle est limité à 500 ms avec backoff plafonné à 5 s si
+SooperLooper est indisponible; sans demande, le worker ne contacte pas OSC.
+`/sooperlooper/status` expose le profil et son résultat sans déclencher
+l'application.
+
 ## État d'accomplissement des suggestions
 
 Toutes les suggestions opérationnelles ne sont pas encore réalisées :

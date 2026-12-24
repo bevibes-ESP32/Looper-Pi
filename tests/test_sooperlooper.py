@@ -4,6 +4,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -200,6 +201,33 @@ class SooperLooperOSCClientTests(unittest.TestCase):
             [False, True, True, True],
         )
 
+    def test_sync_safety_status_queries_only_transition_controls(self):
+        result = self.client.sync_safety_status()
+
+        self.assertEqual(result["loop_count"], 4)
+        self.assertEqual(
+            result["loops"],
+            [
+                {
+                    "index": index,
+                    "state": 4 if index == 0 else 0,
+                    "next_state": -1,
+                    "waiting": False,
+                }
+                for index in range(4)
+            ],
+        )
+        gets = [
+            command
+            for command in self.server.commands
+            if command[1] == "get"
+        ]
+        self.assertEqual(len(gets), 12)
+        self.assertEqual(
+            {command[2][0] for command in gets},
+            {"state", "next_state", "waiting"},
+        )
+
     def test_default_settings_match_the_confirmed_startup_preset(self):
         settings = sooperlooper_control.default_sooperlooper_settings()
 
@@ -345,7 +373,7 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertEqual(page.count('class="looper-track"'), 4)
         self.assertEqual(page.count('data-button="primary"'), 4)
         self.assertEqual(page.count('data-button="secondary"'), 4)
-        self.assertIn('src="/static/sooperlooper.js?v=16"', page)
+        self.assertIn('src="/static/sooperlooper.js?v=17"', page)
 
     def test_contextual_action_routes_require_csrf_and_use_one_native_command(self):
         status = {
@@ -1036,6 +1064,12 @@ class SooperLooperWebTests(unittest.TestCase):
         self.assertIn('data-button="secondary"', script)
         self.assertIn("loop.buttons || {}", script)
         self.assertIn("profile.effective", script)
+        self.assertIn("syncToggle.checked = Boolean(effectiveSyncProfile)", script)
+        self.assertIn("syncToggle.indeterminate", script)
+        self.assertIn("profile.persisted", script)
+        self.assertIn("profile.last_error", script)
+        self.assertIn("profile.last_requested", script)
+        self.assertIn("error.syncProfile", script)
         self.assertIn("inFlightTracks", script)
         self.assertNotIn("undo_all", script)
         self.assertIn(
@@ -1065,6 +1099,63 @@ class SooperLooperWebTests(unittest.TestCase):
                 self.assertEqual(result["status"], "pending")
                 self.assertFalse(result["confirmed"])
                 self.assertTrue(result["pending"])
+
+    def test_status_endpoint_exposes_profile_without_reconciling_it(self):
+        last_result = {
+            "status": "pending",
+            "pending": True,
+            "confirmed": False,
+            "persisted": False,
+            "requested": True,
+            "error": "Tracks must be stopped.",
+        }
+        profile = {
+            "requested": True,
+            "effective": False,
+            "confirmed": True,
+            "pending": True,
+            "persisted": False,
+            "last_error": None,
+            "last_result": last_result,
+        }
+        status = {
+            "loop_count": 4,
+            "version": "1.7.8",
+            "sync_source": -1.0,
+            "eighth_per_cycle": 8,
+            "loops": [],
+        }
+        with (
+            mock.patch.object(web.SooperLooperClient, "status", return_value=status),
+            mock.patch.object(
+                web,
+                "request_transport",
+                return_value={"meter": "4/4"},
+            ),
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "reconcile_cycle_policy",
+                return_value={"status": "idle", "observed": True},
+            ),
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "reconcile_pending_sync_profile",
+            ) as reconcile,
+            mock.patch.object(
+                web.LOOPER_MODE_MANAGER,
+                "sync_profile_status",
+                return_value=profile,
+            ),
+        ):
+            with urlopen(
+                f"{self.base_url}/sooperlooper/status",
+                timeout=2,
+            ) as response:
+                result = json.load(response)
+
+        reconcile.assert_not_called()
+        self.assertEqual(result["sync_profile"], profile)
+        self.assertEqual(result["sync_profile_result"], last_result)
 
     def test_loop_end_pending_requires_real_cycle_boundary_and_replaces_only_same_target(self):
         import looper_mode_manager
@@ -1198,16 +1289,35 @@ class SooperLooperWebTests(unittest.TestCase):
         set_pan.assert_called_once_with(1, -0.25)
 
     def test_status_endpoint_reports_osc_unavailability(self):
+        profile = {
+            "requested": True,
+            "effective": None,
+            "confirmed": False,
+            "pending": True,
+            "persisted": False,
+            "last_error": "OSC unavailable",
+            "last_result": {"status": "recovery_required"},
+        }
         with mock.patch.object(
             web.SooperLooperClient,
             "status",
             side_effect=sooperlooper_control.SooperLooperError("OSC unavailable"),
+        ), mock.patch.object(
+            web.LOOPER_MODE_MANAGER,
+            "sync_profile_status",
+            return_value=profile,
         ):
             with self.assertRaises(HTTPError) as raised:
                 urlopen(f"{self.base_url}/sooperlooper/status", timeout=2)
 
         self.assertEqual(raised.exception.code, 503)
-        self.assertEqual(json.load(raised.exception)["error"], "OSC unavailable")
+        result = json.load(raised.exception)
+        self.assertEqual(result["error"], "OSC unavailable")
+        self.assertEqual(result["sync_profile"], profile)
+        self.assertEqual(
+            result["sync_profile_result"],
+            profile["last_result"],
+        )
 
     def test_status_endpoint_includes_selected_loop(self):
         status = {
@@ -1362,6 +1472,74 @@ class SooperLooperWebTests(unittest.TestCase):
             ],
         )
         self.assertFalse(result["loops"][3]["audibility_known"])
+
+
+class SyncProfileWorkerTests(unittest.TestCase):
+    def test_worker_does_not_make_osc_requests_when_no_profile_is_pending(self):
+        factory = mock.Mock()
+        manager = web.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=mock.Mock(),
+            factory=factory,
+        )
+        worker = web.SyncProfileWorker(manager, interval=0.01, max_backoff=0.02)
+
+        worker.start()
+        time.sleep(0.04)
+        worker.stop()
+
+        self.assertFalse(worker.is_alive)
+        factory.assert_not_called()
+
+    def test_worker_retries_unavailable_engine_and_applies_once_without_browser(self):
+        class PendingProfileManager:
+            def __init__(self):
+                self.pending = True
+                self.attempts = 0
+                self.applied = 0
+                self.applied_event = threading.Event()
+
+            def has_pending_sync_profile(self):
+                return self.pending
+
+            def reconcile_pending_sync_profile(self):
+                self.attempts += 1
+                if self.attempts == 1:
+                    return {
+                        "status": "recovery_required",
+                        "pending": True,
+                        "error": "SooperLooper unavailable.",
+                    }
+                self.pending = False
+                self.applied += 1
+                self.applied_event.set()
+                return {
+                    "status": "runtime_applied",
+                    "pending": False,
+                    "confirmed": True,
+                }
+
+        manager = PendingProfileManager()
+        worker = web.SyncProfileWorker(manager, interval=0.01, max_backoff=0.02)
+        with mock.patch("builtins.print"):
+            worker.start()
+            self.assertTrue(manager.applied_event.wait(1))
+            worker.stop()
+
+        self.assertFalse(worker.is_alive)
+        self.assertEqual(manager.attempts, 2)
+        self.assertEqual(manager.applied, 1)
+
+    def test_worker_stop_interrupts_idle_wait(self):
+        manager = mock.Mock()
+        manager.has_pending_sync_profile.return_value = False
+        worker = web.SyncProfileWorker(manager, interval=30.0, max_backoff=30.0)
+
+        worker.start()
+        worker.stop()
+
+        self.assertFalse(worker.is_alive)
+        manager.reconcile_pending_sync_profile.assert_not_called()
 
 
 class SooperLooperRunnerTests(unittest.TestCase):

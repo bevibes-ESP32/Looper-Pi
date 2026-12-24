@@ -1794,6 +1794,151 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertTrue(applied["confirmed"])
         self.assertEqual([loop["sync"] for loop in runtime], [False] * 4)
 
+    def test_sync_profile_blocks_active_unknown_and_waiting_tracks(self):
+        unsafe_states = (1, 2, 3, 4, 5, 6, 10, -1)
+        for state in unsafe_states:
+            with self.subTest(state=state):
+                manager, _settings, runtime, client = self.make_sync_manager(
+                    [True] * 4,
+                    True,
+                    [True] * 4,
+                )
+                runtime[2]["state"] = state
+
+                result = manager.set_loop_sync(False)
+
+                self.assertEqual(result["status"], "pending")
+                self.assertTrue(manager.has_pending_sync_profile())
+                client.set_global.assert_not_called()
+                client.set_sync.assert_not_called()
+                client.set_playback_sync.assert_not_called()
+                client.set_quantize.assert_not_called()
+                client.set_overdub_quantized.assert_not_called()
+                self.assertEqual(runtime[2]["state"], state)
+
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        runtime[1]["state"] = 14
+        runtime[1]["waiting"] = True
+
+        result = manager.set_loop_sync(False)
+
+        self.assertEqual(result["status"], "pending")
+        client.set_sync.assert_not_called()
+        client.set_playback_sync.assert_not_called()
+
+    def test_sync_profile_reconciliation_serializes_with_track_operations(self):
+        manager, _settings, runtime, client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        runtime[1]["state"] = 4
+        manager.set_loop_sync(False)
+        client.status.reset_mock()
+        started = threading.Event()
+        result = []
+
+        def reconcile():
+            started.set()
+            result.append(manager.reconcile_pending_sync_profile())
+
+        with manager.operation_lock():
+            worker = threading.Thread(target=reconcile)
+            worker.start()
+            self.assertTrue(started.wait(1))
+            self.assertFalse(client.status.called)
+
+        worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["status"], "pending")
+        self.assertEqual(client.status.call_count, 1)
+
+    def test_pending_unsafe_profile_uses_only_minimal_state_reads(self):
+        settings = sooperlooper_control.default_sooperlooper_settings()
+
+        class SafetyClient:
+            def __init__(self):
+                self.status_calls = 0
+                self.safety_calls = 0
+
+            def status(self):
+                self.status_calls += 1
+                return {
+                    "loop_count": 4,
+                    "sync_source": -1.0,
+                    "eighth_per_cycle": 8,
+                    "loops": [
+                        {
+                            "index": index,
+                            "state": 4,
+                            "next_state": -1,
+                            "waiting": False,
+                            **loop_settings,
+                        }
+                        for index, loop_settings in enumerate(settings["loops"])
+                    ],
+                }
+
+            def sync_safety_status(self):
+                self.safety_calls += 1
+                return {
+                    "loop_count": 4,
+                    "loops": [
+                        {
+                            "index": index,
+                            "state": 4,
+                            "next_state": -1,
+                            "waiting": False,
+                        }
+                        for index in range(4)
+                    ],
+                }
+
+        client = SafetyClient()
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=lambda: settings,
+            save_settings=lambda value: settings.update(value),
+            factory=lambda: client,
+        )
+        manager.set_loop_sync(False)
+        client.status_calls = 0
+
+        result = manager.reconcile_pending_sync_profile()
+
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(client.safety_calls, 1)
+        self.assertEqual(client.status_calls, 0)
+
+    def test_sync_profile_status_exposes_requested_effective_and_persistence(self):
+        manager, _settings, runtime, _client = self.make_sync_manager(
+            [True] * 4,
+            True,
+            [True] * 4,
+        )
+        runtime[0]["state"] = 4
+        manager.set_loop_sync(False)
+
+        profile = manager.sync_profile_status(
+            {
+                "sync_source": -1.0,
+                "eighth_per_cycle": 8,
+                "loops": runtime,
+            },
+            {"meter": "4/4"},
+        )
+
+        self.assertFalse(profile["requested"])
+        self.assertTrue(profile["effective"])
+        self.assertTrue(profile["pending"])
+        self.assertFalse(profile["last_requested"])
+        self.assertFalse(profile["persisted"])
+        self.assertIsNone(profile["last_error"])
+
     def test_sync_profile_uses_cycle_length_for_active_jack_meter(self):
         manager, _settings, runtime, client = self.make_sync_manager(
             [True] * 4,

@@ -10,6 +10,7 @@
     let commandInFlight = false;
     let statusRevision = 0;
     let commandMessageUntil = 0;
+    let effectiveSyncProfile = null;
 
     const stateLabels = {
         0: "Off",
@@ -48,43 +49,63 @@
 
     function renderProfile(profile) {
         if (!profile) {
+            effectiveSyncProfile = null;
+            syncToggle.checked = false;
+            syncToggle.indeterminate = true;
             syncStatus.textContent = "Le profil SYNC n’est pas confirmé.";
             syncStatus.className = "warning";
             return;
         }
-        syncToggle.checked = profile.pending
-            ? Boolean(profile.requested)
-            : profile.effective === null
-                ? Boolean(profile.requested)
-                : Boolean(profile.effective);
+        effectiveSyncProfile = profile.effective;
+        syncToggle.indeterminate = effectiveSyncProfile === null;
+        syncToggle.checked = Boolean(effectiveSyncProfile);
 
         const lastResult = profile.last_result || {};
+        const requestedLabel = `SYNC ${profile.requested ? "ON" : "OFF"} demandé`;
+        const attemptedSync = profile.last_requested === null
+            || profile.last_requested === undefined
+            ? profile.requested
+            : profile.last_requested;
+        const attemptedLabel = `SYNC ${attemptedSync ? "ON" : "OFF"} demandé`;
+        const effectiveLabel = profile.effective === null
+            ? "profil moteur non confirmé"
+            : `SYNC ${profile.effective ? "ON" : "OFF"} actuellement confirmé`;
+        const persistenceLabel = profile.persisted === true
+            ? "Persistance confirmée."
+            : "Persistance non confirmée.";
         if (
             !profile.pending
-            && (
-                ["failed", "recovery_required"].includes(lastResult.status)
-                || lastResult.persisted === false
-            )
+            && profile.persisted === false
+            && lastResult.status === "runtime_applied"
         ) {
-            syncStatus.textContent = lastResult.error
-                || "La demande SYNC n’a pas été entièrement enregistrée.";
+            syncStatus.textContent =
+                `${effectiveLabel}, mais non persisté. ${lastResult.error || ""}`.trim();
+            syncStatus.className = "warning";
+        } else if (
+            !profile.pending
+            && ["failed", "recovery_required"].includes(lastResult.status)
+        ) {
+            syncStatus.textContent =
+                `${attemptedLabel} en échec; ${effectiveLabel}. `
+                + (profile.last_error || lastResult.error || "Récupération requise.");
             syncStatus.className = "warning";
         } else if (profile.pending) {
-            syncStatus.textContent = lastResult.error
-                || "SYNC en attente : toutes les pistes doivent être Off ou Paused.";
+            syncStatus.textContent =
+                `${requestedLabel}; ${effectiveLabel}; en attente que les quatre pistes soient Off ou Paused. `
+                + (profile.last_error || lastResult.error || "");
             syncStatus.className = "warning";
         } else if (profile.effective === null || !profile.confirmed) {
             syncStatus.textContent =
-                "Profil non confirmé par les valeurs réelles de SooperLooper.";
+                `${requestedLabel}; le profil n’est pas confirmé par les valeurs réelles de SooperLooper.`;
             syncStatus.className = "warning";
         } else if (Boolean(profile.requested) !== Boolean(profile.effective)) {
             syncStatus.textContent =
-                "La valeur persistée diffère du profil actuellement confirmé par SooperLooper.";
+                `${requestedLabel}; ${effectiveLabel}. La valeur persistée diffère du moteur.`;
             syncStatus.className = "warning";
         } else {
             syncStatus.textContent = profile.effective
-                ? "SYNC ON confirmé sur les quatre pistes; quantification au cycle d’une mesure JACK."
-                : "SYNC OFF confirmé sur les quatre pistes.";
+                ? `SYNC ON confirmé sur les quatre pistes; quantification au cycle d’une mesure JACK. ${persistenceLabel}`
+                : `SYNC OFF confirmé sur les quatre pistes. ${persistenceLabel}`;
             syncStatus.className = "success";
         }
     }
@@ -135,7 +156,11 @@
         });
         const result = await response.json();
         if (!response.ok) {
-            throw new Error(result.error || "SooperLooper indisponible.");
+            const error = new Error(
+                result.error || "SooperLooper indisponible."
+            );
+            error.syncProfile = result.sync_profile;
+            throw error;
         }
         return result;
     }
@@ -201,6 +226,7 @@
             }
         } catch (error) {
             setServiceStatus("Indisponible", "error");
+            if (error.syncProfile) renderProfile(error.syncProfile);
             syncToggle.disabled = true;
             for (const card of cards) {
                 for (const button of card.querySelectorAll("button")) {
@@ -265,12 +291,15 @@
 
     syncToggle.addEventListener("change", async () => {
         if (commandInFlight) return;
+        const requested = syncToggle.checked;
+        syncToggle.checked = Boolean(effectiveSyncProfile);
+        syncToggle.indeterminate = effectiveSyncProfile === null;
         commandInFlight = true;
         syncToggle.disabled = true;
         statusRevision += 1;
         try {
             const result = await post("/sooperlooper/loop_sync", {
-                value: syncToggle.checked ? "1" : "0"
+                value: requested ? "1" : "0"
             });
             showMessage(
                 result.message || "Profil SYNC demandé.",

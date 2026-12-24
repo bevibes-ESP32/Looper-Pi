@@ -70,6 +70,8 @@ WEB_PORT = 80
 JACK_READY_TIMEOUT = 15.0
 JACK_READY_POLL_INTERVAL = 0.25
 RECORDING_PLAY_POLL_INTERVAL = 0.1
+SYNC_PROFILE_POLL_INTERVAL = 0.5
+SYNC_PROFILE_MAX_BACKOFF = 5.0
 SAMPLE_RATE_CACHE_TTL = 300.0
 AUDIO_LIFECYCLE_LOCK = threading.RLock()
 SAMPLE_RATE_CACHE: dict[
@@ -251,6 +253,79 @@ LOOPER_MODE_MANAGER = LooperModeManager(
     transport_status=lambda: request_transport("status"),
     update_settings=update_sooperlooper_settings,
 )
+
+
+class SyncProfileWorker:
+    def __init__(
+        self,
+        manager: LooperModeManager,
+        interval: float = SYNC_PROFILE_POLL_INTERVAL,
+        max_backoff: float = SYNC_PROFILE_MAX_BACKOFF,
+    ) -> None:
+        if interval <= 0 or max_backoff < interval:
+            raise ValueError("Invalid SYNC profile worker timing.")
+        self._manager = manager
+        self._interval = interval
+        self._max_backoff = max_backoff
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            raise RuntimeError("SYNC profile worker has already been started.")
+        self._thread = threading.Thread(
+            target=self._run,
+            name="looper-pi-sync-profile",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join()
+
+    @property
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _run(self) -> None:
+        delay = self._interval
+        while not self._stop_event.wait(delay):
+            if not self._manager.has_pending_sync_profile():
+                delay = self._interval
+                continue
+            try:
+                result = self._manager.reconcile_pending_sync_profile()
+            except (
+                SooperLooperError,
+                OSError,
+                RuntimeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                print(
+                    f"SYNC profile reconciliation failed: {exc}",
+                    flush=True,
+                )
+                delay = min(max(delay * 2, self._interval), self._max_backoff)
+                continue
+
+            if result.get("status") == "recovery_required":
+                error = result.get("error")
+                if error:
+                    print(
+                        f"SYNC profile reconciliation needs recovery: {error}",
+                        flush=True,
+                    )
+            if result.get("pending"):
+                if result.get("status") == "recovery_required":
+                    delay = min(max(delay * 2, self._interval), self._max_backoff)
+                else:
+                    delay = self._interval
+            else:
+                delay = self._interval
 
 
 def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
@@ -1672,7 +1747,7 @@ Activer le monitoring direct.</label>
 <script id="looper-data" type="application/json">{{"audio_cards":{json.dumps(audio_cards_by_id, ensure_ascii=False)},"capture_sources":{json.dumps(capture_sources_by_card, ensure_ascii=False)}}}</script>
 <script src="/static/system-status.js?v=2"></script>
 <script src="/static/transport.js"></script>
-<script src="/static/sooperlooper.js?v=16"></script>
+<script src="/static/sooperlooper.js?v=17"></script>
 <script src="/static/sample-rates.js"></script>
 </body></html>"""
 
@@ -1970,7 +2045,9 @@ def main() -> int:
         name="looper-pi-phrase-transition",
         daemon=True,
     )
+    sync_profile_worker = SyncProfileWorker(LOOPER_MODE_MANAGER)
     phrase_thread.start()
+    sync_profile_worker.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1978,6 +2055,7 @@ def main() -> int:
     finally:
         phrase_stop.set()
         phrase_thread.join(timeout=1)
+        sync_profile_worker.stop()
         server.server_close()
         XRUN_COUNTER.stop()
     return 0

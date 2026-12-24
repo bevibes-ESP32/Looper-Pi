@@ -26,6 +26,7 @@ def handle_status_get(
         handler.send_static(path.removeprefix("/static/"))
         return True
     if path == "/sooperlooper/status":
+        transport_status = None
         try:
             operation_lock = (
                 looper_manager.operation_lock()
@@ -58,35 +59,24 @@ def handle_status_get(
                             "observed": False,
                             "error": str(exc),
                         }
-                    try:
-                        sync_profile_result = (
-                            looper_manager.reconcile_pending_sync_profile()
-                        )
-                    except (
-                        OSError,
-                        RuntimeError,
-                        AttributeError,
-                        KeyError,
-                        TypeError,
-                        ValueError,
-                    ) as exc:
-                        sync_profile_result = {
-                            "status": "recovery_required",
-                            "observed": False,
-                            "error": str(exc),
-                        }
 
                 status = sooperlooper_factory().status()
                 if transport_error is not None:
                     status["transport_error"] = transport_error
                 status["transport"] = transport_status
                 status["cycle_policy"] = cycle_policy
-                status["sync_profile_result"] = sync_profile_result
                 if looper_manager is not None:
-                    status["sync_profile"] = looper_manager.sync_profile_status(
+                    sync_profile = looper_manager.sync_profile_status(
                         status,
                         transport_status,
                     )
+                    status["sync_profile"] = sync_profile
+                    status["sync_profile_result"] = (
+                        sync_profile.get("last_result")
+                        or sync_profile_result
+                    )
+                else:
+                    status["sync_profile_result"] = sync_profile_result
                 loops = LooperModeManager.annotate_loop_runtime(
                     status.get("loops", []),
                     (
@@ -141,7 +131,22 @@ def handle_status_get(
                 )
             handler.send_json(200, status)
         except (SooperLooperError, AttributeError, OSError) as exc:
-            handler.send_json(503, {"error": str(exc)})
+            payload = {"error": str(exc)}
+            if looper_manager is not None:
+                sync_profile = looper_manager.sync_profile_status(
+                    None,
+                    transport_status,
+                )
+                if sync_profile.get("pending") and not sync_profile.get(
+                    "last_error"
+                ):
+                    sync_profile["last_error"] = str(exc)
+                payload["sync_profile"] = sync_profile
+                payload["sync_profile_result"] = (
+                    sync_profile.get("last_result")
+                    or {"status": "idle", "observed": False}
+                )
+            handler.send_json(503, payload)
         return True
     if path == "/transport/status":
         try:

@@ -849,6 +849,37 @@ class LooperModeManager:
             ) from exc
         return status
 
+    def _read_sync_profile_safety(self, client) -> dict[str, object]:
+        safety_reader = getattr(type(client), "sync_safety_status", None)
+        status = (
+            client.sync_safety_status()
+            if safety_reader is not None
+            else self._client_status(client)
+        )
+        if not isinstance(status, dict):
+            raise RuntimeError("SooperLooper returned invalid track safety state.")
+        loops = status.get("loops")
+        if not isinstance(loops, list):
+            raise RuntimeError("SooperLooper returned invalid track safety state.")
+        indexes = [loop.get("index") for loop in loops if isinstance(loop, dict)]
+        if (
+            status.get("loop_count", len(loops)) != MAX_WEB_LOOPS
+            or len(loops) != MAX_WEB_LOOPS
+            or indexes != list(range(MAX_WEB_LOOPS))
+        ):
+            raise RuntimeError(
+                f"SYNC profile requires exactly {MAX_WEB_LOOPS} available tracks."
+            )
+        try:
+            for loop in loops:
+                int(loop["state"])
+                bool(loop["waiting"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                "SooperLooper returned incomplete track safety state."
+            ) from exc
+        return status
+
     @staticmethod
     def _sync_profile_is_safe(status: dict[str, object]) -> bool:
         return all(
@@ -1130,8 +1161,21 @@ class LooperModeManager:
                 return {"status": "idle", "observed": True}
             try:
                 client = self._factory()
+                safety_status = self._read_sync_profile_safety(client)
+                if not self._sync_profile_is_safe(safety_status):
+                    return self._apply_pending_sync_profile(
+                        client,
+                        safety_status,
+                    )
                 status = self._read_sync_profile_status(client)
-            except (SooperLooperError, OSError, RuntimeError) as exc:
+            except (
+                SooperLooperError,
+                OSError,
+                RuntimeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
                 result = {
                     "status": "recovery_required",
                     "pending": True,
@@ -1143,9 +1187,13 @@ class LooperModeManager:
                 return result
             return self._apply_pending_sync_profile(client, status)
 
+    def has_pending_sync_profile(self) -> bool:
+        with self._lock:
+            return self._pending_sync_profile is not None
+
     def sync_profile_status(
         self,
-        status: dict[str, object],
+        status: dict[str, object] | None,
         transport: dict[str, object] | None,
     ) -> dict[str, object]:
         with self._lock:
@@ -1159,25 +1207,40 @@ class LooperModeManager:
                     except ValueError:
                         target = None
             effective = None
-            if self._sync_profile_matches(status, False, None):
-                effective = False
-            elif target is not None and self._sync_profile_matches(
-                status,
-                True,
-                target,
-            ):
-                effective = True
+            if status is not None:
+                if self._sync_profile_matches(status, False, None):
+                    effective = False
+                elif target is not None and self._sync_profile_matches(
+                    status,
+                    True,
+                    target,
+                ):
+                    effective = True
             requested = (
                 self._pending_sync_profile
                 if self._pending_sync_profile is not None
                 else bool(settings["loop_sync"])
+            )
+            last_result = self._last_sync_profile_result
+            last_status = last_result.get("status") if last_result else None
+            last_error = (
+                last_result.get("error")
+                if last_status in {"failed", "recovery_required"}
+                else None
             )
             return {
                 "requested": requested,
                 "effective": effective,
                 "confirmed": effective is not None,
                 "pending": self._pending_sync_profile is not None,
-                "last_result": self._last_sync_profile_result,
+                "last_requested": (
+                    last_result.get("requested") if last_result else None
+                ),
+                "persisted": (
+                    last_result.get("persisted") if last_result else None
+                ),
+                "last_error": last_error,
+                "last_result": last_result,
             }
 
     def _update_settings(
