@@ -1219,7 +1219,8 @@ class LooperModeManager:
                 )
             pending = confirmation["loop"]
             is_pending = (
-                pending is not None
+                command_error is None
+                and pending is not None
                 and bool(pending.get("waiting", False))
                 and int(pending.get("next_state", -1)) in PLAYING_STATES
             )
@@ -1229,7 +1230,7 @@ class LooperModeManager:
                 "observed": pending is not None,
                 "status": (
                     "recovery_required"
-                    if confirmation["status"] == "unavailable"
+                    if confirmation["status"] == "unavailable" or command_error
                     else "pending" if is_pending else "failed"
                 ),
                 "pending": is_pending,

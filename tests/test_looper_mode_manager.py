@@ -399,6 +399,151 @@ class LooperModeManagerTests(unittest.TestCase):
         self.assertTrue(result["pending"])
         client.hit.assert_not_called()
 
+    def test_play_hit_exception_before_execution_returns_recovery_required(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 0, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+        client.hit.side_effect = OSError("OSC command failed")
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.play(0)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertFalse(result["pending"])
+        self.assertIn("OSC play command failed", result["error"])
+
+    def test_play_hit_exception_after_execution_is_confirmed_by_readback(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 0, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+
+        def hit(index, command):
+            status["loops"][0].update(
+                state=4,
+                next_state=-1,
+                waiting=False,
+            )
+            raise OSError("OSC reply lost after execution")
+
+        client.hit.side_effect = hit
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        result = manager.play(0)
+
+        self.assertEqual(result["status"], "runtime_applied")
+        self.assertTrue(result["confirmed"])
+
+    def test_play_hit_exception_with_pending_replay_returns_recovery_required(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 0, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+
+        def hit(index, command):
+            status["loops"][0].update(
+                state=10,
+                next_state=4,
+                waiting=True,
+            )
+            raise OSError("OSC reply lost after execution")
+
+        client.hit.side_effect = hit
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.play(0)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertFalse(result["pending"])
+        self.assertIn("OSC play command failed", result["error"])
+
+    def test_play_hit_success_with_pending_replay_returns_pending(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 0, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.return_value = status
+
+        def hit(index, command):
+            status["loops"][0].update(
+                state=10,
+                next_state=4,
+                waiting=True,
+            )
+
+        client.hit.side_effect = hit
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.play(0)
+
+        self.assertEqual(result["status"], "pending")
+        self.assertTrue(result["pending"])
+
+    def test_play_hit_exception_with_unavailable_replay_returns_recovery_required(self):
+        status = {
+            "loops": [
+                {"index": 0, "state": 0, "next_state": -1,
+                 "waiting": False, "has_loop": True}
+            ]
+        }
+        client = mock.Mock()
+        client.status.side_effect = [
+            status,
+            OSError("OSC unavailable"),
+            OSError("OSC unavailable"),
+            OSError("OSC unavailable"),
+            OSError("OSC unavailable"),
+            OSError("OSC unavailable"),
+            OSError("OSC unavailable"),
+        ]
+        client.hit.side_effect = OSError("OSC command failed")
+        manager = looper_mode_manager.LooperModeManager(
+            load_settings=sooperlooper_control.default_sooperlooper_settings,
+            save_settings=lambda value: None,
+            factory=lambda: client,
+        )
+
+        with mock.patch.object(looper_mode_manager.time, "sleep"):
+            result = manager.play(0)
+
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertFalse(result["pending"])
+
     def test_record_refuses_to_start_while_another_loop_is_recording(self):
         status = {
             "loops": [
