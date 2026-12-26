@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}"
 readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 readonly APP_RELATIVE_DIR=".local/share/looper-pi"
 readonly UNIT_DIR=".config/systemd/user"

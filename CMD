@@ -10,17 +10,19 @@ bash install-all.sh --repair
 cd ~/Looper-Pi
 git status --short
 git fetch origin
-git switch --track origin/Looper
+git switch --track origin/transport-baseline
 git pull --ff-only
 bash install-all.sh --refresh
 
 cd ~/Looper-Pi
 git status --short
 git fetch origin
-git switch --track origin/Looper
+git switch --track origin/transport-baseline
 git pull --ff-only
 bash install-all.sh --repair
 
 cd ~/Looper-Pi
-git pull --ff-only origin Looper
-LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh --repair
+git fetch origin
+git switch --track origin/transport-baseline
+git pull --ff-only origin transport-baseline
+LOOPER_PI_SOURCE_BRANCH=transport-baseline bash install-all.sh --repair

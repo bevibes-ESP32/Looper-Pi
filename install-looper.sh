@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 readonly SOURCE_BASE="https://deb.debian.org/debian/pool/main/s/sooperlooper"
-readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}"
 readonly RUNTIME_SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 readonly SOOPERLOOPER_VERSION="1.7.8~dfsg0-2"
 readonly SOURCE_VERSION="1.7.8~dfsg0"

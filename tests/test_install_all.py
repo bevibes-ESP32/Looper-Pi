@@ -52,7 +52,7 @@ if [[ "${FAIL_DOWNLOAD:-}" == "$name" ]]; then exit 22; fi
 printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
 {
     printf '%s\\n' '#!/usr/bin/env bash' 'set -Eeuo pipefail'
-    printf 'printf "%%s\\\\n" "${LOOPER_PI_SOURCE_BRANCH:-main}" >> "$TEST_BRANCH_LOG"\\n'
+    printf 'printf "%%s\\\\n" "${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}" >> "$TEST_BRANCH_LOG"\\n'
     printf 'if [[ "${FAIL_INSTALLER:-}" == "%s" ]]; then exit 9; fi\\n' "$name"
     printf 'printf "%%s\\\\n" "%s" >> "$TEST_RUN_LOG"\\n' "$name"
     printf 'if [[ "${REBOOT_INSTALLER:-}" == "%s" ]]; then exit 75; fi\\n' "$name"
@@ -123,6 +123,25 @@ printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
         self.assertEqual(
             self.branch_log.read_text(encoding="utf-8").splitlines(),
             ["Looper"],
+        )
+
+    def test_transport_baseline_is_the_default_source_branch(self):
+        result = self.run_installer(
+            "--only",
+            "install-audio.sh",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.url_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "https://raw.githubusercontent.com/"
+                "bevibes-ESP32/Looper-Pi/transport-baseline/install-audio.sh"
+            ],
+        )
+        self.assertEqual(
+            self.branch_log.read_text(encoding="utf-8").splitlines(),
+            ["transport-baseline"],
         )
 
     def test_invalid_source_branch_fails_before_network_download(self):

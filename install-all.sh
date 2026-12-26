@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}"
 readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
+export LOOPER_PI_SOURCE_BRANCH="$SOURCE_BRANCH"
 readonly CACHE_DIR="${XDG_CACHE_HOME:-${HOME:?HOME must be set}/.cache}/looper-pi-install-all/installers"
 readonly STATE_DIR="${XDG_STATE_HOME:-${HOME:?HOME must be set}/.local/state}/looper-pi-install-all"
 readonly STAGE_FILE="$STATE_DIR/completed-stage"
@@ -45,6 +46,7 @@ All installer modules are validated before the first installation stage.
 No reboot is performed automatically.
 
 Set LOOPER_PI_SOURCE_BRANCH to install from another GitHub branch.
+The default is transport-baseline.
 EOF
 }
 

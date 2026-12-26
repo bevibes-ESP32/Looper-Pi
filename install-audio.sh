@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 readonly LIMITS_FILE="/etc/security/limits.d/95-looper-pi-audio.conf"
 readonly JACK_PACKAGE="jackd2"
-readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-main}"
+readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}"
 readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 TEMPORARY_FILE=""
 DOWNLOAD_DIR=""

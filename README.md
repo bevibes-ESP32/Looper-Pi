@@ -83,16 +83,21 @@ bash install-all.sh
 ```
 
 Par défaut, les installateurs et runtimes sont téléchargés depuis la branche
-GitHub `main` en HTTPS. Pour déployer une autre branche publiée, définissez la
-même branche pour l'orchestrateur et ses modules; par exemple :
+GitHub `transport-baseline` en HTTPS. Pour déployer une autre branche publiée,
+définissez la même branche pour l'orchestrateur et ses modules; par exemple :
 
 ```bash
 LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh --repair
 ```
 
-Le Raspberry Pi doit d'abord avoir cette branche en local (`git fetch origin`
-puis `git switch --track origin/Looper`, ou `git switch Looper` si elle existe
-déjà). `--repair` télécharge alors les modules et runtimes depuis cette branche.
+Le Raspberry Pi doit d'abord avoir la branche ciblée en local. Pour utiliser
+la baseline de transport :
+
+```bash
+git fetch origin
+git switch --track origin/transport-baseline
+LOOPER_PI_SOURCE_BRANCH=transport-baseline bash install-all.sh --repair
+```
 
 L'orchestrateur doit être lancé par le compte utilisateur normal, sans `sudo`.
 Il vérifie tous les installateurs avant le début; `--only` permet de lancer un
