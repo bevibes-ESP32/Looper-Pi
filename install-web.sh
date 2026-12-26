@@ -39,6 +39,16 @@ download() {
     local remote_path="$1"
     local destination="$2"
     local url="${SOURCE_BASE%/}/${remote_path#/}"
+    local local_file=""
+
+    if [[ -n "${LOOPER_PI_SOURCE_DIR:-}" ]]; then
+        local_file="$LOOPER_PI_SOURCE_DIR/${remote_path#/}"
+        if [[ -s "$local_file" ]]; then
+            cp -- "$local_file" "$destination"
+            return 0
+        fi
+    fi
+
     if command -v curl >/dev/null 2>&1; then
         curl --fail --location --silent --show-error --connect-timeout 15 \
             --max-time 120 --retry 2 --output "$destination" "$url"

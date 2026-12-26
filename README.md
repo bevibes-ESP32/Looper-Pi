@@ -77,29 +77,28 @@ de dépendance :
 Sur le Raspberry Pi :
 
 ```bash
-git clone https://github.com/bevibes-ESP32/Looper-Pi.git
-cd Looper-Pi
+git clone --branch transport-baseline --single-branch https://github.com/bevibes-ESP32/Looper-Pi.git ~/Looper-Pi
+cd ~/Looper-Pi
 bash install-all.sh
 ```
 
-Par défaut, les installateurs et runtimes sont téléchargés depuis la branche
-GitHub `transport-baseline` en HTTPS. Pour déployer une autre branche publiée,
-définissez la même branche pour l'orchestrateur et ses modules; par exemple :
+Par défaut, l'orchestrateur utilise la branche `transport-baseline`. S'il est
+lancé depuis un clone Git local de cette branche, il utilise d'abord les
+installateurs et fichiers runtime de ce clone. Cela évite de dépendre de
+téléchargements `raw.githubusercontent.com` pendant une installation depuis un
+clone déjà à jour. Si le clone local est absent ou sur une autre branche, les
+fichiers sont téléchargés en HTTPS avec reprise et nouvelle tentative.
+Pour cibler une autre branche publiée, la sélection doit correspondre à la
+branche du clone et des modules :
 
 ```bash
 LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh --repair
 ```
 
-Le Raspberry Pi doit d'abord avoir la branche ciblée en local. Pour utiliser
-la baseline de transport :
-
-```bash
-git fetch origin
-git switch --track origin/transport-baseline
-LOOPER_PI_SOURCE_BRANCH=transport-baseline bash install-all.sh --repair
-```
-
 L'orchestrateur doit être lancé par le compte utilisateur normal, sans `sudo`.
+Il demande l'authentification `sudo` une fois avant le premier installateur et
+maintient l'autorisation pendant les longues compilations. Lancez-le depuis un
+terminal interactif; si l'authentification échoue, aucune étape ne démarre.
 Il vérifie tous les installateurs avant le début; `--only` permet de lancer un
 module de façon isolée :
 

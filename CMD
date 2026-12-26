@@ -1,38 +1,13 @@
-sudo apt update
-sudo apt full-upgrade -y
-sudo reboot
-
-cd ~/Looper-Pi
-git pull --ff-only
-bash install-all.sh --refresh
-
-cd ~/Looper-Pi
-git pull --ff-only
-bash install-all.sh --repair
-
-
-cd ~/Looper-Pi
-git status --short
-git fetch origin
-git switch --track origin/transport-baseline
-git pull --ff-only
-bash install-all.sh --refresh
-
-cd ~/Looper-Pi
-git status --short
-git fetch origin
-git switch --track origin/transport-baseline
-git pull --ff-only
-bash install-all.sh --repair
-
-cd ~/Looper-Pi
-git fetch origin
-git switch --track origin/transport-baseline
-git pull --ff-only origin transport-baseline
-LOOPER_PI_SOURCE_BRANCH=transport-baseline bash install-all.sh --repair
-
+# Installation initiale sur Raspberry Pi OS Lite
 sudo apt update
 sudo apt install -y git
-git clone --branch transport-baseline --single-branch https://github.com/bevibes-ESP32/Looper-Pi.git
-cd Looper-Pi
-LOOPER_PI_SOURCE_BRANCH=transport-baseline bash install-all.sh
+git clone --branch transport-baseline --single-branch https://github.com/bevibes-ESP32/Looper-Pi.git ~/Looper-Pi
+cd ~/Looper-Pi
+bash install-all.sh
+
+# Mise à jour et réparation d'une installation existante
+cd ~/Looper-Pi
+git fetch origin
+git switch transport-baseline
+git pull --ff-only origin transport-baseline
+bash install-all.sh --repair

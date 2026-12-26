@@ -4,9 +4,13 @@ set -Eeuo pipefail
 readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}"
 readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 export LOOPER_PI_SOURCE_BRANCH="$SOURCE_BRANCH"
+SOURCE_DIR="${LOOPER_PI_SOURCE_DIR-}"
+SOURCE_REVISION="remote"
 readonly CACHE_DIR="${XDG_CACHE_HOME:-${HOME:?HOME must be set}/.cache}/looper-pi-install-all/installers"
 readonly STATE_DIR="${XDG_STATE_HOME:-${HOME:?HOME must be set}/.local/state}/looper-pi-install-all"
 readonly STAGE_FILE="$STATE_DIR/completed-stage"
+readonly CACHE_SOURCE_BRANCH_FILE="$CACHE_DIR/source-branch"
+readonly CACHE_SOURCE_REVISION_FILE="$CACHE_DIR/source-revision"
 readonly INSTALLERS=(
     install-server.sh
     install-audio.sh
@@ -21,6 +25,7 @@ RESET_PROGRESS=false
 REPAIR=false
 ONLY_INSTALLER=""
 TEMP_DIR=""
+SUDO_KEEPALIVE_PID=""
 
 umask 077
 
@@ -45,8 +50,9 @@ Options:
 All installer modules are validated before the first installation stage.
 No reboot is performed automatically.
 
-Set LOOPER_PI_SOURCE_BRANCH to install from another GitHub branch.
-The default is transport-baseline.
+Set LOOPER_PI_SOURCE_BRANCH to select another branch (default:
+transport-baseline). A matching local Git checkout is preferred; otherwise
+installers are downloaded over HTTPS.
 EOF
 }
 
@@ -59,11 +65,64 @@ validate_source_branch() {
 }
 
 cleanup() {
+    if [[ -n "$SUDO_KEEPALIVE_PID" ]]; then
+        kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+        wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    fi
     if [[ -n "$TEMP_DIR" && -d "$TEMP_DIR" ]]; then
         rm -rf -- "$TEMP_DIR"
     fi
 }
 trap cleanup EXIT
+
+configure_source_dir() {
+    local script_dir
+    local repository_root
+    local checked_out_branch
+
+    if [[ -z "$SOURCE_DIR" && "${LOOPER_PI_SOURCE_DIR+x}" != x ]]; then
+        script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+        if command -v git >/dev/null 2>&1; then
+            repository_root="$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || true)"
+            checked_out_branch="$(git -C "$script_dir" branch --show-current 2>/dev/null || true)"
+            if [[ -n "$repository_root" && "$checked_out_branch" == "$SOURCE_BRANCH" ]]; then
+                SOURCE_DIR="$repository_root"
+            fi
+        fi
+    fi
+
+    if [[ -n "$SOURCE_DIR" ]]; then
+        repository_root="$(git -C "$SOURCE_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+        [[ -n "$repository_root" ]] ||
+            fail "LOOPER_PI_SOURCE_DIR is not inside a Git checkout: $SOURCE_DIR"
+        checked_out_branch="$(git -C "$repository_root" branch --show-current 2>/dev/null || true)"
+        [[ "$checked_out_branch" == "$SOURCE_BRANCH" ]] ||
+            fail "Local source checkout is on '$checked_out_branch', but installer source is '$SOURCE_BRANCH'."
+        SOURCE_DIR="$repository_root"
+        SOURCE_REVISION="$(git -C "$repository_root" rev-parse HEAD)-$(sha256sum \
+            "$repository_root"/install-*.sh | sha256sum | awk '{print $1}')"
+        export LOOPER_PI_SOURCE_DIR="$SOURCE_DIR"
+        printf 'Using local installer sources from %s (%s).\n' \
+            "$SOURCE_DIR" "$SOURCE_BRANCH"
+    else
+        unset LOOPER_PI_SOURCE_DIR
+    fi
+}
+
+ensure_sudo_session() {
+    [[ "$EUID" -ne 0 ]] || return 0
+    command -v sudo >/dev/null 2>&1 || fail "sudo is required to install system packages."
+    if ! sudo -v; then
+        fail "Could not authenticate sudo. Run install-all.sh from an interactive terminal and retry."
+    fi
+
+    (
+        while sleep 60; do
+            sudo -n -v || exit
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    SUDO_KEEPALIVE_PID=$!
+}
 
 is_known_installer() {
     local candidate="$1"
@@ -104,6 +163,10 @@ cache_matches_manifest() {
     local installer
 
     [[ -s "$manifest" ]] || return 1
+    [[ -s "$CACHE_SOURCE_BRANCH_FILE" ]] || return 1
+    [[ -s "$CACHE_SOURCE_REVISION_FILE" ]] || return 1
+    [[ "$(<"$CACHE_SOURCE_BRANCH_FILE")" == "$SOURCE_BRANCH" ]] || return 1
+    [[ "$(<"$CACHE_SOURCE_REVISION_FILE")" == "$SOURCE_REVISION" ]] || return 1
     for installer in "$@"; do
         [[ -s "$CACHE_DIR/$installer" ]] || return 1
     done
@@ -116,6 +179,17 @@ cache_matches_manifest() {
 download_file() {
     local url="$1"
     local destination="$2"
+    local relative_path=""
+    local local_file=""
+
+    if [[ -n "$SOURCE_DIR" && "$url" == "$SOURCE_BASE/"* ]]; then
+        relative_path="${url#"$SOURCE_BASE"/}"
+        local_file="$SOURCE_DIR/$relative_path"
+        if [[ -s "$local_file" ]]; then
+            cp -- "$local_file" "$destination"
+            return 0
+        fi
+    fi
 
     if command -v curl >/dev/null 2>&1; then
         curl --fail --location --silent --show-error \
@@ -133,12 +207,16 @@ download_installers() {
     local installer
     local url
     local temp_manifest
+    local temp_source_branch
+    local temp_source_revision
 
     [[ "$SOURCE_BASE" == https://* ]] || fail "Installer source must use HTTPS."
 
     mkdir -p -- "$CACHE_DIR"
     TEMP_DIR="$(mktemp -d "$CACHE_DIR/.download.XXXXXX")"
     temp_manifest="$TEMP_DIR/installers.sha256"
+    temp_source_branch="$TEMP_DIR/source-branch"
+    temp_source_revision="$TEMP_DIR/source-revision"
     : > "$temp_manifest"
 
     for installer in "$@"; do
@@ -154,6 +232,10 @@ download_installers() {
     for installer in "$@"; do
         mv -f -- "$TEMP_DIR/$installer" "$CACHE_DIR/$installer"
     done
+    printf '%s\n' "$SOURCE_BRANCH" > "$temp_source_branch"
+    mv -f -- "$temp_source_branch" "$CACHE_SOURCE_BRANCH_FILE"
+    printf '%s\n' "$SOURCE_REVISION" > "$temp_source_revision"
+    mv -f -- "$temp_source_revision" "$CACHE_SOURCE_REVISION_FILE"
     mv -f -- "$temp_manifest" "$CACHE_DIR/installers.sha256"
     rmdir -- "$TEMP_DIR"
     TEMP_DIR=""
@@ -223,6 +305,7 @@ done
 
 [[ "$EUID" -ne 0 ]] || fail "Run this orchestrator as your regular user, without sudo."
 validate_source_branch
+configure_source_dir
 [[ "$SOURCE_BASE" == https://* ]] || fail "Installer source must use HTTPS."
 command -v bash >/dev/null 2>&1 || fail "bash is required."
 command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required."
@@ -237,6 +320,7 @@ if [[ -n "$ONLY_INSTALLER" ]]; then
     if [[ "$FORCE_REFRESH" == true ]] || ! cache_matches_manifest "$ONLY_INSTALLER"; then
         download_installers "$ONLY_INSTALLER"
     fi
+    ensure_sudo_session
     run_cached_installer "$ONLY_INSTALLER" false
     exit 0
 fi
@@ -267,6 +351,10 @@ if [[ -s "$STAGE_FILE" ]]; then
         fi
     done
     printf 'Resuming after %s\n' "$completed_stage"
+fi
+
+if ((start_index < ${#INSTALLERS[@]})); then
+    ensure_sudo_session
 fi
 
 for ((index = start_index; index < ${#INSTALLERS[@]}; index++)); do

@@ -148,9 +148,11 @@ il doit expliquer les étapes manuelles requises et attendre le choix de
 l'utilisateur. Détecter Raspberry Pi OS et le matériel visés; arrêter avec un
 diagnostic clair si l'environnement n'est pas pris en charge.
 
-`install-all.sh` télécharge les modules depuis GitHub en HTTPS, les valide
-(fichier Bash non vide, shebang et syntaxe), les met en cache et reprend après
-la dernière étape réussie. `--only install-audio.sh` permet d'exécuter
+`install-all.sh` réutilise les modules du clone correspondant à la branche
+demandée, ou les télécharge depuis GitHub en HTTPS si aucun checkout
+correspondant n'est disponible. Il valide les fichiers (non vides, shebang et
+syntaxe Bash), les met en cache et reprend après la dernière étape réussie.
+`--only install-audio.sh` permet d'exécuter
 uniquement cette étape sans marquer les étapes précédentes comme terminées.
 Le mode complet installe les paquets et le configurateur indiqués ci-dessus,
 mais ne signifie pas que les intégrations Hydrogen/SooperLooper ou
@@ -160,11 +162,19 @@ L'option `--repair` retélécharge et valide tous les modules, réinitialise le
 point de reprise seulement après validation, puis relance chaque installateur
 dans l'ordre. Elle ne désinstalle pas les composants au préalable. Si le
 téléchargement échoue, l'ancien point de reprise reste disponible.
-La source distante par défaut est la branche GitHub `transport-baseline`; la
-variable `LOOPER_PI_SOURCE_BRANCH` peut la remplacer par une autre branche
-pour les modules et les runtimes. Pour utiliser une autre branche publiée,
-utilisez par exemple `LOOPER_PI_SOURCE_BRANCH=Looper bash install-all.sh
---repair`.
+La branche par défaut est `transport-baseline`. Quand `install-all.sh` est
+lancé depuis un clone local de cette branche, les modules et runtimes sont
+lus depuis le clone, et le cache est associé à la branche, au commit et à
+l'empreinte des scripts d'installation locaux. Si le
+clone local ne correspond pas à la branche demandée, l'orchestrateur utilise
+les téléchargements HTTPS avec reprise. `LOOPER_PI_SOURCE_BRANCH` permet de
+sélectionner une autre branche, à condition que le clone local soit aussi sur
+cette branche.
+
+L'orchestrateur authentifie `sudo` avant la première étape et renouvelle
+l'autorisation pendant les opérations longues; il doit être lancé depuis un
+terminal interactif. Les installateurs restent exécutés par l'utilisateur
+normal, jamais comme root.
 
 Un module qui a terminé ses changements mais exige une déconnexion/reconnexion
 ou un redémarrage manuel peut renvoyer le code de sortie `75`. L'orchestrateur

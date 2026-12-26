@@ -61,6 +61,17 @@ printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
             encoding="utf-8",
         )
         self.fake_curl.chmod(0o755)
+        self.fake_sudo = self.bin_directory / "sudo"
+        self.fake_sudo.write_text(
+            """#!/usr/bin/env bash
+if [[ "${FAIL_SUDO:-}" == true ]]; then
+    exit 1
+fi
+exit 0
+""",
+            encoding="utf-8",
+        )
+        self.fake_sudo.chmod(0o755)
         self.environment = os.environ.copy()
         self.environment.update(
             {
@@ -71,6 +82,7 @@ printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
                 "TEST_DOWNLOAD_LOG": str(self.download_log),
                 "TEST_URL_LOG": str(self.url_log),
                 "TEST_BRANCH_LOG": str(self.branch_log),
+                "LOOPER_PI_SOURCE_DIR": "",
                 "PATH": os.pathsep.join(
                     (str(self.bin_directory), self.environment["PATH"])
                 ),
@@ -124,6 +136,111 @@ printf '%s\\n' "$name" >> "$TEST_DOWNLOAD_LOG"
             self.branch_log.read_text(encoding="utf-8").splitlines(),
             ["Looper"],
         )
+
+    def test_matching_local_checkout_supplies_installer_without_network(self):
+        source_directory = self.root / "local-source"
+        source_directory.mkdir()
+        local_installer = source_directory / "install-audio.sh"
+        local_installer.write_text(
+            """#!/usr/bin/env bash
+set -Eeuo pipefail
+printf '%s\\n' "$LOOPER_PI_SOURCE_BRANCH" >> "$TEST_BRANCH_LOG"
+printf '%s\\n' 'local-install-audio.sh' >> "$TEST_RUN_LOG"
+""",
+            encoding="utf-8",
+        )
+        local_installer.chmod(0o755)
+        subprocess.run(
+            ["git", "init", "--quiet", "-b", "transport-baseline", str(source_directory)],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(source_directory),
+                "config",
+                "user.email",
+                "test@example.invalid",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(source_directory),
+                "config",
+                "user.name",
+                "Installer Test",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(source_directory), "add", "install-audio.sh"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(source_directory), "commit", "--quiet", "-m", "fixture"],
+            check=True,
+        )
+
+        result = self.run_installer(
+            "--only",
+            "install-audio.sh",
+            LOOPER_PI_SOURCE_DIR=str(source_directory),
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Using local installer sources", result.stdout)
+        self.assertEqual(
+            self.run_log.read_text(encoding="utf-8").splitlines(),
+            ["local-install-audio.sh"],
+        )
+        self.assertEqual(
+            self.branch_log.read_text(encoding="utf-8").splitlines(),
+            ["transport-baseline"],
+        )
+        self.assertFalse(self.url_log.exists())
+
+    def test_cache_is_not_reused_for_a_different_source_branch(self):
+        first_run = self.run_installer(
+            "--only",
+            "install-audio.sh",
+            LOOPER_PI_SOURCE_BRANCH="Looper",
+        )
+        self.assertEqual(first_run.returncode, 0, first_run.stderr)
+
+        second_run = self.run_installer("--only", "install-audio.sh")
+
+        self.assertEqual(second_run.returncode, 0, second_run.stderr)
+        self.assertEqual(
+            self.url_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/Looper/install-audio.sh",
+                "https://raw.githubusercontent.com/"
+                "bevibes-ESP32/Looper-Pi/transport-baseline/install-audio.sh",
+            ],
+        )
+
+    def test_sudo_authentication_failure_stops_before_running_installer(self):
+        result = self.run_installer(
+            "--only",
+            "install-audio.sh",
+            FAIL_SUDO="true",
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not authenticate sudo", result.stderr)
+        self.assertFalse(self.run_log.exists())
+
+    def test_completed_installation_does_not_prompt_for_sudo(self):
+        initial_run = self.run_installer()
+        self.assertEqual(initial_run.returncode, 0, initial_run.stderr)
+
+        completed_run = self.run_installer(FAIL_SUDO="true")
+
+        self.assertEqual(completed_run.returncode, 0, completed_run.stderr)
 
     def test_transport_baseline_is_the_default_source_branch(self):
         result = self.run_installer(
