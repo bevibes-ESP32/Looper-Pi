@@ -36,6 +36,25 @@ class AudioSettingsTests(unittest.TestCase):
   : values=255
 """
 
+    def start_web_server(self, handler=web.AudioWebHandler):
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def secure_post(self, base_url, path, fields, token="valid-token"):
+        return Request(
+            f"{base_url}{path}",
+            data=urlencode(fields).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": f"looper_pi_csrf={token}",
+            },
+        )
+
     def test_parse_capture_source_controls_extracts_enum_items_and_current_value(self):
         controls = audio_settings.parse_capture_source_controls(
             self.CAPTURE_SOURCE_CONTENTS
@@ -302,6 +321,478 @@ class AudioSettingsTests(unittest.TestCase):
             run_audio.configure_software_monitor(process, False, 2, 2)
 
         self.assertEqual(commands, [["jack_lsp", "-c"]])
+
+    def test_software_monitor_endpoint_applies_stereo_and_preserves_other_settings(self):
+        base_url = self.start_web_server()
+        foreign_route = ("other:source", "system:playback_1")
+        state = {foreign_route}
+        settings = valid_settings()
+        stored_settings = dict(settings)
+        commands = []
+        ports = "\n".join(sorted(web.REQUIRED_JACK_STEREO_PORTS))
+
+        def run_jack_command(arguments, timeout=5.0):
+            commands.append(arguments)
+            if arguments == ["jack_lsp"]:
+                return subprocess.CompletedProcess(arguments, 0, stdout=ports, stderr="")
+            command, source, destination = arguments
+            route = (source, destination)
+            if command == "jack_connect":
+                state.add(route)
+            else:
+                state.discard(route)
+            return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+        def load_settings():
+            return dict(stored_settings), None
+
+        def save(settings_to_save):
+            desired_routes = (
+                set(web.DIRECT_MONITOR_ROUTES)
+                if settings_to_save["software_monitor"]
+                else set()
+            )
+            self.assertEqual(state - {foreign_route}, desired_routes)
+            stored_settings.clear()
+            stored_settings.update(settings_to_save)
+            return Path("/tmp/audio.json")
+
+        with (
+            mock.patch.object(web, "run_command", side_effect=run_jack_command),
+            mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
+            mock.patch.object(web, "current_settings", side_effect=load_settings),
+            mock.patch.object(web, "save_settings", side_effect=save) as save_settings,
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            with urlopen(
+                self.secure_post(
+                    base_url, "/software-monitor", {"csrf_token": "valid-token", "enabled": "true"}
+                ),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response), {"enabled": True})
+
+            expected_settings = dict(settings)
+            expected_settings["software_monitor"] = True
+            self.assertEqual(stored_settings, expected_settings)
+            self.assertEqual(
+                state,
+                {
+                    foreign_route,
+                    ("system:capture_1", "system:playback_1"),
+                    ("system:capture_2", "system:playback_2"),
+                },
+            )
+
+            with urlopen(
+                self.secure_post(
+                    base_url, "/software-monitor", {"csrf_token": "valid-token", "enabled": "false"}
+                ),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response), {"enabled": False})
+
+        expected_settings["software_monitor"] = False
+        self.assertEqual(stored_settings, expected_settings)
+        self.assertEqual(state, {foreign_route})
+        self.assertEqual(save_settings.call_count, 2)
+        restart.assert_not_called()
+        self.assertFalse(any(command[0] == "systemctl" for command in commands))
+
+    def test_software_monitor_endpoint_rolls_back_first_or_second_connect_failure(self):
+        base_url = self.start_web_server()
+        ports = "\n".join(sorted(web.REQUIRED_JACK_STEREO_PORTS))
+        for command_to_fail, failed_route, enabled in (
+            ("jack_connect", ("system:capture_1", "system:playback_1"), True),
+            ("jack_connect", ("system:capture_2", "system:playback_2"), True),
+            ("jack_disconnect", ("system:capture_1", "system:playback_1"), False),
+            ("jack_disconnect", ("system:capture_2", "system:playback_2"), False),
+        ):
+            with self.subTest(command=command_to_fail, failed_route=failed_route):
+                settings = valid_settings()
+                settings["software_monitor"] = not enabled
+                initial_state = (
+                    set(web.DIRECT_MONITOR_ROUTES)
+                    if command_to_fail == "jack_disconnect"
+                    else set()
+                )
+                state = set(initial_state)
+                fail_once = [True]
+
+                def run_jack_command(arguments, timeout=5.0):
+                    if arguments == ["jack_lsp"]:
+                        return subprocess.CompletedProcess(arguments, 0, stdout=ports, stderr="")
+                    command, source, destination = arguments
+                    route = (source, destination)
+                    if (
+                        command == command_to_fail
+                        and route == failed_route
+                        and fail_once[0]
+                    ):
+                        fail_once[0] = False
+                        raise web.WebConfigurationError("simulated route failure")
+                    if command == "jack_connect":
+                        state.add(route)
+                    else:
+                        state.discard(route)
+                    return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+                with (
+                    mock.patch.object(web, "run_command", side_effect=run_jack_command),
+                    mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
+                    mock.patch.object(web, "current_settings", return_value=(settings, None)),
+                    mock.patch.object(web, "save_settings") as save,
+                    mock.patch.object(web, "restart_audio_service") as restart,
+                ):
+                    with self.assertRaises(HTTPError) as raised:
+                        urlopen(
+                            self.secure_post(
+                                base_url,
+                                "/software-monitor",
+                                {
+                                    "csrf_token": "valid-token",
+                                    "enabled": str(enabled).lower(),
+                                },
+                            ),
+                            timeout=2,
+                        )
+                    self.assertEqual(raised.exception.code, 503)
+                    self.assertIn(
+                        "simulated route failure",
+                        json.loads(raised.exception.read())["error"],
+                    )
+
+                self.assertEqual(state, initial_state)
+                self.assertEqual(settings["software_monitor"], not enabled)
+                save.assert_not_called()
+                restart.assert_not_called()
+
+    def test_software_monitor_endpoint_rolls_back_when_graph_verification_fails(self):
+        base_url = self.start_web_server()
+        state = set()
+        graph_reads = [0]
+        ports = "\n".join(sorted(web.REQUIRED_JACK_STEREO_PORTS))
+        settings = valid_settings()
+
+        def read_graph():
+            graph_reads[0] += 1
+            if graph_reads[0] == 2:
+                return {("system:capture_1", "system:playback_1")}
+            return set(state)
+
+        def run_jack_command(arguments, timeout=5.0):
+            if arguments == ["jack_lsp"]:
+                return subprocess.CompletedProcess(arguments, 0, stdout=ports, stderr="")
+            command, source, destination = arguments
+            route = (source, destination)
+            if command == "jack_connect":
+                state.add(route)
+            else:
+                state.discard(route)
+            return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(web, "run_command", side_effect=run_jack_command),
+            mock.patch.object(web, "jack_connections", side_effect=read_graph),
+            mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "save_settings") as save,
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.secure_post(
+                        base_url,
+                        "/software-monitor",
+                        {"csrf_token": "valid-token", "enabled": "true"},
+                    ),
+                    timeout=2,
+                )
+
+        self.assertEqual(raised.exception.code, 503)
+        self.assertIn(
+            "graphe JACK ne correspond pas",
+            json.loads(raised.exception.read())["error"],
+        )
+        self.assertEqual(state, set())
+        save.assert_not_called()
+        restart.assert_not_called()
+
+    def test_software_monitor_endpoint_reports_failed_rollback_explicitly(self):
+        base_url = self.start_web_server()
+        state = set()
+        ports = "\n".join(sorted(web.REQUIRED_JACK_STEREO_PORTS))
+        settings = valid_settings()
+        second_connect_failed = [False]
+
+        def run_jack_command(arguments, timeout=5.0):
+            if arguments == ["jack_lsp"]:
+                return subprocess.CompletedProcess(arguments, 0, stdout=ports, stderr="")
+            command, source, destination = arguments
+            route = (source, destination)
+            if command == "jack_connect" and destination == "system:playback_2":
+                second_connect_failed[0] = True
+                raise web.WebConfigurationError("second connection failed")
+            if (
+                command == "jack_disconnect"
+                and destination == "system:playback_1"
+                and second_connect_failed[0]
+            ):
+                raise web.WebConfigurationError("rollback disconnect failed")
+            if command == "jack_connect":
+                state.add(route)
+            else:
+                state.discard(route)
+            return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(web, "run_command", side_effect=run_jack_command),
+            mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
+            mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "save_settings") as save,
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.secure_post(
+                        base_url,
+                        "/software-monitor",
+                        {"csrf_token": "valid-token", "enabled": "true"},
+                    ),
+                    timeout=2,
+                )
+
+        error = json.loads(raised.exception.read())["error"]
+        self.assertEqual(raised.exception.code, 503)
+        self.assertIn("Échec du rollback", error)
+        self.assertIn("rollback disconnect failed", error)
+        self.assertEqual(state, {("system:capture_1", "system:playback_1")})
+        save.assert_not_called()
+
+    def test_software_monitor_endpoint_rolls_back_if_settings_cannot_be_saved(self):
+        base_url = self.start_web_server()
+        state = set()
+        ports = "\n".join(sorted(web.REQUIRED_JACK_STEREO_PORTS))
+        settings = valid_settings()
+        commands = []
+
+        def run_jack_command(arguments, timeout=5.0):
+            commands.append(arguments)
+            if arguments == ["jack_lsp"]:
+                return subprocess.CompletedProcess(arguments, 0, stdout=ports, stderr="")
+            command, source, destination = arguments
+            route = (source, destination)
+            if command == "jack_connect":
+                state.add(route)
+            else:
+                state.discard(route)
+            return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(web, "run_command", side_effect=run_jack_command),
+            mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
+            mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(
+                web, "save_settings", side_effect=audio_settings.AudioSettingsError("disk full")
+            ),
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.secure_post(
+                        base_url,
+                        "/software-monitor",
+                        {"csrf_token": "valid-token", "enabled": "true"},
+                    ),
+                    timeout=2,
+                )
+
+        error = json.loads(raised.exception.read())["error"]
+        self.assertEqual(raised.exception.code, 503)
+        self.assertIn("disk full", error)
+        self.assertIn("connexions JACK initiales ont été restaurées", error)
+        self.assertEqual(state, set())
+        self.assertFalse(settings["software_monitor"])
+        self.assertFalse(any(command[0] == "systemctl" for command in commands))
+        restart.assert_not_called()
+
+    def test_software_monitor_endpoint_requires_csrf_and_strict_boolean(self):
+        base_url = self.start_web_server()
+        settings = valid_settings()
+        with (
+            mock.patch.object(web, "run_command") as run_command,
+            mock.patch.object(web, "jack_connections") as jack_connections,
+            mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "save_settings") as save,
+        ):
+            for fields, token in (
+                ({"csrf_token": "wrong-token", "enabled": "true"}, "valid-token"),
+                ({"csrf_token": "valid-token", "enabled": "yes"}, "valid-token"),
+                ({"csrf_token": "valid-token"}, "valid-token"),
+            ):
+                with self.subTest(fields=fields, token=token):
+                    with self.assertRaises(HTTPError) as raised:
+                        urlopen(
+                            self.secure_post(
+                                base_url,
+                                "/software-monitor",
+                                fields,
+                                token=token,
+                            ),
+                            timeout=2,
+                        )
+                    self.assertEqual(raised.exception.code, 400)
+
+        run_command.assert_not_called()
+        jack_connections.assert_not_called()
+        save.assert_not_called()
+
+    def test_software_monitor_endpoint_waits_for_apply_audio_lock(self):
+        monitor_request_received = threading.Event()
+
+        class TrackingHandler(web.AudioWebHandler):
+            def do_POST(self):
+                if self.path == "/software-monitor":
+                    monitor_request_received.set()
+                super().do_POST()
+
+        base_url = self.start_web_server(TrackingHandler)
+        settings = valid_settings()
+        devices = {
+            "capture_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "label": "USB"}
+            ],
+            "playback_devices": [
+                {"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB", "label": "USB"}
+            ],
+            "capture_sources": {},
+        }
+        ports = "\n".join(sorted(web.REQUIRED_JACK_STEREO_PORTS))
+        state = set()
+        commands = []
+        apply_save_entered = threading.Event()
+        release_apply_save = threading.Event()
+        graph_read = threading.Event()
+        apply_save_count = [0]
+        apply_result = {}
+        monitor_result = {}
+
+        def run_jack_command(arguments, timeout=5.0):
+            commands.append(arguments)
+            if arguments == ["jack_lsp"]:
+                return subprocess.CompletedProcess(arguments, 0, stdout=ports, stderr="")
+            command, source, destination = arguments
+            route = (source, destination)
+            if command == "jack_connect":
+                state.add(route)
+            else:
+                state.discard(route)
+            return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+        def save(settings_to_save):
+            apply_save_count[0] += 1
+            if apply_save_count[0] == 1:
+                apply_save_entered.set()
+                if not release_apply_save.wait(2):
+                    raise AssertionError("timed out waiting to release /apply")
+            return Path("/tmp/audio.json")
+
+        def read_graph():
+            graph_read.set()
+            return set(state)
+
+        apply_request = self.secure_post(
+            base_url,
+            "/apply",
+            {
+                "csrf_token": "valid-token",
+                "audio_card": "USB",
+                "sample_rate": "48000",
+                "buffer_size": "256",
+                "periods": "3",
+                "input_source": "",
+            },
+        )
+        monitor_request = self.secure_post(
+            base_url,
+            "/software-monitor",
+            {"csrf_token": "valid-token", "enabled": "true"},
+        )
+
+        def post_request(request, result):
+            try:
+                with urlopen(request, timeout=3) as response:
+                    result["status"] = response.status
+                    result["body"] = response.read()
+            except Exception as exc:
+                result["error"] = exc
+
+        with (
+            mock.patch.object(web, "discover_audio", return_value=devices),
+            mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(
+                web,
+                "cached_sample_rates",
+                return_value={
+                    "capture_rates": [48000],
+                    "playback_rates": [48000],
+                    "rates": [48000],
+                },
+            ),
+            mock.patch.object(web, "save_settings", side_effect=save),
+            mock.patch.object(web, "apply_capture_source"),
+            mock.patch.object(web, "restart_audio_service") as restart,
+            mock.patch.object(web, "run_command", side_effect=run_jack_command),
+            mock.patch.object(web, "jack_connections", side_effect=read_graph),
+        ):
+            apply_thread = threading.Thread(
+                target=post_request, args=(apply_request, apply_result)
+            )
+            apply_thread.start()
+            self.assertTrue(apply_save_entered.wait(2))
+
+            monitor_thread = threading.Thread(
+                target=post_request, args=(monitor_request, monitor_result)
+            )
+            monitor_thread.start()
+            self.assertTrue(monitor_request_received.wait(2))
+            self.assertFalse(graph_read.wait(0.05))
+            self.assertEqual(commands, [])
+
+            release_apply_save.set()
+            apply_thread.join(3)
+            monitor_thread.join(3)
+
+        self.assertFalse(apply_thread.is_alive())
+        self.assertFalse(monitor_thread.is_alive())
+        self.assertNotIn("error", apply_result)
+        self.assertNotIn("error", monitor_result)
+        self.assertEqual(monitor_result["status"], 200)
+        self.assertEqual(json.loads(monitor_result["body"]), {"enabled": True})
+        self.assertEqual(
+            state,
+            {
+                ("system:capture_1", "system:playback_1"),
+                ("system:capture_2", "system:playback_2"),
+            },
+        )
+        restart.assert_called_once_with()
+
+    def test_software_monitor_checkbox_posts_immediately_and_reports_status(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            valid_settings(),
+            "csrf-token",
+        )
+
+        self.assertIn('id="software-monitor"', page)
+        self.assertIn('id="software-monitor-status" aria-live="polite"', page)
+        self.assertIn('softwareMonitor.addEventListener("change"', page)
+        self.assertIn('fetch("/software-monitor"', page)
+        self.assertIn("Application du monitoring direct…", page)
+        self.assertIn("softwareMonitor.checked = confirmedSoftwareMonitor;", page)
+        self.assertIn(
+            "Attendez la confirmation du monitoring direct avant d’appliquer les autres réglages.",
+            page,
+        )
 
     def test_probe_alsa_sample_rates_uses_channels_and_supported_hardware_rates(self):
         class FakeFunction:

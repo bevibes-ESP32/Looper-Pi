@@ -36,6 +36,7 @@ from audio_settings import (
     settings_path,
     validate_saved_settings,
 )
+from run_audio import jack_connections
 from transport_client import TransportClientError, request_transport
 from transport_protocol import (
     SUPPORTED_METERS,
@@ -69,6 +70,10 @@ DEFAULT_SETTINGS = {
     "software_monitor": False,
     "hardware_monitor_volumes": {},
 }
+DIRECT_MONITOR_ROUTES = (
+    ("system:capture_1", "system:playback_1"),
+    ("system:capture_2", "system:playback_2"),
+)
 
 
 class WebConfigurationError(RuntimeError):
@@ -268,6 +273,97 @@ def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.Comple
         detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
         raise WebConfigurationError(f"{' '.join(arguments)} failed: {detail}")
     return result
+
+
+def direct_monitor_connections() -> set[tuple[str, str]]:
+    try:
+        ports = set(run_command(["jack_lsp"]).stdout.splitlines())
+    except WebConfigurationError as exc:
+        raise WebConfigurationError(f"Impossible de vérifier les ports JACK : {exc}") from exc
+    missing_ports = REQUIRED_JACK_STEREO_PORTS - ports
+    if missing_ports:
+        raise WebConfigurationError(
+            "Les ports JACK stéréo requis sont indisponibles : "
+            + ", ".join(sorted(missing_ports))
+        )
+    try:
+        connections = jack_connections()
+    except RuntimeError as exc:
+        raise WebConfigurationError(f"Impossible de lire le graphe JACK : {exc}") from exc
+    return {
+        route for route in DIRECT_MONITOR_ROUTES if route in connections
+    }
+
+
+def restore_direct_monitor_connections(
+    previous: set[tuple[str, str]],
+) -> None:
+    try:
+        current = direct_monitor_connections()
+    except WebConfigurationError as exc:
+        raise WebConfigurationError(
+            f"Impossible de vérifier l’état JACK pendant le rollback : {exc}"
+        ) from exc
+
+    command_errors = []
+    for source, destination in DIRECT_MONITOR_ROUTES:
+        route = (source, destination)
+        if (route in current) == (route in previous):
+            continue
+        command = "jack_connect" if route in previous else "jack_disconnect"
+        try:
+            run_command([command, source, destination], timeout=3)
+        except WebConfigurationError as exc:
+            command_errors.append(
+                f"Impossible de restaurer {source} vers {destination} : {exc}"
+            )
+
+    try:
+        restored = direct_monitor_connections()
+    except WebConfigurationError as exc:
+        raise WebConfigurationError(
+            f"Impossible de confirmer le rollback des connexions JACK : {exc}"
+        ) from exc
+    if restored != previous:
+        details = f" Détail : {'; '.join(command_errors)}" if command_errors else ""
+        raise WebConfigurationError(
+            "Le rollback JACK n’a pas restauré exactement les connexions "
+            f"Direct Monitoring initiales.{details}"
+        )
+
+
+def set_direct_monitor_routes(enabled: bool) -> set[tuple[str, str]]:
+    previous = direct_monitor_connections()
+    desired = set(DIRECT_MONITOR_ROUTES) if enabled else set()
+    try:
+        for source, destination in DIRECT_MONITOR_ROUTES:
+            route = (source, destination)
+            if (route in previous) == enabled:
+                continue
+            command = "jack_connect" if enabled else "jack_disconnect"
+            try:
+                run_command([command, source, destination], timeout=3)
+            except WebConfigurationError as exc:
+                action = "connecter" if enabled else "déconnecter"
+                raise WebConfigurationError(
+                    f"Impossible de {action} {source} vers {destination} : {exc}"
+                ) from exc
+
+        actual = direct_monitor_connections()
+        if actual != desired:
+            raise WebConfigurationError(
+                "Le graphe JACK ne correspond pas à l’état Direct Monitoring demandé."
+            )
+    except WebConfigurationError as operation_error:
+        try:
+            restore_direct_monitor_connections(previous)
+        except WebConfigurationError as rollback_error:
+            raise WebConfigurationError(
+                f"{operation_error} Échec du rollback des connexions JACK : "
+                f"{rollback_error}"
+            ) from operation_error
+        raise
+    return previous
 
 
 def list_devices(command: str) -> list[dict[str, object]]:
@@ -788,6 +884,9 @@ def sample_rate_detection_script(
     const form = document.querySelector('form[action="/apply"]');
     const audioCard = form.querySelector('[name="audio_card"]');
     const inputSource = form.querySelector('[name="input_source"]');
+    const softwareMonitor = form.querySelector('[name="software_monitor"]');
+    const softwareMonitorStatus = document.getElementById("software-monitor-status");
+    let confirmedSoftwareMonitor = softwareMonitor.checked;
     const sampleRate = form.querySelector('[name="sample_rate"]');
     const bufferSize = form.querySelector('[name="buffer_size"]');
     const periods = form.querySelector('[name="periods"]');
@@ -801,6 +900,40 @@ def sample_rate_detection_script(
     const verifiedOnLoad = __VERIFIED_ON_LOAD__;
     let verifiedKey = verifiedOnLoad === true ? audioCard.value : "";
     let requestId = 0;
+
+    softwareMonitor.addEventListener("change", async () => {
+        const requested = softwareMonitor.checked;
+        softwareMonitor.disabled = true;
+        softwareMonitorStatus.className = "warning";
+        softwareMonitorStatus.textContent = "Application du monitoring direct…";
+        try {
+            const body = new URLSearchParams({
+                csrf_token: csrfToken,
+                enabled: String(requested)
+            });
+            const response = await fetch("/software-monitor", {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Modification du monitoring direct impossible.");
+            if (result.enabled !== requested) {
+                throw new Error("Le serveur n’a pas confirmé l’état demandé.");
+            }
+            confirmedSoftwareMonitor = result.enabled;
+            softwareMonitorStatus.className = "success";
+            softwareMonitorStatus.textContent = requested
+                ? "Monitoring direct activé sans redémarrage."
+                : "Monitoring direct désactivé sans redémarrage.";
+        } catch (error) {
+            softwareMonitor.checked = confirmedSoftwareMonitor;
+            softwareMonitorStatus.className = "error";
+            softwareMonitorStatus.textContent = error.message;
+        } finally {
+            softwareMonitor.disabled = false;
+        }
+    });
 
     function updateInputSources() {
         const previousValue = inputSource.value;
@@ -946,6 +1079,13 @@ def sample_rate_detection_script(
     bufferSize.addEventListener("change", updateTheoreticalLatency);
     periods.addEventListener("change", updateTheoreticalLatency);
     form.addEventListener("submit", event => {
+        if (softwareMonitor.disabled) {
+            event.preventDefault();
+            softwareMonitorStatus.className = "warning";
+            softwareMonitorStatus.textContent =
+                "Attendez la confirmation du monitoring direct avant d’appliquer les autres réglages.";
+            return;
+        }
         if (!verifiedKey || verifiedKey !== currentKey()) {
             event.preventDefault();
             status.className = "warning";
@@ -1450,8 +1590,9 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <small>Estimation par sens : buffer × périodes / fréquence. Elle n’inclut pas les délais propres à l’interface, aux convertisseurs ou aux pilotes. Au redémarrage, JACK est vérifié; en cas d’échec, le journal du service est affiché.</small>
 </fieldset>
 <fieldset><legend>Monitoring direct</legend>
-<label><input type="checkbox" name="software_monitor" {"checked" if settings["software_monitor"] else ""}>
+<label><input type="checkbox" id="software-monitor" name="software_monitor" {"checked" if settings["software_monitor"] else ""}>
 Activer le monitoring direct.</label>
+<small id="software-monitor-status" aria-live="polite">État enregistré; les changements s’appliquent immédiatement.</small>
 <small>Cette case active ou retire les connexions stéréo JACK (avec la latence du buffer). Pour éviter un chemin parallèle sans latence, le service maintient « Monitor Playback Volume » à zéro si la carte l’expose; son niveau initial est conservé dans la configuration, sans être réactivé automatiquement.</small>
 </fieldset>
 <button type="submit">Enregistrer et appliquer maintenant</button>
@@ -1649,6 +1790,61 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
                 return
             self.send_json(200, result)
+            return
+        if path == "/software-monitor":
+            try:
+                form = self.read_secure_form()
+                if set(form) != {"csrf_token", "enabled"}:
+                    raise WebConfigurationError(
+                        "La requête Direct Monitoring contient des champs inattendus."
+                    )
+                enabled_value = field(form, "enabled")
+                if enabled_value not in {"true", "false"}:
+                    raise WebConfigurationError(
+                        "L’état du monitoring direct doit être true ou false."
+                    )
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+
+            enabled = enabled_value == "true"
+            operation_error: str | None = None
+            with AUDIO_OPERATION_LOCK:
+                try:
+                    settings, settings_error = current_settings()
+                    if settings_error:
+                        raise WebConfigurationError(settings_error)
+                    if not settings["capture_device"] or not settings["playback_device"]:
+                        raise WebConfigurationError(
+                            "Configurez d’abord les périphériques audio avant de modifier "
+                            "le monitoring direct."
+                        )
+
+                    previous_connections = set_direct_monitor_routes(enabled)
+                    updated_settings = dict(settings)
+                    updated_settings["software_monitor"] = enabled
+                    try:
+                        save_settings(updated_settings)
+                    except (AudioSettingsError, OSError, WebConfigurationError) as exc:
+                        try:
+                            restore_direct_monitor_connections(previous_connections)
+                        except WebConfigurationError as rollback_error:
+                            raise WebConfigurationError(
+                                f"Échec de sauvegarde de la configuration : {exc} "
+                                "Le rollback JACK a également échoué : "
+                                f"{rollback_error}"
+                            ) from exc
+                        raise WebConfigurationError(
+                            f"Échec de sauvegarde de la configuration : {exc} "
+                            "Les connexions JACK initiales ont été restaurées."
+                        ) from exc
+                except (AudioSettingsError, OSError, WebConfigurationError) as exc:
+                    operation_error = str(exc)
+
+            if operation_error is not None:
+                self.send_json(503, {"error": operation_error})
+                return
+            self.send_json(200, {"enabled": enabled})
             return
         if path == "/jack/restart":
             try:
