@@ -467,6 +467,51 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertIn('detectButton.addEventListener("click", detectSampleRates);', page)
         self.assertIn("Aucun sondage n'est lancé automatiquement", page)
         self.assertNotIn('detectSampleRates();\n    });', page)
+        self.assertIn("const verifiedOnLoad = false;", page)
+        self.assertIn("applyButton.disabled = !verifiedKey || verifiedKey !== currentKey();", page)
+
+    def test_expired_cache_refuses_apply_without_automatic_probe(self):
+        devices = {
+            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "capture_sources": {},
+        }
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        request = Request(
+            f"{base_url}/apply",
+            data=urlencode({
+                "csrf_token": "valid-token",
+                "audio_card": "USB",
+                "sample_rate": "48000",
+                "buffer_size": "256",
+                "periods": "3",
+                "input_source": "",
+            }).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "looper_pi_csrf=valid-token",
+            },
+        )
+
+        with (
+            mock.patch.object(web, "discover_audio", return_value=devices),
+            mock.patch.object(web, "current_settings", return_value=(valid_settings(), None)),
+            mock.patch.object(web, "cached_sample_rates", return_value=None),
+            mock.patch.object(web, "detect_common_sample_rates") as probe,
+            mock.patch.object(web, "save_settings") as save,
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(request, timeout=2)
+
+        self.assertEqual(raised.exception.code, 400)
+        probe.assert_not_called()
+        save.assert_not_called()
 
     def test_probe_error_still_attempts_to_restore_jack(self):
         with (
@@ -532,7 +577,7 @@ class WebConfigurationTests(unittest.TestCase):
             mock.patch.object(web, "current_settings", return_value=(valid_settings(), None)),
             mock.patch.object(
                 web,
-                "detect_common_sample_rates",
+                "cached_sample_rates",
                 return_value={"capture_rates": [48000], "playback_rates": [48000], "rates": [48000]},
             ),
             mock.patch.object(web, "save_settings", side_effect=web.WebConfigurationError("disk full")),
@@ -757,7 +802,7 @@ class WebConfigurationTests(unittest.TestCase):
             mock.patch.object(web, "current_settings", return_value=(settings, None)),
             mock.patch.object(
                 web,
-                "detect_common_sample_rates",
+                "cached_sample_rates",
                 return_value={
                     "capture_rates": [48000],
                     "playback_rates": [48000],
@@ -767,6 +812,7 @@ class WebConfigurationTests(unittest.TestCase):
             mock.patch.object(web, "save_settings", return_value="/tmp/audio.json"),
             mock.patch.object(web, "apply_capture_source"),
             mock.patch.object(web, "restart_audio_service") as restart,
+            mock.patch.object(web, "detect_common_sample_rates") as probe,
         ):
             with urlopen(request, timeout=2) as response:
                 self.assertEqual(response.status, 200)
@@ -779,6 +825,7 @@ class WebConfigurationTests(unittest.TestCase):
                 pass
 
         restart.assert_called_once_with()
+        probe.assert_not_called()
 
     def test_xrun_counter_counts_jack_log_entries_and_resets(self):
         counter = web.XrunCounter()

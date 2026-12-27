@@ -1477,12 +1477,17 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                     devices,
                     previous_settings["hardware_monitor_volumes"],
                 )
-                rate_result = detect_common_sample_rates(
+                rate_result = cached_sample_rates(
                     str(settings["capture_device"]),
                     str(settings["playback_device"]),
                     int(settings["input_channels"]),
                     int(settings["output_channels"]),
                 )
+                if rate_result is None:
+                    raise WebConfigurationError(
+                        "Les fréquences n’ont pas été vérifiées ou la vérification est expirée. "
+                        "Lancez une détection explicite avant d’appliquer les réglages."
+                    )
                 available_sample_rates = rate_result["rates"]
                 if settings["sample_rate"] not in available_sample_rates:
                     capture_rates = ", ".join(str(rate) for rate in rate_result["capture_rates"])
