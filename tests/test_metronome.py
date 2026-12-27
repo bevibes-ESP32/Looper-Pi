@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "audio"))
 
 import metronome
+import transport_coordinator
 
 
 SAMPLE_DIRECTORY = ROOT / "assets" / "Metronome"
@@ -31,12 +32,26 @@ class FakeBuffer(list):
 
 
 class FakeClient:
-    def __init__(self):
-        self.samplerate = 48000
+    def __init__(self, samplerate=48000):
+        self.samplerate = samplerate
         self.ports = {}
         self.connections = []
         self.outports = SimpleNamespace(register=self.register_port)
         self.process_callback = None
+        self.activated = False
+        self.connect_failure = None
+
+    def set_shutdown_callback(self, _callback):
+        pass
+
+    def activate(self):
+        self.activated = True
+
+    def deactivate(self, **_kwargs):
+        self.activated = False
+
+    def close(self, **_kwargs):
+        pass
 
     def register_port(self, name):
         port = FakePort(f"LooperPiTransport:{name}")
@@ -47,6 +62,8 @@ class FakeClient:
         self.process_callback = callback
 
     def connect(self, source, destination):
+        if self.connect_failure is not None:
+            raise self.connect_failure
         self.connections.append((source, destination))
 
     def disconnect(self, source, destination):
@@ -59,7 +76,25 @@ class FakeJack:
 
     ROLLING = 1
     STOPPED = 0
+    STARTING = 2
+    NETSTARTING = 3
     POSITION_BBT = 16
+
+    @classmethod
+    def Client(cls, *_args, **_kwargs):
+        cls.client = FakeClient(samplerate=44100)
+        return cls.client
+
+
+class FakeTransportAPI:
+    def set_timebase_callback(self, *_args, **_kwargs):
+        return True
+
+    def release_timebase(self):
+        pass
+
+    def query(self):
+        return FakeJack.STOPPED, make_position()
 
 
 def make_position(**overrides):
@@ -68,10 +103,12 @@ def make_position(**overrides):
         "unique_2": 1,
         "valid": FakeJack.POSITION_BBT,
         "frame_rate": 48000,
+        "frame": 0,
         "bar": 1,
         "beat": 1,
         "tick": 0,
         "beats_per_bar": 4.0,
+        "beat_type": 4.0,
         "ticks_per_beat": 1920.0,
         "beats_per_minute": 120.0,
     }
@@ -80,6 +117,67 @@ def make_position(**overrides):
 
 
 class MetronomeScheduleTests(unittest.TestCase):
+    def test_coordinator_initializes_ready_player_at_jack_sample_rate(self):
+        coordinator = transport_coordinator.TransportCoordinator()
+        api = FakeTransportAPI()
+        with mock.patch.object(
+            transport_coordinator, "JackTransportAPI", return_value=api
+        ):
+            coordinator.connect(FakeJack)
+
+        self.assertTrue(FakeJack.client.activated)
+        self.assertTrue(coordinator.metronome_player.ready)
+        self.assertEqual(coordinator.metronome_player.sample_rate, 44100)
+        self.assertIn("Ableton", coordinator.metronome_player.sounds)
+        coordinator.disconnect()
+        self.assertFalse(FakeJack.client.activated)
+
+    def test_player_initialization_failure_is_returned_as_status_error(self):
+        coordinator = transport_coordinator.TransportCoordinator()
+        with (
+            mock.patch.object(
+                transport_coordinator, "JackTransportAPI",
+                return_value=FakeTransportAPI(),
+            ),
+            mock.patch.object(
+                transport_coordinator,
+                "MetronomePlayer",
+                side_effect=RuntimeError("sortie JACK introuvable"),
+            ),
+        ):
+            coordinator.connect(FakeJack)
+
+        status = coordinator.status()
+        self.assertFalse(status["metronome"]["available"])
+        self.assertIn("sortie JACK introuvable", status["metronome"]["error"])
+        coordinator.disconnect()
+
+    def test_unavailable_rate_and_output_connection_keep_player_disabled_with_error(self):
+        no_sample_client = FakeClient(samplerate=22050)
+        no_sample_player = metronome.MetronomePlayer(
+            no_sample_client,
+            SimpleNamespace(query=mock.Mock()),
+            FakeJack,
+            directory=SAMPLE_DIRECTORY,
+        )
+        self.assertTrue(no_sample_player.connect_outputs())
+        self.assertFalse(no_sample_player.ready)
+        self.assertIn("22050 Hz", no_sample_player.status()["error"])
+        with self.assertRaises(RuntimeError):
+            no_sample_player.set_enabled(True)
+
+        failed_client = FakeClient()
+        failed_client.connect_failure = FakeJack.JackError("sortie introuvable")
+        failed_player = metronome.MetronomePlayer(
+            failed_client,
+            SimpleNamespace(query=mock.Mock()),
+            FakeJack,
+            directory=SAMPLE_DIRECTORY,
+        )
+        self.assertFalse(failed_player.connect_outputs())
+        self.assertFalse(failed_player.ready)
+        self.assertIn("sortie introuvable", failed_player.status()["error"])
+
     def test_clicks_follow_bbt_and_accent_each_measure_first_beat(self):
         first_beat = make_position()
         second_beat = make_position(beat=2)
@@ -177,6 +275,8 @@ class MetronomeScheduleTests(unittest.TestCase):
             client, api, FakeJack, directory=SAMPLE_DIRECTORY
         )
         self.assertTrue(player.connect_outputs())
+        self.assertTrue(player.ready)
+        self.assertEqual(player.sample_rate, 48000)
         self.assertEqual(
             client.connections,
             [
@@ -203,6 +303,27 @@ class MetronomeScheduleTests(unittest.TestCase):
         self.assertFalse(any(client.ports["metronome_L"].buffer[144:256]))
         self.assertTrue(player.enabled is False)
         self.assertEqual(api.query.call_count, 3)
+
+    def test_selecting_sound_loads_new_samples_and_updates_status(self):
+        player = metronome.MetronomePlayer(
+            FakeClient(), SimpleNamespace(query=mock.Mock()), FakeJack,
+            directory=SAMPLE_DIRECTORY,
+        )
+        original = player._samples.regular.left
+
+        player.select_sound("Cubase")
+
+        self.assertEqual(player.status()["sound"], "Cubase")
+        self.assertEqual(player.sample_rate, 48000)
+        self.assertIsNot(player._samples.regular.left, original)
+        self.assertEqual(
+            list(player._samples.regular.left),
+            list(
+                metronome.load_sound_pair(
+                    SAMPLE_DIRECTORY, "Cubase", 48000
+                ).regular.left
+            ),
+        )
 
     def test_stop_releases_current_sample_and_then_outputs_silence(self):
         client = FakeClient()

@@ -214,8 +214,13 @@ main() {
     systemctl --user daemon-reload
     systemctl --user enable looper-pi-transport.service
     if systemctl --user is-active --quiet looper-pi-audio.service; then
-        systemctl --user start looper-pi-transport.service
-        printf 'Requested transport-service startup without restarting JACK audio.\n'
+        if systemctl --user is-active --quiet looper-pi-transport.service; then
+            systemctl --user restart looper-pi-transport.service
+            printf 'Refreshed the transport service without restarting JACK audio.\n'
+        else
+            systemctl --user start looper-pi-transport.service
+            printf 'Started the transport service without restarting JACK audio.\n'
+        fi
     else
         printf 'Transport service will start when the JACK audio service starts.\n'
     fi

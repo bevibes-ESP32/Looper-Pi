@@ -25,6 +25,8 @@ transport à la frame zéro avant de démarrer; Stop arrête le transport sans
 arrêter JACK ni les services audio. Tempo et signature peuvent être modifiés
 pendant la lecture et prennent effet à la mesure suivante; à l'arrêt ils sont
 appliqués immédiatement. Le tempo est par défaut 120 BPM et la signature 4/4.
+Lorsqu'une réinstallation actualise le runtime transport, seul le service
+transport est relancé s'il était actif; JACK audio n'est pas redémarré.
 Les signatures proposées sont 2/4, 3/4, 4/4, 5/4, 6/8, 7/8, 9/8 et 12/8. La
 timeline affiche deux subdivisions par temps JACK. Pour un dénominateur autre
 que 4, le BPM correspond à l'unité de note indiquée par le dénominateur (par

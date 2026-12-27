@@ -942,12 +942,19 @@ def transport_control_script(csrf_token: str) -> str:
     let metronomeAvailable = false;
     let metronomeBusy = false;
 
-    function renderMetronome(result) {
+    function renderMetronome(
+        result,
+        unavailableMessage = "Le service transport n'a pas publié l'état du métronome."
+    ) {
         if (!result || !Array.isArray(result.sounds)) {
             metronomeAvailable = false;
+            metronomeEnabled = false;
+            metronomeButton.classList.remove("active");
+            metronomeButton.setAttribute("aria-pressed", "false");
+            metronomeButton.setAttribute("aria-label", "Activer le métronome");
             metronomeButton.disabled = true;
             metronomeSound.disabled = true;
-            metronomeStatus.textContent = "Indisponible";
+            metronomeStatus.textContent = unavailableMessage;
             return;
         }
         const choices = result.sounds;
@@ -1034,8 +1041,8 @@ def transport_control_script(csrf_token: str) -> str:
             }
             nextDelay = result.running ? 100 : 1000;
         } catch (error) {
-            renderMetronome(null);
             const errorText = String(error.message || error);
+            renderMetronome(null, errorText);
 
             const isTransient =
                 errorText.startsWith("Connexion JACK impossible") ||

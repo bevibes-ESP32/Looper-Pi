@@ -226,6 +226,7 @@ class TransportCoordinator:
         self.metronome_player: MetronomePlayer | None = None
         self.metronome_enabled = False
         self.metronome_sound = DEFAULT_SOUND
+        self.metronome_error = ""
         self.shutdown_event = threading.Event()
         self.last_error = "Connexion à JACK en attente."
         self._active_timebase = False
@@ -237,6 +238,7 @@ class TransportCoordinator:
             client.set_shutdown_callback(self._jack_shutdown)
             transport_api = JackTransportAPI(jack_module, client)
             metronome_player = None
+            metronome_error = ""
             try:
                 metronome_player = MetronomePlayer(
                     client,
@@ -250,7 +252,8 @@ class TransportCoordinator:
                 ValueError,
                 jack_module.JackError,
             ) as exc:
-                print(f"Métronome JACK indisponible : {exc}", flush=True)
+                metronome_error = f"Initialisation du métronome impossible : {exc}"
+                print(metronome_error, flush=True)
             client.activate()
             clock = TransportClock(jack_module, settings)
             is_master = transport_api.set_timebase_callback(
@@ -281,6 +284,7 @@ class TransportCoordinator:
         self.clock = clock
         self.jack_module = jack_module
         self.metronome_player = metronome_player
+        self.metronome_error = metronome_error
         self.shutdown_event.clear()
         self.last_error = ""
         self._active_timebase = True
@@ -461,7 +465,8 @@ class TransportCoordinator:
                     "sound": self.metronome_sound,
                     "sounds": [],
                     "sample_rate": None,
-                    "error": "Le client JACK du métronome est indisponible.",
+                    "error": self.metronome_error
+                    or "Le client JACK du métronome est indisponible.",
                 }
             ),
         }

@@ -390,6 +390,8 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('id="transport-timeline"', page)
         self.assertIn('id="metronome-toggle"', page)
         self.assertIn('id="metronome-sound"', page)
+        self.assertIn("result.metronome", page)
+        self.assertIn("Le service transport n'a pas publié l'état du métronome.", page)
         self.assertIn('fetch("/transport/status"', page)
         self.assertIn('<script nonce="token">', page)
 
@@ -435,41 +437,81 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(json.load(raised.exception)["error"], "JACK indisponible")
 
     def test_metronome_route_dispatches_without_restarting_jack(self):
-        request = Request(
-            f"{self.base_url}/transport/metronome",
-            data=urlencode(
-                {
-                    "csrf_token": "valid-token",
-                    "enabled": "true",
+        def post(enabled, sound):
+            return Request(
+                f"{self.base_url}/transport/metronome",
+                data=urlencode(
+                    {
+                        "csrf_token": "valid-token",
+                        "enabled": enabled,
+                        "sound": sound,
+                    }
+                ).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=valid-token",
+                },
+            )
+
+        responses = [
+            {
+                "ok": True,
+                "metronome": {
+                    "available": True,
+                    "enabled": True,
                     "sound": "Ableton",
-                }
-            ).encode(),
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Cookie": "looper_pi_csrf=valid-token",
+                    "sounds": ["Ableton", "Cubase"],
+                },
             },
-        )
+            {
+                "ok": True,
+                "metronome": {
+                    "available": True,
+                    "enabled": True,
+                    "sound": "Cubase",
+                    "sounds": ["Ableton", "Cubase"],
+                },
+            },
+            {
+                "ok": True,
+                "metronome": {
+                    "available": True,
+                    "enabled": False,
+                    "sound": "Cubase",
+                    "sounds": ["Ableton", "Cubase"],
+                },
+            },
+        ]
         with (
             mock.patch.object(
                 web,
                 "request_transport",
-                return_value={
-                    "ok": True,
-                    "metronome": {
-                        "available": True,
-                        "enabled": True,
-                        "sound": "Ableton",
-                        "sounds": ["Ableton"],
-                    },
-                },
+                side_effect=responses,
             ) as transport_request,
             mock.patch.object(web, "restart_audio_service") as restart,
-            urlopen(request, timeout=2) as response,
         ):
-            self.assertEqual(response.status, 200)
+            for enabled, sound in (
+                ("true", "Ableton"),
+                ("true", "Cubase"),
+                ("false", "Cubase"),
+            ):
+                with urlopen(post(enabled, sound), timeout=2) as response:
+                    result = json.load(response)
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(
+                        result["metronome"]["sound"], sound
+                    )
+                    self.assertEqual(
+                        result["metronome"]["enabled"], enabled == "true"
+                    )
 
-        transport_request.assert_called_once_with(
-            "set_metronome", enabled=True, sound="Ableton"
+        self.assertEqual(
+            transport_request.call_args_list,
+            [
+                mock.call("set_metronome", enabled=True, sound="Ableton"),
+                mock.call("set_metronome", enabled=True, sound="Cubase"),
+                mock.call("set_metronome", enabled=False, sound="Cubase"),
+            ],
         )
         restart.assert_not_called()
 
