@@ -25,6 +25,7 @@ from transport_protocol import (
     validate_meter,
     validate_tempo,
 )
+from callback_timing import CallbackTiming
 from jack_transport_api import JackTransportAPI
 from metronome import DEFAULT_SOUND, MetronomePlayer
 
@@ -224,6 +225,7 @@ class TransportCoordinator:
         self.transport_api: JackTransportAPI | None = None
         self.jack_module: Any | None = None
         self.metronome_player: MetronomePlayer | None = None
+        self.callback_timing = CallbackTiming()
         self.metronome_enabled = False
         self.metronome_sound = DEFAULT_SOUND
         self.metronome_error = ""
@@ -245,6 +247,7 @@ class TransportCoordinator:
                     transport_api,
                     jack_module,
                     sound=self.metronome_sound,
+                    callback_timing=self.callback_timing,
                 )
             except (
                 OSError,
@@ -257,7 +260,8 @@ class TransportCoordinator:
             client.activate()
             clock = TransportClock(jack_module, settings)
             is_master = transport_api.set_timebase_callback(
-                clock.timebase_callback, conditional=True
+                self.callback_timing.wrap_timebase(clock.timebase_callback),
+                conditional=True,
             )
             if not is_master:
                 raise TransportUnavailable(
@@ -469,6 +473,7 @@ class TransportCoordinator:
                     or "Le client JACK du métronome est indisponible.",
                 }
             ),
+            "callback_timing": self.callback_timing.snapshot(),
         }
         if pending:
             result["pending"] = {
@@ -552,6 +557,14 @@ def serve(stop_event: threading.Event) -> int:
 
     path = transport_socket_path()
     coordinator = TransportCoordinator()
+    timing_signal = getattr(signal, "SIGUSR1", None)
+    if timing_signal is None:
+        print("Mesure des callbacks indisponible : SIGUSR1 absent.", flush=True)
+    else:
+        try:
+            signal.signal(timing_signal, coordinator.callback_timing.handle_signal)
+        except ValueError as exc:
+            print(f"Mesure des callbacks indisponible : {exc}", flush=True)
     last_connect_attempt = 0.0
     last_logged_error = ""
     server = prepare_socket(path)

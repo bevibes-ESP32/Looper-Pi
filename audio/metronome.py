@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from callback_timing import CallbackTiming
+
 _STAT_CALLBACKS = 0
 _STAT_ROLLING_CALLBACKS = 1
 _STAT_INVALID_BBT = 2
@@ -232,6 +234,7 @@ class MetronomePlayer:
         jack_module: Any,
         sound: str = DEFAULT_SOUND,
         directory: Path | None = None,
+        callback_timing: CallbackTiming | None = None,
     ) -> None:
         self.client = client
         self.transport_api = transport_api
@@ -256,7 +259,10 @@ class MetronomePlayer:
 
         self.left_port = client.outports.register(OUTPUT_PORTS[0])
         self.right_port = client.outports.register(OUTPUT_PORTS[1])
-        client.set_process_callback(self.process)
+        process_callback = self.process
+        if callback_timing is not None:
+            process_callback = callback_timing.wrap_audio(process_callback)
+        client.set_process_callback(process_callback)
         try:
             self._samples = (
                 load_sound_pair(self.directory, self.sound, self.sample_rate)

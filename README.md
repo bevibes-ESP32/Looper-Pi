@@ -50,6 +50,22 @@ JACK. Seuls les presets disponibles à la fréquence JACK active sont proposés.
 Le callback audio Python et les sons doivent être testés pour les XRUN sur le
 Pi et l'interface audio cible.
 
+Une mesure diagnostic facultative des callbacks est disponible dans
+`GET /transport/status`, sous `callback_timing`. Elle est désactivée par
+défaut. Sur le Pi, envoyer `SIGUSR1` au PID principal de
+`looper-pi-transport.service` démarre la capture; répéter la commande l'arrête :
+
+```bash
+kill -USR1 "$(systemctl --user show --property=MainPID --value looper-pi-transport.service)"
+```
+
+La capture préalloue les échantillons pour environ six minutes à 44,1 kHz /
+64 frames et ne calcule les statistiques qu'après son arrêt. Si
+`dropped_samples` est non nul, la capture est incomplète. Les percentiles ont
+une résolution de 1 µs et indiquent explicitement un dépassement de la plage
+de l'histogramme. La durée mesurée commence à l'entrée du callback Python et
+n'inclut donc pas une éventuelle attente préalable du GIL.
+
 SooperLooper est installé depuis APT lorsqu'un paquet est disponible. Si la
 distribution n'en fournit pas, l'installeur construit le paquet Debian
 SooperLooper 1.7.8 depuis ses sources épinglées et vérifiées par SHA-256, avec
