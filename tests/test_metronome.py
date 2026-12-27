@@ -41,11 +41,15 @@ class FakeClient:
         self.process_callback = None
         self.activated = False
         self.connect_failure = None
+        self.xrun_callback = None
+        self.xrun_callback_error = None
+        self.lifecycle_events = []
 
     def set_shutdown_callback(self, _callback):
         pass
 
     def activate(self):
+        self.lifecycle_events.append("activate")
         self.activated = True
 
     def deactivate(self, **_kwargs):
@@ -61,6 +65,12 @@ class FakeClient:
 
     def set_process_callback(self, callback):
         self.process_callback = callback
+
+    def set_xrun_callback(self, callback):
+        self.lifecycle_events.append("set_xrun_callback")
+        if self.xrun_callback_error is not None:
+            raise self.xrun_callback_error
+        self.xrun_callback = callback
 
     def connect(self, source, destination):
         if self.connect_failure is not None:
@@ -148,11 +158,59 @@ class MetronomeScheduleTests(unittest.TestCase):
             coordinator.connect(FakeJack)
 
         self.assertTrue(FakeJack.client.activated)
+        self.assertLess(
+            FakeJack.client.lifecycle_events.index("set_xrun_callback"),
+            FakeJack.client.lifecycle_events.index("activate"),
+        )
+        self.assertTrue(coordinator.status()["xrun_callback_available"])
         self.assertTrue(coordinator.metronome_player.ready)
         self.assertEqual(coordinator.metronome_player.sample_rate, 44100)
         self.assertIn("Ableton", coordinator.metronome_player.sounds)
+        FakeJack.client.xrun_callback(125.5)
+        FakeJack.client.xrun_callback(240.25)
+        status = coordinator.status()
+        self.assertEqual(status["xrun_count"], 2)
+        self.assertEqual(status["last_xrun_delay_us"], 240.25)
         coordinator.disconnect()
         self.assertFalse(FakeJack.client.activated)
+
+    def test_xrun_callback_unavailability_is_reported_without_stopping_transport(self):
+        coordinator = transport_coordinator.TransportCoordinator()
+        with (
+            mock.patch.object(
+                transport_coordinator,
+                "JackTransportAPI",
+                return_value=FakeTransportAPI(),
+            ),
+            mock.patch.object(FakeClient, "set_xrun_callback", None),
+        ):
+            coordinator.connect(FakeJack)
+
+        status = coordinator.status()
+        self.assertTrue(FakeJack.client.activated)
+        self.assertFalse(status["xrun_callback_available"])
+        self.assertIn("set_xrun_callback", status["xrun_callback_error"])
+        coordinator.disconnect()
+
+    def test_xrun_callback_registration_failure_is_not_reported_available(self):
+        coordinator = transport_coordinator.TransportCoordinator()
+        FakeJack.client = FakeClient(samplerate=44100)
+        FakeJack.client.xrun_callback_error = FakeJack.JackError("registration failed")
+        with (
+            mock.patch.object(
+                transport_coordinator,
+                "JackTransportAPI",
+                return_value=FakeTransportAPI(),
+            ),
+            mock.patch.object(FakeJack, "Client", return_value=FakeJack.client),
+        ):
+            coordinator.connect(FakeJack)
+
+        status = coordinator.status()
+        self.assertTrue(FakeJack.client.activated)
+        self.assertFalse(status["xrun_callback_available"])
+        self.assertIn("registration failed", status["xrun_callback_error"])
+        coordinator.disconnect()
 
     def test_player_initialization_failure_is_returned_as_status_error(self):
         coordinator = transport_coordinator.TransportCoordinator()

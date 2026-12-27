@@ -805,8 +805,10 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertNotIn('value="16"', page)
         self.assertNotIn('value="32"', page)
         self.assertIn('id="xrun-count"', page)
+        self.assertIn('id="xrun-journal-count"', page)
         self.assertIn('fetch("/xruns"', page)
         self.assertIn('fetch("/xruns/reset"', page)
+        self.assertIn("Notifications XRUN natives JACK actives", page)
         self.assertIn("}, 5000);", page)
 
     def test_apply_redirects_to_get_so_refresh_does_not_repeat_jack_restart(self):
@@ -911,9 +913,21 @@ class WebConfigurationTests(unittest.TestCase):
         )
 
     def test_xrun_endpoints_report_count_and_require_csrf_for_reset(self):
-        counter = web.XrunCounter()
-        counter.consume_line("ALSA XRun wait_status = 1")
-        with mock.patch.object(web, "XRUN_COUNTER", counter):
+        journal_counter = web.XrunCounter()
+        journal_counter.consume_line("ALSA XRun wait_status = 1")
+        display_counter = web.XrunDisplayCounter()
+        transport_status = {
+            "xrun_count": 7,
+            "last_xrun_delay_us": 125.5,
+            "xrun_callback_available": True,
+        }
+        with (
+            mock.patch.object(web, "XRUN_COUNTER", journal_counter),
+            mock.patch.object(web, "XRUN_DISPLAY_COUNTER", display_counter),
+            mock.patch.object(
+                web, "request_transport", return_value=transport_status
+            ) as request_transport,
+        ):
             server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -923,7 +937,12 @@ class WebConfigurationTests(unittest.TestCase):
 
             base_url = f"http://127.0.0.1:{server.server_port}"
             with urlopen(f"{base_url}/xruns", timeout=2) as response:
-                self.assertEqual(json.load(response)["count"], 1)
+                result = json.load(response)
+                self.assertEqual(result["count"], 7)
+                self.assertEqual(result["native_count"], 7)
+                self.assertEqual(result["last_xrun_delay_us"], 125.5)
+                self.assertTrue(result["xrun_callback_available"])
+                self.assertEqual(result["journal_count"], 1)
 
             request = Request(
                 f"{base_url}/xruns/reset",
@@ -934,7 +953,9 @@ class WebConfigurationTests(unittest.TestCase):
                 },
             )
             with urlopen(request, timeout=2) as response:
-                self.assertEqual(json.load(response)["count"], 0)
+                result = json.load(response)
+                self.assertEqual(result["count"], 0)
+                self.assertEqual(result["native_count"], 7)
 
             invalid_request = Request(
                 f"{base_url}/xruns/reset",
@@ -947,6 +968,28 @@ class WebConfigurationTests(unittest.TestCase):
             with self.assertRaises(HTTPError) as raised:
                 urlopen(invalid_request, timeout=2)
             self.assertEqual(raised.exception.code, 400)
+            with urlopen(f"{base_url}/xruns", timeout=2) as response:
+                result = json.load(response)
+                self.assertEqual(result["count"], 0)
+                self.assertEqual(result["native_count"], 7)
+            self.assertEqual(
+                [call.args[0] for call in request_transport.call_args_list],
+                ["status", "status", "status"],
+            )
+
+    def test_xrun_endpoint_does_not_report_native_count_when_callback_unavailable(self):
+        response = web.xrun_response(
+            {
+                "xrun_count": 12,
+                "xrun_callback_available": False,
+                "xrun_callback_error": "callback unavailable",
+            }
+        )
+
+        self.assertEqual(response["status"], "unavailable")
+        self.assertIsNone(response["count"])
+        self.assertFalse(response["xrun_callback_available"])
+        self.assertEqual(response["error"], "callback unavailable")
 
     def test_supported_buffer_sizes_are_selectable_and_low_values_are_rejected(self):
         devices = {

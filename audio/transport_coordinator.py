@@ -242,12 +242,37 @@ class TransportCoordinator:
         self.shutdown_event = threading.Event()
         self.last_error = "Connexion à JACK en attente."
         self._active_timebase = False
+        self._xrun_lock = threading.Lock()
+        self._xrun_state: tuple[int, float | None] = (0, None)
+        self._xrun_callback_available = False
+        self._xrun_callback_error = ""
 
     def connect(self, jack_module: Any) -> None:
         settings = load_settings(self.settings_path)
         client = jack_module.Client("LooperPiTransport", no_start_server=True)
         try:
             client.set_shutdown_callback(self._jack_shutdown)
+            xrun_callback = getattr(client, "set_xrun_callback", None)
+            xrun_callback_error = ""
+            if callable(xrun_callback):
+                try:
+                    xrun_callback(self._record_xrun)
+                    xrun_callback_available = True
+                except (RuntimeError, TypeError, jack_module.JackError) as exc:
+                    xrun_callback_available = False
+                    xrun_callback_error = (
+                        f"Enregistrement du callback XRUN JACK impossible : {exc}"
+                    )
+            else:
+                xrun_callback_available = False
+                xrun_callback_error = (
+                    "Le binding JACK ne fournit pas set_xrun_callback."
+                )
+            with self._xrun_lock:
+                self._xrun_callback_available = xrun_callback_available
+                self._xrun_callback_error = xrun_callback_error
+            if xrun_callback_error:
+                print(f"Transport JACK : {xrun_callback_error}", flush=True)
             transport_api = JackTransportAPI(jack_module, client)
             metronome_player = None
             metronome_error = ""
@@ -303,6 +328,21 @@ class TransportCoordinator:
         self.last_error = ""
         self._active_timebase = True
         print("Transport JACK connecté; maître timebase actif.", flush=True)
+
+    def _record_xrun(self, delayed_usecs: float) -> None:
+        # python-jack-client serializes these notifications on its event thread.
+        count, _last_delay_us = self._xrun_state
+        self._xrun_state = (count + 1, delayed_usecs)
+
+    def _xrun_snapshot(self) -> tuple[int, float | None, bool, str]:
+        count, last_delay_us = self._xrun_state
+        with self._xrun_lock:
+            return (
+                count,
+                last_delay_us,
+                self._xrun_callback_available,
+                self._xrun_callback_error,
+            )
 
     def disconnect(self) -> None:
         client = self.client
@@ -453,6 +493,12 @@ class TransportCoordinator:
         }
         state_name = state_names.get(state, "unknown")
         pending = clock.pending_settings
+        (
+            xrun_count,
+            last_xrun_delay_us,
+            xrun_callback_available,
+            xrun_callback_error,
+        ) = self._xrun_snapshot()
         result: dict[str, object] = {
             "state": state_name,
             "running": state
@@ -484,7 +530,12 @@ class TransportCoordinator:
                 }
             ),
             "callback_timing": self.callback_timing.snapshot(),
+            "xrun_count": xrun_count,
+            "last_xrun_delay_us": last_xrun_delay_us,
+            "xrun_callback_available": xrun_callback_available,
         }
+        if xrun_callback_error:
+            result["xrun_callback_error"] = xrun_callback_error
         if pending:
             result["pending"] = {
                 "tempo": pending.settings.tempo,

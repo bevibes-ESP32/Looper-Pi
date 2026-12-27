@@ -41,13 +41,13 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   matérielle ni l'aller-retour. Après application ou redémarrage manuel, le
   configurateur vérifie les ports stéréo et affiche le journal du service en
   cas d'échec. La stabilité reste à tester sur l'appareil cible.
-- La page affiche un compteur réinitialisable des messages XRUN suivis en
-  direct dans le journal utilisateur de `looper-pi-audio.service`. Le suivi
-  attend les nouvelles entrées du journal sans client JACK ni interrogation
-  périodique; le navigateur actualise le compteur toutes les 5 secondes quand
-  la page est visible. Le total est en mémoire, commence au démarrage du service
-  web et n'est pas conservé si ce service redémarre. Les messages exacts et
-  l'accès au journal restent à confirmer sur le Raspberry Pi.
+- La page affiche le compteur cumulatif des notifications XRUN natives reçues
+  par le client JACK du service transport. La remise à zéro de l'interface est
+  visuelle et ne modifie pas ce compteur. Le suivi des mentions XRUN dans le
+  journal utilisateur de `looper-pi-audio.service` reste un diagnostic séparé
+  et n'est pas additionné au compteur natif. Le compteur natif est en mémoire
+  pendant l'exécution du service transport; le journal, le binding et les
+  notifications restent à vérifier sur le Raspberry Pi.
 - Les fréquences normalisées sont testées via ALSA en stéréo sur la carte
   commune sélectionnée; seules les fréquences acceptées par capture et lecture
   sont proposées. La sonde suspend brièvement JACK lorsqu'il tourne et le

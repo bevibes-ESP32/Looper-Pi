@@ -220,6 +220,42 @@ class TransportProtocolTests(unittest.TestCase):
         self.assertEqual(result["subdivisions"], 8)
         self.assertAlmostEqual(result["progress"], 0.375)
         self.assertTrue(result["running"])
+        self.assertEqual(result["xrun_count"], 0)
+        self.assertIsNone(result["last_xrun_delay_us"])
+        self.assertFalse(result["xrun_callback_available"])
+
+    def test_xrun_count_and_last_delay_are_read_coherently_from_another_thread(self):
+        coordinator = transport_coordinator.TransportCoordinator()
+        expected_count = 2000
+        finished = threading.Event()
+        invalid_snapshots = []
+
+        def send_notifications():
+            for notification_index in range(expected_count):
+                coordinator._record_xrun(float(notification_index))
+
+        def read_snapshots():
+            while not finished.is_set():
+                count, delay_us, _available, _error = coordinator._xrun_snapshot()
+                if not 0 <= count <= expected_count:
+                    invalid_snapshots.append(count)
+                if count == 0 and delay_us is not None:
+                    invalid_snapshots.append((count, delay_us))
+                elif count > 0 and delay_us != float(count - 1):
+                    invalid_snapshots.append((count, delay_us))
+
+        reader = threading.Thread(target=read_snapshots)
+        writer = threading.Thread(target=send_notifications)
+        reader.start()
+        writer.start()
+        writer.join()
+        finished.set()
+        reader.join()
+
+        count, delay_us, _available, _error = coordinator._xrun_snapshot()
+        self.assertEqual(count, expected_count)
+        self.assertIsInstance(delay_us, float)
+        self.assertEqual(invalid_snapshots, [])
 
     def test_transport_query_retries_inconsistent_jack_snapshots(self):
         inconsistent = make_position()

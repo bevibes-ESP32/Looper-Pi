@@ -181,6 +181,78 @@ class XrunCounter:
 XRUN_COUNTER = XrunCounter()
 
 
+class XrunDisplayCounter:
+    def __init__(self) -> None:
+        self._baseline = 0
+        self._last_native_count: int | None = None
+        self._lock = threading.Lock()
+
+    def count_since_reset(self, native_count: int) -> int:
+        with self._lock:
+            if (
+                self._last_native_count is not None
+                and native_count < self._last_native_count
+            ):
+                self._baseline = 0
+            self._last_native_count = native_count
+            return max(0, native_count - self._baseline)
+
+    def reset(self, native_count: int) -> int:
+        with self._lock:
+            self._last_native_count = native_count
+            self._baseline = native_count
+            return 0
+
+
+XRUN_DISPLAY_COUNTER = XrunDisplayCounter()
+XRUN_STATUS_LOCK = threading.Lock()
+
+
+def xrun_response(
+    transport_status: dict[str, object],
+    reset_visual: bool = False,
+) -> dict[str, object]:
+    journal = XRUN_COUNTER.snapshot()
+    native_count = transport_status.get("xrun_count")
+    callback_available = (
+        transport_status.get("xrun_callback_available") is True
+        and type(native_count) is int
+        and native_count >= 0
+    )
+    response: dict[str, object] = {
+        "count": None,
+        "status": "unavailable",
+        "xrun_callback_available": callback_available,
+        "last_xrun_delay_us": None,
+        "journal_count": journal["count"],
+        "journal_status": journal["status"],
+        "journal_error": journal["error"],
+    }
+    if not callback_available:
+        response["error"] = transport_status.get("xrun_callback_error") or (
+            "Les notifications XRUN natives JACK sont indisponibles."
+        )
+        return response
+
+    assert isinstance(native_count, int)
+    response.update(
+        {
+            "count": (
+                XRUN_DISPLAY_COUNTER.reset(native_count)
+                if reset_visual
+                else XRUN_DISPLAY_COUNTER.count_since_reset(native_count)
+            ),
+            "status": "active",
+            "xrun_callback_available": True,
+            "native_count": native_count,
+            "last_xrun_delay_us": transport_status.get(
+                "last_xrun_delay_us"
+            ),
+        }
+    )
+    return response
+
+
 def run_command(arguments: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -622,6 +694,7 @@ def sample_rate_detection_script(
 (() => {
     const xrunCount = document.getElementById("xrun-count");
     const xrunStatus = document.getElementById("xrun-status");
+    const xrunJournalCount = document.getElementById("xrun-journal-count");
     const xrunReset = document.getElementById("xrun-reset");
     const jackStatus = document.getElementById("jack-status");
     const jackActionStatus = document.getElementById("jack-action-status");
@@ -632,11 +705,16 @@ def sample_rate_detection_script(
         try {
             const response = await fetch("/xruns", {cache: "no-store"});
             const result = await response.json();
+            if (Number.isInteger(result.journal_count)) {
+                xrunJournalCount.textContent = new Intl.NumberFormat("fr-FR").format(result.journal_count);
+            } else {
+                xrunJournalCount.textContent = "—";
+            }
             if (!response.ok) throw new Error(result.error || "Lecture du compteur impossible.");
             if (result.status === "active") {
                 xrunCount.textContent = new Intl.NumberFormat("fr-FR").format(result.count);
                 xrunStatus.className = "success";
-                xrunStatus.textContent = "Suivi du journal JACK actif";
+                xrunStatus.textContent = "Notifications XRUN natives JACK actives";
                 xrunReset.disabled = false;
             } else {
                 xrunCount.textContent = "—";
@@ -665,7 +743,7 @@ def sample_rate_detection_script(
             if (!response.ok) throw new Error(result.error || "Réinitialisation impossible.");
             xrunCount.textContent = "0";
             xrunStatus.className = "success";
-            xrunStatus.textContent = "Compteur réinitialisé";
+            xrunStatus.textContent = "Affichage réinitialisé";
         } catch (error) {
             xrunStatus.className = "error";
             xrunStatus.textContent = error.message;
@@ -1345,7 +1423,7 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
 <span id="xrun-status" class="warning">Compteur en démarrage</span>
 <button id="xrun-reset" type="button" disabled>Réinitialiser</button>
-<small>Messages du journal JACK depuis le démarrage du web ou la dernière réinitialisation.</small>
+<small>Journal audio : <span id="xrun-journal-count">—</span> mention(s) XRUN (diagnostic uniquement, non additionné au compteur natif).</small>
 </section>
 <p>État du moteur JACK : <strong id="jack-status">{html.escape(service_status)}</strong></p>
 <button id="jack-restart" type="button">Redémarrer JACK</button>
@@ -1465,7 +1543,21 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
             return
         if path == "/xruns":
-            self.send_json(200, XRUN_COUNTER.snapshot())
+            with XRUN_STATUS_LOCK:
+                try:
+                    transport_status = request_transport("status")
+                except TransportClientError as exc:
+                    status_code = 503
+                    result = xrun_response(
+                        {
+                            "xrun_callback_available": False,
+                            "xrun_callback_error": str(exc),
+                        }
+                    )
+                else:
+                    status_code = 200
+                    result = xrun_response(transport_status)
+            self.send_json(status_code, result)
             return
         if path == "/health":
             body = b'{"ok":true}\n'
@@ -1578,7 +1670,23 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
                 self.send_json(400, {"error": str(exc)})
                 return
-            self.send_json(200, XRUN_COUNTER.reset())
+            with XRUN_STATUS_LOCK:
+                try:
+                    transport_status = request_transport("status")
+                except TransportClientError as exc:
+                    status_code = 503
+                    result = xrun_response(
+                        {
+                            "xrun_callback_available": False,
+                            "xrun_callback_error": str(exc),
+                        }
+                    )
+                else:
+                    result = xrun_response(transport_status, reset_visual=True)
+                    status_code = (
+                        200 if result["status"] == "active" else 503
+                    )
+            self.send_json(status_code, result)
             return
         if path == "/sample-rates":
             self.do_sample_rate_probe()
