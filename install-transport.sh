@@ -197,6 +197,10 @@ main() {
         missing+=(python3-jack-client)
     fi
 
+    if [[ "$(dpkg-query -W -f='${Status}' python3-numpy 2>/dev/null || true)" != "install ok installed" ]]; then
+        missing+=(python3-numpy)
+    fi
+
     if ((${#missing[@]})); then
         if [[ "$apt_updated" != true ]]; then
             as_root apt-get update
@@ -208,6 +212,8 @@ main() {
     fi
     command -v jack_transport >/dev/null 2>&1 ||
         fail "The installed JACK packages did not provide jack_transport. No substitute command was used."
+    /usr/bin/python3 -c 'import numpy' ||
+        fail "NumPy is not importable by /usr/bin/python3, the transport service interpreter."
 
     printf 'Installed jack_transport at %s.\n' "$(command -v jack_transport)"
     install_transport_runtime "$user" "$user_group" "$user_home"
