@@ -6,9 +6,9 @@ Hydrogen, MIDI Python et un configurateur audio web sur le réseau local.
 
 ## État actuel
 
-Les installateurs, la page de configuration audio, les commandes de base du
-transport JACK et les contrôles web de SooperLooper sont implémentés. Les
-paquets disponibles sont vérifiés après installation et les scripts peuvent
+Les installateurs, la page de configuration audio et les commandes de base du
+transport JACK sont implémentés. La page ne contient plus de contrôles SooperLooper.
+Les paquets disponibles sont vérifiés après installation et les scripts peuvent
 être relancés. **L'ensemble n'a pas encore été validé sur le Raspberry Pi ni
 avec l'interface audio réelle.** Le Drummer, ses services et mappings restent
 à implémenter après vérification des interfaces MIDI d'Hydrogen sur la cible.
@@ -45,15 +45,8 @@ distribution n'en fournit pas, l'installeur construit le paquet Debian
 SooperLooper 1.7.8 depuis ses sources épinglées et vérifiées par SHA-256, avec
 un seul job de compilation pour limiter la mémoire consommée. Le build adapte
 les callbacks OSC du moteur, de `slconsole` et de l'interface graphique à
-`liblo` 0.32+ (Trixie). Le service utilisateur démarre quatre loops stéréo
-après détection des ports JACK stéréo (il ne lance pas SooperLooper tant que
-JACK n'est pas prêt), puis connecte les ports communs à la capture et à la lecture
-système. La page affiche leur état OSC, permet Rec, Play/reprise, Overdub,
-Mute et Effacer, et règle le volume et le panoramique par loop. Play reprend
-une loop muette en lecture continue; Effacer utilise `undo_all`, la commande
-SooperLooper disponible. Cette interface ne démarre, n'arrête ni ne synchronise
-le transport JACK. Le service, les connexions audio et les réponses OSC restent
-à vérifier sur le Pi.
+`liblo` 0.32+ (Trixie). Aucun runner Python ou contrôle SooperLooper n'est
+déployé par l'interface web.
 
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés
@@ -69,9 +62,9 @@ de dépendance :
 | `install-server.sh` | Vérifie Raspberry Pi OS Lite, Pi 4 et 2 Go; installe les prérequis communs |
 | `install-audio.sh` | JACK2, permissions temps réel ciblées, runtime et unité audio utilisateur |
 | `install-transport.sh` | Installe `jack_transport`, le maître timebase et son service utilisateur |
-| `install-looper.sh` | Installe SooperLooper depuis APT ou compile le paquet Debian épinglé; installe le service des quatre loops |
+| `install-looper.sh` | Installe SooperLooper depuis APT ou compile le paquet Debian épinglé |
 | `install-drummer.sh` | Hydrogen, ses données, `mido` et `python-rtmidi` |
-| `install-web.sh` | Configurateur audio/transport/SooperLooper sur le port 80, service système non-root et Avahi |
+| `install-web.sh` | Configurateur audio/transport sur le port 80, service système non-root et Avahi |
 | `install-all.sh` | Téléchargement, validation, cache, reprise et orchestration |
 
 Sur le Raspberry Pi :
