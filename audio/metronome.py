@@ -421,7 +421,7 @@ class MetronomePlayer:
                 self._voices.clear()
             if callback_has_click:
                 self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
-            self._clip_buffers(left, right, frame_count)
+                self._clip_buffers(left, right, frame_count)
             return
 
         if self._release_remaining:
@@ -453,7 +453,7 @@ class MetronomePlayer:
 
         if callback_has_click:
             self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
-        self._clip_buffers(left, right, frame_count)
+            self._clip_buffers(left, right, frame_count)
 
     @staticmethod
     def _clip_buffers(left: Any, right: Any, frame_count: int) -> None:

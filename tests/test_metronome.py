@@ -393,6 +393,116 @@ class MetronomeScheduleTests(unittest.TestCase):
         self.assertEqual(diagnostics["callbacks_with_click"], 2)
         self.assertEqual(diagnostics["clicks_written"], 1)
 
+    def test_silent_block_skips_clipping(self):
+        player = self.make_enabled_player(
+            [(FakeJack.STOPPED, make_position())]
+        )
+
+        with mock.patch.object(player, "_clip_buffers") as clip_buffers:
+            player.process(64)
+
+        clip_buffers.assert_not_called()
+        self.assertEqual(player.left_port.buffer, [0.0] * 64)
+        self.assertEqual(player.right_port.buffer, [0.0] * 64)
+
+    def test_new_voice_triggers_clipping(self):
+        player = self.make_enabled_player(
+            [(FakeJack.ROLLING, make_position())]
+        )
+        sample = SimpleNamespace(left=(0.25, 0.5), right=(0.25, 0.5))
+        player._samples = SimpleNamespace(regular=sample, accent=sample)
+
+        with mock.patch.object(player, "_clip_buffers") as clip_buffers:
+            player.process(1)
+
+        clip_buffers.assert_called_once_with(
+            player.left_port.buffer, player.right_port.buffer, 1
+        )
+        self.assertEqual(player.left_port.buffer, [0.25])
+        self.assertEqual(player.right_port.buffer, [0.25])
+
+    def test_continuing_voice_triggers_clipping(self):
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, make_position()),
+                (FakeJack.ROLLING, make_position(tick=1)),
+            ]
+        )
+        sample = SimpleNamespace(
+            left=(0.25, 0.5, 0.75),
+            right=(0.25, 0.5, 0.75),
+        )
+        player._samples = SimpleNamespace(regular=sample, accent=sample)
+        player.process(1)
+
+        with mock.patch.object(player, "_clip_buffers") as clip_buffers:
+            player.process(1)
+
+        clip_buffers.assert_called_once_with(
+            player.left_port.buffer, player.right_port.buffer, 1
+        )
+        self.assertEqual(player.left_port.buffer, [0.5])
+        self.assertEqual(player.right_port.buffer, [0.5])
+
+    def test_release_queue_triggers_clipping_while_writing_samples(self):
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, make_position()),
+                (FakeJack.ROLLING, make_position(tick=1)),
+            ]
+        )
+        sample = SimpleNamespace(
+            left=(0.25, 0.5, 0.75),
+            right=(0.25, 0.5, 0.75),
+        )
+        player._samples = SimpleNamespace(regular=sample, accent=sample)
+        player.process(1)
+        player.set_enabled(False)
+
+        with mock.patch.object(player, "_clip_buffers") as clip_buffers:
+            player.process(1)
+
+        clip_buffers.assert_called_once_with(
+            player.left_port.buffer, player.right_port.buffer, 1
+        )
+        self.assertEqual(player.left_port.buffer, [0.5])
+        self.assertEqual(player.right_port.buffer, [0.5])
+
+    def test_finished_voice_skips_clipping_on_following_silent_block(self):
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, make_position()),
+                (FakeJack.ROLLING, make_position(tick=1)),
+                (FakeJack.ROLLING, make_position(tick=2)),
+            ]
+        )
+        sample = SimpleNamespace(left=(0.25, 0.5), right=(0.25, 0.5))
+        player._samples = SimpleNamespace(regular=sample, accent=sample)
+
+        with mock.patch.object(player, "_clip_buffers") as clip_buffers:
+            player.process(1)
+            player.process(1)
+            player.process(1)
+
+        self.assertEqual(clip_buffers.call_count, 2)
+        self.assertEqual(player.left_port.buffer, [0.0])
+        self.assertEqual(player.right_port.buffer, [0.0])
+
+    def test_written_samples_remain_clamped(self):
+        player = self.make_enabled_player(
+            [(FakeJack.ROLLING, make_position())]
+        )
+        sample = SimpleNamespace(
+            left=(1.5, -1.5),
+            right=(-2.0, 2.0),
+        )
+        player._samples = SimpleNamespace(regular=sample, accent=sample)
+
+        player.process(2)
+
+        self.assertEqual(player.left_port.buffer, [1.0, -1.0])
+        self.assertEqual(player.right_port.buffer, [-1.0, 1.0])
+
     def test_click_release_after_transport_stop_counts_buffer_only(self):
         player = self.make_enabled_player(
             [
@@ -401,12 +511,14 @@ class MetronomeScheduleTests(unittest.TestCase):
             ]
         )
 
-        player.process(1)
-        player.process(1)
+        with mock.patch.object(player, "_clip_buffers") as clip_buffers:
+            player.process(1)
+            player.process(1)
 
         diagnostics = player.status()["diagnostics"]
         self.assertEqual(diagnostics["callbacks_with_click"], 2)
         self.assertEqual(diagnostics["clicks_written"], 1)
+        self.assertEqual(clip_buffers.call_count, 2)
 
     def test_callback_without_click_or_voice_does_not_increment_click_counters(self):
         player = self.make_enabled_player(
