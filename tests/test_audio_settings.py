@@ -456,6 +456,167 @@ class AudioSettingsTests(unittest.TestCase):
 
 
 class WebConfigurationTests(unittest.TestCase):
+    def test_load_and_card_change_never_trigger_detection_calls(self):
+        devices = {
+            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "capture_sources": {},
+        }
+        page = web.render_page(devices, valid_settings(), "csrf-token")
+
+        self.assertIn('detectButton.addEventListener("click", detectSampleRates);', page)
+        self.assertIn("Aucun sondage n'est lancé automatiquement", page)
+        self.assertNotIn('detectSampleRates();\n    });', page)
+
+    def test_probe_error_still_attempts_to_restore_jack(self):
+        with (
+            mock.patch.object(web, "SAMPLE_RATE_CACHE", {}),
+            mock.patch.object(
+                web.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
+            ),
+            mock.patch.object(web, "run_command") as run,
+            mock.patch.object(
+                web,
+                "probe_alsa_sample_rates",
+                side_effect=audio_settings.AudioSettingsError("ALSA probe failed"),
+            ),
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            with self.assertRaises(web.WebConfigurationError):
+                web.detect_common_sample_rates(
+                    "hw:CARD=USB,DEV=0",
+                    "hw:CARD=USB,DEV=0",
+                    2,
+                    2,
+                )
+
+        self.assertTrue(
+            any(call.args[0] == ["systemctl", "--user", "stop", "looper-pi-audio.service"]
+                for call in run.call_args_list)
+        )
+        restart.assert_called_once_with()
+
+    def test_apply_error_releases_the_audio_lock(self):
+        devices = {
+            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "capture_sources": {},
+        }
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        request = Request(
+            f"{base_url}/apply",
+            data=urlencode({
+                "csrf_token": "valid-token",
+                "audio_card": "USB",
+                "sample_rate": "48000",
+                "buffer_size": "256",
+                "periods": "3",
+                "input_source": "",
+            }).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "looper_pi_csrf=valid-token",
+            },
+        )
+
+        with (
+            mock.patch.object(web, "discover_audio", return_value=devices),
+            mock.patch.object(web, "current_settings", return_value=(valid_settings(), None)),
+            mock.patch.object(
+                web,
+                "detect_common_sample_rates",
+                return_value={"capture_rates": [48000], "playback_rates": [48000], "rates": [48000]},
+            ),
+            mock.patch.object(web, "save_settings", side_effect=web.WebConfigurationError("disk full")),
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(request, timeout=2)
+
+        self.assertEqual(raised.exception.code, 400)
+        acquired = False
+        for _ in range(20):
+            acquired = web.AUDIO_OPERATION_LOCK.acquire(blocking=False)
+            if acquired:
+                break
+            threading.Event().wait(0.01)
+        self.assertTrue(acquired)
+        if acquired:
+            web.AUDIO_OPERATION_LOCK.release()
+
+    def test_transport_play_is_not_blocked_by_the_audio_lock(self):
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        request = Request(
+            f"{base_url}/transport/play",
+            data=urlencode({"csrf_token": "valid-token"}).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "looper_pi_csrf=valid-token",
+            },
+        )
+
+        with (
+            web.AUDIO_OPERATION_LOCK,
+            mock.patch.object(web, "request_transport", return_value={"status": "playing"}),
+        ):
+            with urlopen(request, timeout=2) as response:
+                self.assertEqual(json.load(response), {"status": "playing"})
+
+    def test_concurrent_audio_probe_waits_for_the_audio_lock(self):
+        entered = threading.Event()
+        release_probe = threading.Event()
+
+        def probe(*args):
+            entered.set()
+            release_probe.wait(2)
+            return [48000]
+
+        worker_result = {}
+        def worker():
+            try:
+                worker_result["result"] = web.detect_common_sample_rates(
+                    "hw:CARD=USB,DEV=0",
+                    "hw:CARD=USB,DEV=0",
+                    2,
+                    2,
+                )
+            except BaseException as exc:
+                worker_result["error"] = exc
+
+        with (
+            mock.patch.object(web, "SAMPLE_RATE_CACHE", {}),
+            mock.patch.object(
+                web.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["systemctl"], 3, stdout="", stderr=""),
+            ),
+            mock.patch.object(web, "probe_alsa_sample_rates", side_effect=probe),
+        ):
+            with web.AUDIO_OPERATION_LOCK:
+                thread = threading.Thread(target=worker)
+                thread.start()
+                entered.wait(0.15)
+                self.assertFalse(entered.is_set())
+
+            release_probe.set()
+            thread.join(2)
+
+        self.assertFalse(thread.is_alive())
+        self.assertIn("result", worker_result)
+
     def test_sample_rate_detection_probes_both_devices_and_returns_common_rates(self):
         subprocess_results = [
             subprocess.CompletedProcess(["systemctl"], 0, stdout="", stderr=""),
@@ -529,6 +690,9 @@ class WebConfigurationTests(unittest.TestCase):
 
         self.assertIn('fetch("/sample-rates"', page)
         self.assertIn('audioCard.addEventListener("change"', page)
+        self.assertIn('detectButton.addEventListener("click", detectSampleRates);', page)
+        self.assertNotIn('detectSampleRates();\n    });', page)
+        self.assertIn("Aucun sondage n'est lancé automatiquement", page)
         self.assertIn("Instrument (Guitar In)", page)
         self.assertIn("Line In", page)
         self.assertIn('name="audio_card"', page)

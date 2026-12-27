@@ -49,7 +49,7 @@ WEB_PORT = 80
 JACK_READY_TIMEOUT = 15.0
 JACK_READY_POLL_INTERVAL = 0.25
 SAMPLE_RATE_CACHE_TTL = 300.0
-AUDIO_PROBE_LOCK = threading.Lock()
+AUDIO_OPERATION_LOCK = threading.RLock()
 SAMPLE_RATE_CACHE: dict[
     tuple[str, str, int, int],
     tuple[float, dict[str, tuple[int, ...]]],
@@ -474,7 +474,7 @@ def cached_sample_rates(
     key = sample_rate_cache_key(
         capture_device, playback_device, input_channels, output_channels
     )
-    with AUDIO_PROBE_LOCK:
+    with AUDIO_OPERATION_LOCK:
         cached = SAMPLE_RATE_CACHE.get(key)
         if cached is None:
             return None
@@ -494,7 +494,7 @@ def detect_common_sample_rates(
     key = sample_rate_cache_key(
         capture_device, playback_device, input_channels, output_channels
     )
-    with AUDIO_PROBE_LOCK:
+    with AUDIO_OPERATION_LOCK:
         cached = SAMPLE_RATE_CACHE.get(key)
         if cached is not None:
             timestamp, stored_rates = cached
@@ -615,6 +615,7 @@ def sample_rate_detection_script(
     csrf_token: str,
     audio_cards_by_id: dict[str, dict[str, str]],
     capture_sources_by_card: dict[str, list[dict[str, object]]],
+    verified_on_load: bool,
 ) -> str:
     script = """<script>
 (() => {
@@ -712,11 +713,13 @@ def sample_rate_detection_script(
     const bufferSize = form.querySelector('[name="buffer_size"]');
     const periods = form.querySelector('[name="periods"]');
     const status = document.getElementById("sample-rate-status");
+    const detectButton = document.getElementById("detect-sample-rates");
     const latency = document.getElementById("theoretical-latency");
     const applyButton = form.querySelector('button[type="submit"]');
     const controls = [audioCard];
     const audioCardsById = __AUDIO_CARDS__;
     const captureSourcesByCard = __CAPTURE_SOURCES__;
+    const verifiedOnLoad = __VERIFIED_ON_LOAD__;
     let verifiedKey = "";
     let requestId = 0;
 
@@ -851,8 +854,14 @@ def sample_rate_detection_script(
     }
 
     audioCard.addEventListener("change", () => {
+        verifiedKey = "";
         updateInputSources();
-        detectSampleRates();
+        sampleRate.disabled = true;
+        applyButton.disabled = true;
+        status.className = "warning";
+        status.textContent =
+            "Carte audio modifiée. Détectez explicitement les fréquences compatibles.";
+        updateTheoreticalLatency();
     });
     sampleRate.addEventListener("change", updateTheoreticalLatency);
     bufferSize.addEventListener("change", updateTheoreticalLatency);
@@ -860,21 +869,32 @@ def sample_rate_detection_script(
     form.addEventListener("submit", event => {
         if (!verifiedKey || verifiedKey !== currentKey()) {
             event.preventDefault();
-            detectSampleRates();
+            status.className = "warning";
+            status.textContent =
+                "Détectez explicitement les fréquences compatibles avant d’appliquer les réglages.";
         }
     });
+    detectButton.addEventListener("click", detectSampleRates);
 
-    if (audioCard.value) {
-        updateInputSources();
-        detectSampleRates();
-    } else {
-        updateInputSources();
+    updateInputSources();
+    if (audioCard.value && sampleRate.options.length > 0) {
+        verifiedKey = currentKey();
+        sampleRate.disabled = false;
+        applyButton.disabled = false;
+        status.className = "success";
+        status.textContent = "Fréquences enregistrées disponibles; aucun nouveau sondage requis.";
+    } else if (!audioCard.value) {
         sampleRate.disabled = true;
         applyButton.disabled = true;
         status.className = "warning";
         status.textContent = "Sélectionnez une carte audio compatible pour détecter ses fréquences.";
-        updateTheoreticalLatency();
+    } else {
+        sampleRate.disabled = true;
+        applyButton.disabled = true;
+        status.className = "warning";
+        status.textContent = "Détectez explicitement les fréquences compatibles avant d’appliquer les réglages.";
     }
+    updateTheoreticalLatency();
 })();
 </script>"""
     audio_cards_json = json.dumps(audio_cards_by_id).replace("<", "\\u003c")
@@ -883,6 +903,8 @@ def sample_rate_detection_script(
         "__AUDIO_CARDS__", audio_cards_json
     ).replace(
         "__CAPTURE_SOURCES__", source_json
+    ).replace(
+        "__VERIFIED_ON_LOAD__", json.dumps(verified_on_load)
     ).replace(
         "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
     )
@@ -1243,7 +1265,9 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <fieldset><legend>JACK et latence</legend>
 <div class="row"><div><label>Fréquence</label>{number_select("sample_rate", tuple(sample_rates), settings["sample_rate"], {rate: f"{rate:,}".replace(",", " ") + " Hz" for rate in sample_rates})}</div>
 <div><label>Taille du buffer (frames)</label>{number_select("buffer_size", tuple(sorted(SUPPORTED_BUFFER_SIZES)), settings["buffer_size"])}</div></div>
-<p id="sample-rate-status" class="warning" aria-live="polite"></p>
+<p id="sample-rate-status" class="warning" aria-live="polite">Aucun sondage n'est lancé automatiquement.</p>
+<button id="detect-sample-rates" type="button">Détecter les fréquences compatibles</button>
+<small>La détection peut arrêter brièvement JACK, sonder les deux périphériques, puis relancer JACK.</small>
 <label>Périodes par buffer</label>{number_select("periods", (2, 3), settings["periods"])}
 <p>Latence estimée du buffer par sens : <strong id="theoretical-latency" aria-live="polite">{initial_latency_text}</strong> ms</p>
 <small>Estimation par sens : buffer × périodes / fréquence. Elle n’inclut pas les délais propres à l’interface, aux convertisseurs ou aux pilotes. Au redémarrage, JACK est vérifié; en cas d’échec, le journal du service est affiché.</small>
@@ -1257,7 +1281,10 @@ Activer le monitoring direct.</label>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
 {sample_rate_detection_script(
-    csrf_token, audio_cards_by_id, capture_sources_by_card
+    csrf_token,
+    audio_cards_by_id,
+    capture_sources_by_card,
+    available_sample_rates is not None,
 )}
 {transport_control_script(csrf_token)}
 </body></html>"""
@@ -1417,11 +1444,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
                 self.send_json(400, {"error": str(exc)})
                 return
-            try:
-                restart_audio_service()
-            except WebConfigurationError as exc:
-                self.send_json(503, {"error": str(exc)})
-                return
+            with AUDIO_OPERATION_LOCK:
+                try:
+                    restart_audio_service()
+                except WebConfigurationError as exc:
+                    self.send_json(503, {"error": str(exc)})
+                    return
             self.send_json(200, {"status": "active"})
             return
         if path == "/xruns/reset":
@@ -1438,61 +1466,62 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         if path != "/apply":
             self.send_error(404)
             return
-        available_sample_rates = None
-        try:
-            form = self.read_secure_form()
-            devices = discover_audio()
-            previous_settings, _ = current_settings()
-            settings = parse_form(
-                form,
-                devices,
-                previous_settings["hardware_monitor_volumes"],
-            )
-            rate_result = detect_common_sample_rates(
-                str(settings["capture_device"]),
-                str(settings["playback_device"]),
-                int(settings["input_channels"]),
-                int(settings["output_channels"]),
-            )
-            available_sample_rates = rate_result["rates"]
-            if settings["sample_rate"] not in available_sample_rates:
-                capture_rates = ", ".join(str(rate) for rate in rate_result["capture_rates"])
-                playback_rates = ", ".join(str(rate) for rate in rate_result["playback_rates"])
-                raise WebConfigurationError(
-                    f"La fréquence {settings['sample_rate']} Hz n’est pas commune aux deux périphériques. "
-                    f"Entrée: {capture_rates or 'aucune'} Hz; sortie: {playback_rates or 'aucune'} Hz."
-                )
-            saved_path = save_settings(settings)
-            print(f"Saved audio settings to {saved_path}.", flush=True)
-        except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
+        with AUDIO_OPERATION_LOCK:
+            available_sample_rates = None
             try:
-                devices, current, settings_error = self.load_page_data()
+                form = self.read_secure_form()
+                devices = discover_audio()
+                previous_settings, _ = current_settings()
+                settings = parse_form(
+                    form,
+                    devices,
+                    previous_settings["hardware_monitor_volumes"],
+                )
+                rate_result = detect_common_sample_rates(
+                    str(settings["capture_device"]),
+                    str(settings["playback_device"]),
+                    int(settings["input_channels"]),
+                    int(settings["output_channels"]),
+                )
+                available_sample_rates = rate_result["rates"]
+                if settings["sample_rate"] not in available_sample_rates:
+                    capture_rates = ", ".join(str(rate) for rate in rate_result["capture_rates"])
+                    playback_rates = ", ".join(str(rate) for rate in rate_result["playback_rates"])
+                    raise WebConfigurationError(
+                        f"La fréquence {settings['sample_rate']} Hz n’est pas commune aux deux périphériques. "
+                        f"Entrée: {capture_rates or 'aucune'} Hz; sortie: {playback_rates or 'aucune'} Hz."
+                    )
+                saved_path = save_settings(settings)
+                print(f"Saved audio settings to {saved_path}.", flush=True)
+            except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
+                try:
+                    devices, current, settings_error = self.load_page_data()
+                    page = render_page(
+                        devices,
+                        current,
+                        secrets.token_urlsafe(24),
+                        error=f"{exc}\n{settings_error or ''}".strip(),
+                        available_sample_rates=available_sample_rates,
+                    )
+                    self.send_html(400, page, page_token(page))
+                except WebConfigurationError as discovery_error:
+                    self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Erreur audio</h1><pre>{html.escape(str(discovery_error))}</pre>")
+                return
+
+            try:
+                apply_capture_source(settings)
+                restart_audio_service()
+            except WebConfigurationError as exc:
+                token = secrets.token_urlsafe(24)
                 page = render_page(
                     devices,
-                    current,
-                    secrets.token_urlsafe(24),
-                    error=f"{exc}\n{settings_error or ''}".strip(),
+                    settings,
+                    token,
+                    error=f"Réglages enregistrés dans {saved_path}, mais leur application a échoué:\n{exc}",
                     available_sample_rates=available_sample_rates,
                 )
-                self.send_html(400, page, page_token(page))
-            except WebConfigurationError as discovery_error:
-                self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Erreur audio</h1><pre>{html.escape(str(discovery_error))}</pre>")
-            return
-
-        try:
-            apply_capture_source(settings)
-            restart_audio_service()
-        except WebConfigurationError as exc:
-            token = secrets.token_urlsafe(24)
-            page = render_page(
-                devices,
-                settings,
-                token,
-                error=f"Réglages enregistrés dans {saved_path}, mais leur application a échoué:\n{exc}",
-                available_sample_rates=available_sample_rates,
-            )
-            self.send_html(503, page, token)
-            return
+                self.send_html(503, page, token)
+                return
 
         self.send_response(303)
         self.send_header("Location", "/?applied=1")
@@ -1501,35 +1530,36 @@ class AudioWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_sample_rate_probe(self) -> None:
-        try:
-            form = self.read_secure_form()
-            capture_device = field(form, "capture_device")
-            playback_device = field(form, "playback_device")
-            input_channels = parse_integer(
-                field(form, "input_channels"), "Input channels", {2}
-            )
-            output_channels = parse_integer(
-                field(form, "output_channels"), "Output channels", {2}
-            )
-            devices = discover_audio()
-            if capture_device not in {
-                str(device["alsa_name"]) for device in devices["capture_devices"]
-            }:
-                raise WebConfigurationError("Selected capture device is not currently available.")
-            if playback_device not in {
-                str(device["alsa_name"]) for device in devices["playback_devices"]
-            }:
-                raise WebConfigurationError("Selected playback device is not currently available.")
-            rates = detect_common_sample_rates(
-                capture_device,
-                playback_device,
-                input_channels,
-                output_channels,
-            )
-        except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
-            self.send_json(400, {"error": str(exc)})
-            return
-        self.send_json(200, rates)
+        with AUDIO_OPERATION_LOCK:
+            try:
+                form = self.read_secure_form()
+                capture_device = field(form, "capture_device")
+                playback_device = field(form, "playback_device")
+                input_channels = parse_integer(
+                    field(form, "input_channels"), "Input channels", {2}
+                )
+                output_channels = parse_integer(
+                    field(form, "output_channels"), "Output channels", {2}
+                )
+                devices = discover_audio()
+                if capture_device not in {
+                    str(device["alsa_name"]) for device in devices["capture_devices"]
+                }:
+                    raise WebConfigurationError("Selected capture device is not currently available.")
+                if playback_device not in {
+                    str(device["alsa_name"]) for device in devices["playback_devices"]
+                }:
+                    raise WebConfigurationError("Selected playback device is not currently available.")
+                rates = detect_common_sample_rates(
+                    capture_device,
+                    playback_device,
+                    input_channels,
+                    output_channels,
+                )
+            except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            self.send_json(200, rates)
 
 
 def page_token(page: str) -> str | None:
