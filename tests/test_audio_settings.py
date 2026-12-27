@@ -456,7 +456,7 @@ class AudioSettingsTests(unittest.TestCase):
 
 
 class WebConfigurationTests(unittest.TestCase):
-    def test_load_and_card_change_never_trigger_detection_calls(self):
+    def test_unverified_page_starts_with_detection_required(self):
         devices = {
             "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
             "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
@@ -468,7 +468,55 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertIn("Aucun sondage n'est lancé automatiquement", page)
         self.assertNotIn('detectSampleRates();\n    });', page)
         self.assertIn("const verifiedOnLoad = false;", page)
-        self.assertIn("applyButton.disabled = !verifiedKey || verifiedKey !== currentKey();", page)
+        self.assertIn(
+            "let verifiedKey = verifiedOnLoad === true ? audioCard.value : \"\";",
+            page,
+        )
+        self.assertIn(
+            "if (verifiedOnLoad === true && audioCard.value && sampleRate.options.length > 0)",
+            page,
+        )
+        self.assertIn("sampleRate.disabled = true;\n        applyButton.disabled = true;", page)
+
+    def test_validated_cache_enables_initial_frequency_selection_and_apply(self):
+        devices = {
+            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "capture_sources": {},
+        }
+        page = web.render_page(
+            devices,
+            valid_settings(),
+            "csrf-token",
+            available_sample_rates=[44100, 48000],
+        )
+
+        self.assertIn("const verifiedOnLoad = true;", page)
+        self.assertIn(
+            "verifiedKey = currentKey();\n        sampleRate.disabled = false;\n        applyButton.disabled = false;",
+            page,
+        )
+
+    def test_changing_audio_card_disables_apply_until_explicit_detection(self):
+        devices = {
+            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "capture_sources": {},
+        }
+        page = web.render_page(
+            devices,
+            valid_settings(),
+            "csrf-token",
+            available_sample_rates=[44100, 48000],
+        )
+
+        change_handler = page.split('audioCard.addEventListener("change", () => {', 1)[1].split(
+            "});", 1
+        )[0]
+        self.assertIn('verifiedKey = "";', change_handler)
+        self.assertIn("sampleRate.disabled = true;", change_handler)
+        self.assertIn("applyButton.disabled = true;", change_handler)
+        self.assertNotIn("detectSampleRates()", change_handler)
 
     def test_expired_cache_refuses_apply_without_automatic_probe(self):
         devices = {

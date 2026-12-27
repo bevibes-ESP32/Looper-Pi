@@ -720,7 +720,7 @@ def sample_rate_detection_script(
     const audioCardsById = __AUDIO_CARDS__;
     const captureSourcesByCard = __CAPTURE_SOURCES__;
     const verifiedOnLoad = __VERIFIED_ON_LOAD__;
-    let verifiedKey = "";
+    let verifiedKey = verifiedOnLoad === true ? audioCard.value : "";
     let requestId = 0;
 
     function updateInputSources() {
@@ -877,7 +877,7 @@ def sample_rate_detection_script(
     detectButton.addEventListener("click", detectSampleRates);
 
     updateInputSources();
-    if (audioCard.value && sampleRate.options.length > 0) {
+    if (verifiedOnLoad === true && audioCard.value && sampleRate.options.length > 0) {
         verifiedKey = currentKey();
         sampleRate.disabled = false;
         applyButton.disabled = false;
