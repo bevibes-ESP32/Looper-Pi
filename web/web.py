@@ -1580,10 +1580,13 @@ input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem
 .transport-controls{{display:grid;grid-template-columns:auto auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}}
 .transport-controls label{{margin:0}}.transport-controls button{{min-width:5rem}}
 #transport-stop{{background:#374151}}
-.metronome-controls{{display:flex;align-items:center;gap:.35rem}}
-.metronome-controls select{{width:auto;max-width:9rem;padding:.45rem}}
-.metronome-volume{{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:.5rem;flex-basis:100%}}
-.metronome-volume input{{width:100%;margin:0}}
+.metronome-controls{{display:flex;align-items:center;gap:.65rem}}
+.metronome-settings{{display:flex;flex-direction:column;gap:.25rem;width:9rem;max-width:100%}}
+.metronome-settings select{{box-sizing:border-box;width:100%;max-width:none;padding:.45rem}}
+.metronome-volume{{display:grid;grid-template-columns:1fr auto;align-items:center;gap:.1rem .4rem}}
+.metronome-volume label{{margin:0;font-size:.8rem}}
+.metronome-volume input{{grid-column:1/-1;width:100%;margin:0;padding:0}}
+.metronome-volume output{{font-size:.8rem}}
 #metronome-toggle{{min-width:2.8rem;width:2.8rem;height:2.8rem;padding:.45rem;background:#374151}}
 #metronome-toggle svg{{width:1.4rem;height:1.4rem;vertical-align:middle}}
 #metronome-toggle.active{{background:#166534;box-shadow:0 0 0 2px #4ade80}}
@@ -1609,15 +1612,17 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <button id="metronome-toggle" type="button" aria-label="Activer le métronome" aria-pressed="false" disabled>
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 5 21h14L12 3Z"/><path d="m12 8-2 8h4m-2-4 4-4"/></svg>
 </button>
+<div class="metronome-settings">
 <select id="metronome-sound" aria-label="Son du métronome" disabled>
 {"".join(f'<option value="{html.escape(sound, quote=True)}" {"selected" if sound == DEFAULT_SOUND else ""}>{html.escape(sound.replace("_", " "))}</option>' for sound in SOUND_KITS)}
 </select>
-<small id="metronome-status" aria-live="polite">Connexion…</small>
 <div class="metronome-volume">
 <label for="metronome-volume">Volume</label>
 <input id="metronome-volume" type="range" min="0" max="100" step="1" value="100" aria-label="Volume du métronome" disabled>
 <output id="metronome-volume-value" for="metronome-volume">100%</output>
 </div>
+</div>
+<small id="metronome-status" aria-live="polite">Connexion…</small>
 </div>
 <div><label for="transport-tempo">Tempo (BPM)</label><input id="transport-tempo" type="number" min="0.1" max="300" step="0.1" value="120"></div>
 <div><label for="transport-meter">Signature rythmique</label>{select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}</div>

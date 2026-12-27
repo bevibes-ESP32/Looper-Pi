@@ -594,6 +594,19 @@ class TransportWebTests(unittest.TestCase):
             page,
         )
         self.assertIn('id="metronome-volume-value"', page)
+        settings_group = page.index('<div class="metronome-settings">')
+        sound_menu = page.index('<select id="metronome-sound"')
+        volume_control = page.index('<div class="metronome-volume">')
+        self.assertLess(settings_group, sound_menu)
+        self.assertLess(sound_menu, volume_control)
+        self.assertIn(
+            ".metronome-settings select{box-sizing:border-box;width:100%;max-width:none;",
+            page,
+        )
+        self.assertIn(
+            ".metronome-volume input{grid-column:1/-1;width:100%;",
+            page,
+        )
         self.assertIn("}, 300);", page)
         for removed_sound in ("FL_Studio", "Logic", "Maschine", "Reason"):
             self.assertNotIn(f'<option value="{removed_sound}"', page)
