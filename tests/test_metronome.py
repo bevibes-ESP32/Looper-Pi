@@ -245,7 +245,7 @@ class MetronomeScheduleTests(unittest.TestCase):
             (),
         )
 
-    def test_callback_diagnostics_distinguish_unusable_bbt_positions(self):
+    def test_callback_diagnostics_count_only_requested_transport_events(self):
         api = SimpleNamespace(
             query=mock.Mock(
                 side_effect=[
@@ -266,24 +266,27 @@ class MetronomeScheduleTests(unittest.TestCase):
             player.process(32)
 
         diagnostics = player.status()["diagnostics"]
-        self.assertEqual(diagnostics["callbacks"], 4)
-        self.assertEqual(diagnostics["rolling_callbacks"], 3)
-        self.assertEqual(diagnostics["invalid_bbt_positions"], 1)
-        self.assertEqual(diagnostics["inconsistent_bbt_positions"], 1)
-        self.assertEqual(diagnostics["callbacks_without_position"], 3)
-        self.assertEqual(diagnostics["position_query_errors"], 1)
-        self.assertEqual(diagnostics["callbacks_without_click_due"], 1)
+        self.assertEqual(
+            diagnostics,
+            {
+                "callbacks": 4,
+                "rolling_callbacks": 3,
+                "invalid_bbt_positions": 1,
+                "inconsistent_bbt_positions": 1,
+                "position_query_errors": 1,
+                "callbacks_with_click": 0,
+                "clicks_written": 0,
+            },
+        )
 
-    def test_callback_diagnostics_count_scheduled_and_potentially_missed_beats(self):
+    def test_callback_diagnostics_count_callbacks_and_clicks_written(self):
         api = SimpleNamespace(
             query=mock.Mock(
                 side_effect=[
                     (FakeJack.ROLLING, make_position(frame=0)),
-                    (FakeJack.ROLLING, make_position(tick=1900, frame=23750)),
-                    (
-                        FakeJack.ROLLING,
-                        make_position(beat=2, tick=10, frame=24125),
-                    ),
+                    (FakeJack.ROLLING, make_position(frame=64)),
+                    (FakeJack.ROLLING, make_position(beat=2, frame=24000)),
+                    (FakeJack.STOPPED, make_position()),
                 ]
             )
         )
@@ -293,32 +296,22 @@ class MetronomeScheduleTests(unittest.TestCase):
         player.connect_outputs()
         player.set_enabled(True)
 
-        for _ in range(3):
+        for _ in range(4):
             player.process(64)
 
         diagnostics = player.status()["diagnostics"]
-        self.assertEqual(diagnostics["expected_beats"], 1)
-        self.assertEqual(diagnostics["scheduled_clicks"], 1)
-        self.assertEqual(diagnostics["potentially_missed_events"], 1)
-        self.assertEqual(diagnostics["callbacks_without_click_due"], 2)
-
-    def test_callback_duration_tracks_maximum_and_period_overruns(self):
-        player = metronome.MetronomePlayer(
-            FakeClient(),
-            SimpleNamespace(query=mock.Mock(return_value=(FakeJack.STOPPED, make_position()))),
-            FakeJack,
-            directory=SAMPLE_DIRECTORY,
+        self.assertEqual(
+            diagnostics,
+            {
+                "callbacks": 4,
+                "rolling_callbacks": 3,
+                "invalid_bbt_positions": 0,
+                "inconsistent_bbt_positions": 0,
+                "position_query_errors": 0,
+                "callbacks_with_click": 2,
+                "clicks_written": 2,
+            },
         )
-        with mock.patch.object(
-            metronome.time,
-            "perf_counter_ns",
-            side_effect=(100, 1_000_101),
-        ):
-            player.process(48)
-
-        diagnostics = player.status()["diagnostics"]
-        self.assertEqual(diagnostics["max_callback_duration_ns"], 1_000_001)
-        self.assertEqual(diagnostics["callback_overruns"], 1)
 
     def test_sample_sets_match_jack_sample_rates_and_decode_all_48khz_presets(self):
         rates = (32000, 44100, 48000, 88200, 96000, 176400, 192000)
