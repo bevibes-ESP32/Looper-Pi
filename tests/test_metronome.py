@@ -173,6 +173,26 @@ class MetronomeScheduleTests(unittest.TestCase):
         player._samples = metronome.SoundPair(regular, accent)
         return player, client, api, regular, accent
 
+    def process_click_blocks(
+        self, player, client, api, beat, block_count, start_block=0
+    ):
+        block_size = 128
+        left_output = []
+        right_output = []
+        beat_frame = (beat - 1) * 24000
+        for block_index in range(start_block, start_block + block_count):
+            frame_offset = block_index * block_size
+            position = make_position(
+                frame=beat_frame + frame_offset,
+                beat=beat,
+                tick=round(frame_offset * 1920 / 24000),
+            )
+            api.query.return_value = (FakeJack.ROLLING, position)
+            player.process(block_size)
+            left_output.extend(client.ports["metronome_L"].buffer[:block_size])
+            right_output.extend(client.ports["metronome_R"].buffer[:block_size])
+        return left_output, right_output
+
     def test_coordinator_initializes_ready_player_at_jack_sample_rate(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             settings_path = Path(temporary_directory) / "transport.json"
@@ -1026,33 +1046,70 @@ class MetronomeScheduleTests(unittest.TestCase):
         self.assertTrue(player.enabled is False)
         self.assertEqual(api.query.call_count, 3)
 
-    def test_volume_scales_regular_and_accent_clicks_at_zero_half_and_full(self):
+    def test_volume_scales_complete_clicks_after_ramp_on_both_channels(self):
+        block_size = 128
+        sample_frames = block_size * 6
+        regular = metronome.StereoSample(
+            array("f", [0.2] * sample_frames),
+            array("f", [0.1] * sample_frames),
+        )
+        accent = metronome.StereoSample(
+            array("f", [0.4] * sample_frames),
+            array("f", [0.3] * sample_frames),
+        )
+
         for beat, accented in ((1, True), (2, False)):
-            for volume in (0, 50, 100):
+            for volume in (0, 25, 50, 100):
                 with self.subTest(beat=beat, volume=volume):
-                    player, client, _api, regular, accent = self.make_volume_player(
+                    player, client, api, _regular, _accent = self.make_volume_player(
                         volume, beat
                     )
                     sample = accent if accented else regular
-                    player.process(8)
-                    left = client.ports["metronome_L"].buffer
-                    right = client.ports["metronome_R"].buffer
+                    player._samples = metronome.SoundPair(regular, accent)
+                    left, right = self.process_click_blocks(
+                        player, client, api, beat, 6
+                    )
                     gain = volume / 100
-                    expected_left = [value * gain for value in sample.left[:8]]
-                    expected_right = [value * gain for value in sample.right[:8]]
+                    expected_left = [value * gain for value in sample.left]
+                    expected_right = [value * gain for value in sample.right]
                     if volume in (0, 100):
-                        self.assertEqual(left[:8], expected_left)
-                        self.assertEqual(right[:8], expected_right)
+                        self.assertEqual(left, expected_left)
+                        self.assertEqual(right, expected_right)
                     else:
-                        for actual, expected in zip(left[:8], expected_left):
+                        for actual, expected in zip(left, expected_left):
                             self.assertAlmostEqual(actual, expected)
-                        for actual, expected in zip(right[:8], expected_right):
+                        for actual, expected in zip(right, expected_right):
                             self.assertAlmostEqual(actual, expected)
                     self.assertEqual(
                         player.status()["diagnostics"]["clicks_written"], 1
                     )
                     self.assertEqual(player.status()["volume"], volume)
                     self.assertTrue(player.enabled)
+
+    def test_volume_change_applies_target_after_transition_to_both_channels(self):
+        block_size = 128
+        sample_frames = block_size * 5
+        regular = metronome.StereoSample(
+            array("f", [0.4] * sample_frames),
+            array("f", [0.2] * sample_frames),
+        )
+        accent = metronome.StereoSample(
+            array("f", [0.6] * sample_frames),
+            array("f", [0.3] * sample_frames),
+        )
+        player, client, api, _regular, _accent = self.make_volume_player(100)
+        player._samples = metronome.SoundPair(regular, accent)
+
+        self.process_click_blocks(player, client, api, 1, 1)
+        player.set_volume(25)
+        self.process_click_blocks(player, client, api, 1, 2, start_block=1)
+        left, right = self.process_click_blocks(
+            player, client, api, 1, 1, start_block=3
+        )
+
+        self.assertEqual(left, [value * 0.25 for value in accent.left[384:512]])
+        self.assertEqual(right, [value * 0.25 for value in accent.right[384:512]])
+        self.assertEqual(player.status()["volume"], 25)
 
     def test_volume_change_during_playback_keeps_click_schedule_running(self):
         player, client, api, _regular, _accent = self.make_volume_player(100)
