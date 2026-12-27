@@ -351,8 +351,9 @@ class MetronomePlayer:
         right: Any,
         frame_count: int,
         fade_frames: int | None = None,
-    ) -> None:
+    ) -> bool:
         remaining_voices = []
+        rendered_voice = False
         render_count = min(frame_count, fade_frames) if fade_frames is not None else frame_count
         for sample, sample_offset in self._voices:
             count = min(render_count, len(sample.left) - sample_offset)
@@ -366,10 +367,13 @@ class MetronomePlayer:
                 output_index = index
                 left[output_index] += sample.left[sample_offset + index] * gain
                 right[output_index] += sample.right[sample_offset + index] * gain
+            if count > 0:
+                rendered_voice = True
             sample_offset += count
             if sample_offset < len(sample.left):
                 remaining_voices.append((sample, sample_offset))
         self._voices = remaining_voices
+        return rendered_voice
 
     def process(self, frame_count: int) -> None:
         self._callback_stats[_STAT_CALLBACKS] += 1
@@ -400,8 +404,9 @@ class MetronomePlayer:
                 self._last_scheduled_beat = None
             if self._voices and self._release_remaining == 0:
                 self._release_remaining = self._release_frames
+            callback_has_click = False
             if self._release_remaining:
-                self._render_voices(
+                callback_has_click = self._render_voices(
                     left,
                     right,
                     frame_count,
@@ -414,13 +419,15 @@ class MetronomePlayer:
                     self._voices.clear()
             else:
                 self._voices.clear()
+            if callback_has_click:
+                self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
             self._clip_buffers(left, right, frame_count)
             return
 
         if self._release_remaining:
             self._voices.clear()
         self._release_remaining = 0
-        self._render_voices(left, right, frame_count)
+        callback_has_click = self._render_voices(left, right, frame_count)
         if self._samples is not None:
             events = click_events(
                 state,
@@ -431,7 +438,6 @@ class MetronomePlayer:
                 self.jack_module.POSITION_BBT,
                 self._last_scheduled_beat,
             )
-            callback_has_click = False
             for offset, accented, absolute_beat in events:
                 sample = self._samples.accent if accented else self._samples.regular
                 count = min(frame_count - offset, len(sample.left))
@@ -440,13 +446,13 @@ class MetronomePlayer:
                     right[offset + index] += sample.right[index]
                 if count > 0:
                     self._callback_stats[_STAT_CLICKS_WRITTEN] += 1
-                    if not callback_has_click:
-                        self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
-                        callback_has_click = True
+                    callback_has_click = True
                 if count < len(sample.left):
                     self._voices.append((sample, count))
                 self._last_scheduled_beat = absolute_beat
 
+        if callback_has_click:
+            self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
         self._clip_buffers(left, right, frame_count)
 
     @staticmethod

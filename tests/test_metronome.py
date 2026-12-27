@@ -117,6 +117,15 @@ def make_position(**overrides):
 
 
 class MetronomeScheduleTests(unittest.TestCase):
+    def make_enabled_player(self, responses):
+        api = SimpleNamespace(query=mock.Mock(side_effect=responses))
+        player = metronome.MetronomePlayer(
+            FakeClient(), api, FakeJack, directory=SAMPLE_DIRECTORY
+        )
+        self.assertTrue(player.connect_outputs())
+        player.set_enabled(True)
+        return player
+
     def test_coordinator_initializes_ready_player_at_jack_sample_rate(self):
         coordinator = transport_coordinator.TransportCoordinator()
         api = FakeTransportAPI()
@@ -279,39 +288,168 @@ class MetronomeScheduleTests(unittest.TestCase):
             },
         )
 
-    def test_callback_diagnostics_count_callbacks_and_clicks_written(self):
-        api = SimpleNamespace(
-            query=mock.Mock(
-                side_effect=[
-                    (FakeJack.ROLLING, make_position(frame=0)),
-                    (FakeJack.ROLLING, make_position(frame=64)),
-                    (FakeJack.ROLLING, make_position(beat=2, frame=24000)),
-                    (FakeJack.STOPPED, make_position()),
-                ]
-            )
-        )
+    def test_fully_contained_click_is_counted_once(self):
+        api = SimpleNamespace(query=mock.Mock())
         player = metronome.MetronomePlayer(
             FakeClient(), api, FakeJack, directory=SAMPLE_DIRECTORY
         )
-        player.connect_outputs()
+        self.assertTrue(player.connect_outputs())
         player.set_enabled(True)
+        click_length = len(player._samples.accent.left)
+        api.query.return_value = (
+            FakeJack.ROLLING,
+            make_position(
+                beats_per_minute=48000 * 60 / (click_length + 2)
+            ),
+        )
 
-        for _ in range(4):
-            player.process(64)
+        player.process(click_length)
 
         diagnostics = player.status()["diagnostics"]
-        self.assertEqual(
-            diagnostics,
-            {
-                "callbacks": 4,
-                "rolling_callbacks": 3,
-                "invalid_bbt_positions": 0,
-                "inconsistent_bbt_positions": 0,
-                "position_query_errors": 0,
-                "callbacks_with_click": 2,
-                "clicks_written": 2,
-            },
+        self.assertEqual(diagnostics["callbacks_with_click"], 1)
+        self.assertEqual(diagnostics["clicks_written"], 1)
+
+    def test_click_split_across_buffers_counts_each_buffer_but_one_click(self):
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, make_position()),
+                (FakeJack.ROLLING, make_position(tick=1, frame=1)),
+                (FakeJack.ROLLING, make_position(tick=2, frame=2)),
+            ]
         )
+        click_length = len(player._samples.accent.left)
+        self.assertGreater(click_length, 2)
+        first_buffer = 1
+        second_buffer = 1
+        third_buffer = click_length - first_buffer - second_buffer
+
+        player.process(first_buffer)
+        player.process(second_buffer)
+        player.process(third_buffer)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 3)
+        self.assertEqual(diagnostics["clicks_written"], 1)
+
+    def test_multiple_clicks_in_one_buffer_count_once_per_callback(self):
+        player = self.make_enabled_player(
+            [
+                (
+                    FakeJack.ROLLING,
+                    make_position(beats_per_minute=60000),
+                ),
+                (
+                    FakeJack.ROLLING,
+                    make_position(frame=128, beats_per_minute=60000),
+                ),
+            ]
+        )
+        sample = SimpleNamespace(
+            left=(0.25,) * 256,
+            right=(0.25,) * 256,
+        )
+        player._samples = SimpleNamespace(regular=sample, accent=sample)
+
+        player.process(128)
+        first_diagnostics = player.status()["diagnostics"]
+        self.assertEqual(first_diagnostics["callbacks_with_click"], 1)
+        self.assertEqual(first_diagnostics["clicks_written"], 3)
+        self.assertEqual(len(player._voices), 3)
+
+        player.process(128)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 2)
+        self.assertEqual(diagnostics["clicks_written"], 3)
+
+    def test_continuation_without_new_click_counts_only_callback(self):
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, make_position()),
+                (FakeJack.ROLLING, make_position(tick=1, frame=1)),
+            ]
+        )
+
+        player.process(1)
+        player.process(1)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 2)
+        self.assertEqual(diagnostics["clicks_written"], 1)
+
+    def test_click_release_after_disabling_counts_buffer_only(self):
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, make_position()),
+                (FakeJack.ROLLING, make_position(tick=1, frame=1)),
+            ]
+        )
+
+        player.process(1)
+        player.set_enabled(False)
+        player.process(1)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 2)
+        self.assertEqual(diagnostics["clicks_written"], 1)
+
+    def test_click_release_after_transport_stop_counts_buffer_only(self):
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, make_position()),
+                (FakeJack.STOPPED, make_position()),
+            ]
+        )
+
+        player.process(1)
+        player.process(1)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 2)
+        self.assertEqual(diagnostics["clicks_written"], 1)
+
+    def test_callback_without_click_or_voice_does_not_increment_click_counters(self):
+        player = self.make_enabled_player(
+            [
+                (
+                    FakeJack.ROLLING,
+                    make_position(tick=1, beats_per_minute=1.0),
+                )
+            ]
+        )
+
+        player.process(32)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 0)
+        self.assertEqual(diagnostics["clicks_written"], 0)
+
+    def test_click_without_sample_frames_does_not_increment_click_counters(self):
+        player = self.make_enabled_player(
+            [(FakeJack.ROLLING, make_position())]
+        )
+        empty_sample = SimpleNamespace(left=(), right=())
+        player._samples = SimpleNamespace(
+            regular=empty_sample,
+            accent=empty_sample,
+        )
+
+        player.process(32)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 0)
+        self.assertEqual(diagnostics["clicks_written"], 0)
+
+    def test_position_query_error_does_not_increment_click_counters(self):
+        player = self.make_enabled_player(
+            [FakeJack.JackError("position unavailable")]
+        )
+
+        player.process(32)
+
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["callbacks_with_click"], 0)
+        self.assertEqual(diagnostics["clicks_written"], 0)
 
     def test_sample_sets_match_jack_sample_rates_and_decode_all_48khz_presets(self):
         rates = (32000, 44100, 48000, 88200, 96000, 176400, 192000)
