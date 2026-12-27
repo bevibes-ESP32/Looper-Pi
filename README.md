@@ -218,6 +218,11 @@ chaque mesure; les autres temps utilisent `Metronome`. Le choix compact propose
 les sons dont les WAV existent à la fréquence actuellement utilisée par JACK.
 L'activation pendant la lecture prend effet au prochain temps BBT. À l'arrêt,
 aucun nouveau clic n'est produit. Le métronome ne démarre ni ne redémarre JACK.
+Le curseur de volume agit à chaud uniquement sur les sorties du métronome; son
+gain va de 0 à 100 % sans modifier le timing ni le transport. Les changements
+sont appliqués après une courte temporisation pendant le déplacement du curseur,
+et le niveau est conservé dans `~/.config/looper-pi/transport.json`. Les anciennes
+configurations sans ce champ utilisent 100 %.
 
 Le service transport démarre avec JACK audio et ne dépend ni d'Hydrogen ni de
 SooperLooper. Le service SooperLooper dépend uniquement de JACK audio; son

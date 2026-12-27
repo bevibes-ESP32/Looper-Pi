@@ -1,5 +1,7 @@
 import sys
+import tempfile
 import unittest
+from array import array
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -149,30 +151,74 @@ class MetronomeScheduleTests(unittest.TestCase):
         sample = SimpleNamespace(left=(value,), right=(value,))
         return SimpleNamespace(regular=sample, accent=sample)
 
-    def test_coordinator_initializes_ready_player_at_jack_sample_rate(self):
-        coordinator = transport_coordinator.TransportCoordinator()
-        api = FakeTransportAPI()
-        with mock.patch.object(
-            transport_coordinator, "JackTransportAPI", return_value=api
-        ):
-            coordinator.connect(FakeJack)
-
-        self.assertTrue(FakeJack.client.activated)
-        self.assertLess(
-            FakeJack.client.lifecycle_events.index("set_xrun_callback"),
-            FakeJack.client.lifecycle_events.index("activate"),
+    def make_volume_player(self, volume, beat=1):
+        client = FakeClient()
+        position = make_position(frame=(beat - 1) * 24000, beat=beat)
+        api = SimpleNamespace(query=mock.Mock(return_value=(FakeJack.ROLLING, position)))
+        player = metronome.MetronomePlayer(
+            client,
+            api,
+            FakeJack,
+            directory=SAMPLE_DIRECTORY,
+            volume_percent=volume,
         )
-        self.assertTrue(coordinator.status()["xrun_callback_available"])
-        self.assertTrue(coordinator.metronome_player.ready)
-        self.assertEqual(coordinator.metronome_player.sample_rate, 44100)
-        self.assertIn("Ableton", coordinator.metronome_player.sounds)
-        FakeJack.client.xrun_callback(125.5)
-        FakeJack.client.xrun_callback(240.25)
-        status = coordinator.status()
-        self.assertEqual(status["xrun_count"], 2)
-        self.assertEqual(status["last_xrun_delay_us"], 240.25)
-        coordinator.disconnect()
-        self.assertFalse(FakeJack.client.activated)
+        self.assertTrue(player.connect_outputs())
+        player.set_enabled(True)
+        regular = metronome.StereoSample(
+            array("f", [0.2] * 64), array("f", [0.1] * 64)
+        )
+        accent = metronome.StereoSample(
+            array("f", [0.4] * 64), array("f", [0.3] * 64)
+        )
+        player._samples = metronome.SoundPair(regular, accent)
+        return player, client, api, regular, accent
+
+    def test_coordinator_initializes_ready_player_at_jack_sample_rate(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            settings_path = Path(temporary_directory) / "transport.json"
+            coordinator = transport_coordinator.TransportCoordinator(settings_path)
+            api = FakeTransportAPI()
+            with mock.patch.object(
+                transport_coordinator, "JackTransportAPI", return_value=api
+            ):
+                coordinator.connect(FakeJack)
+
+            self.assertTrue(FakeJack.client.activated)
+            self.assertLess(
+                FakeJack.client.lifecycle_events.index("set_xrun_callback"),
+                FakeJack.client.lifecycle_events.index("activate"),
+            )
+            self.assertTrue(coordinator.status()["xrun_callback_available"])
+            self.assertTrue(coordinator.metronome_player.ready)
+            self.assertEqual(coordinator.metronome_player.sample_rate, 44100)
+            self.assertEqual(coordinator.metronome_player.status()["volume"], 100)
+            self.assertEqual(coordinator.status()["metronome"]["volume"], 100)
+            self.assertIn("Ableton", coordinator.metronome_player.sounds)
+            FakeJack.client.xrun_callback(125.5)
+            FakeJack.client.xrun_callback(240.25)
+            status = coordinator.status()
+            self.assertEqual(status["xrun_count"], 2)
+            self.assertEqual(status["last_xrun_delay_us"], 240.25)
+            coordinator.disconnect()
+            self.assertFalse(FakeJack.client.activated)
+
+    def test_coordinator_restores_persisted_metronome_volume_on_connect(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            settings_path = Path(temporary_directory) / "transport.json"
+            transport_coordinator.save_settings(
+                settings_path,
+                transport_coordinator.TransportSettings.create(120, "4/4", 37),
+            )
+            coordinator = transport_coordinator.TransportCoordinator(settings_path)
+            api = FakeTransportAPI()
+            with mock.patch.object(
+                transport_coordinator, "JackTransportAPI", return_value=api
+            ):
+                coordinator.connect(FakeJack)
+
+            self.assertEqual(coordinator.metronome_player.status()["volume"], 37)
+            self.assertEqual(coordinator.status()["metronome"]["volume"], 37)
+            coordinator.disconnect()
 
     def test_xrun_callback_unavailability_is_reported_without_stopping_transport(self):
         coordinator = transport_coordinator.TransportCoordinator()
@@ -979,6 +1025,61 @@ class MetronomeScheduleTests(unittest.TestCase):
         self.assertFalse(any(client.ports["metronome_L"].buffer[144:256]))
         self.assertTrue(player.enabled is False)
         self.assertEqual(api.query.call_count, 3)
+
+    def test_volume_scales_regular_and_accent_clicks_at_zero_half_and_full(self):
+        for beat, accented in ((1, True), (2, False)):
+            for volume in (0, 50, 100):
+                with self.subTest(beat=beat, volume=volume):
+                    player, client, _api, regular, accent = self.make_volume_player(
+                        volume, beat
+                    )
+                    sample = accent if accented else regular
+                    player.process(8)
+                    left = client.ports["metronome_L"].buffer
+                    right = client.ports["metronome_R"].buffer
+                    gain = volume / 100
+                    expected_left = [value * gain for value in sample.left[:8]]
+                    expected_right = [value * gain for value in sample.right[:8]]
+                    if volume in (0, 100):
+                        self.assertEqual(left[:8], expected_left)
+                        self.assertEqual(right[:8], expected_right)
+                    else:
+                        for actual, expected in zip(left[:8], expected_left):
+                            self.assertAlmostEqual(actual, expected)
+                        for actual, expected in zip(right[:8], expected_right):
+                            self.assertAlmostEqual(actual, expected)
+                    self.assertEqual(
+                        player.status()["diagnostics"]["clicks_written"], 1
+                    )
+                    self.assertEqual(player.status()["volume"], volume)
+                    self.assertTrue(player.enabled)
+
+    def test_volume_change_during_playback_keeps_click_schedule_running(self):
+        player, client, api, _regular, _accent = self.make_volume_player(100)
+        player.process(8)
+        self.assertEqual(player.status()["diagnostics"]["clicks_written"], 1)
+        self.assertEqual(player._last_scheduled_beat, (1, 1))
+
+        player.set_volume(0)
+        api.query.return_value = (
+            FakeJack.ROLLING,
+            make_position(frame=8, tick=38),
+        )
+        player.process(player._volume_ramp_frames)
+
+        self.assertTrue(player.enabled)
+        self.assertEqual(player.status()["volume"], 0)
+        self.assertEqual(player._last_scheduled_beat, (1, 1))
+        self.assertEqual(player.status()["diagnostics"]["clicks_written"], 1)
+        self.assertFalse(any(client.ports["metronome_L"].buffer[64:]))
+        self.assertEqual(api.query.call_count, 2)
+
+    def test_volume_rejects_non_integer_and_out_of_range_values(self):
+        player, _client, _api, _regular, _accent = self.make_volume_player(100)
+        for volume in (True, -1, 101, 50.0, "50"):
+            with self.subTest(volume=volume):
+                with self.assertRaises(ValueError):
+                    player.set_volume(volume)
 
     def test_selecting_sound_loads_new_samples_and_updates_status(self):
         player = metronome.MetronomePlayer(

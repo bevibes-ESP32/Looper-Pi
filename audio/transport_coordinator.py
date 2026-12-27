@@ -23,6 +23,7 @@ from transport_protocol import (
     meter_parts,
     transport_socket_path,
     validate_meter,
+    validate_metronome_volume,
     validate_tempo,
 )
 from callback_timing import CallbackTiming
@@ -49,9 +50,15 @@ class TransportSettings:
     meter: str
     beats_per_bar: int
     beat_type: int
+    metronome_volume: int
 
     @classmethod
-    def create(cls, tempo: object, meter: object) -> TransportSettings:
+    def create(
+        cls,
+        tempo: object,
+        meter: object,
+        metronome_volume: object = 100,
+    ) -> TransportSettings:
         validated_meter = validate_meter(meter)
         beats_per_bar, beat_type = meter_parts(validated_meter)
         return cls(
@@ -59,6 +66,7 @@ class TransportSettings:
             validated_meter,
             beats_per_bar,
             beat_type,
+            validate_metronome_volume(metronome_volume),
         )
 
 
@@ -117,7 +125,11 @@ def load_settings(path: Path) -> TransportSettings:
         raise TransportValidationError(
             f"La configuration transport {path} doit contenir un objet JSON."
         )
-    return TransportSettings.create(data.get("tempo"), data.get("meter"))
+    return TransportSettings.create(
+        data.get("tempo"),
+        data.get("meter"),
+        data.get("metronome_volume", 100),
+    )
 
 
 def save_settings(path: Path, settings: TransportSettings) -> None:
@@ -128,7 +140,11 @@ def save_settings(path: Path, settings: TransportSettings) -> None:
     try:
         with os.fdopen(file_descriptor, "w", encoding="utf-8") as temporary_file:
             json.dump(
-                {"tempo": settings.tempo, "meter": settings.meter},
+                {
+                    "tempo": settings.tempo,
+                    "meter": settings.meter,
+                    "metronome_volume": settings.metronome_volume,
+                },
                 temporary_file,
                 separators=(",", ":"),
             )
@@ -238,6 +254,7 @@ class TransportCoordinator:
         self.callback_timing = CallbackTiming()
         self.metronome_enabled = False
         self.metronome_sound = DEFAULT_SOUND
+        self.metronome_volume = 100
         self.metronome_error = ""
         self.shutdown_event = threading.Event()
         self.last_error = "Connexion à JACK en attente."
@@ -249,6 +266,7 @@ class TransportCoordinator:
 
     def connect(self, jack_module: Any) -> None:
         settings = load_settings(self.settings_path)
+        self.metronome_volume = settings.metronome_volume
         client = jack_module.Client("LooperPiTransport", no_start_server=True)
         try:
             client.set_shutdown_callback(self._jack_shutdown)
@@ -282,6 +300,7 @@ class TransportCoordinator:
                     transport_api,
                     jack_module,
                     sound=self.metronome_sound,
+                    volume_percent=self.metronome_volume,
                     callback_timing=self.callback_timing,
                 )
             except (
@@ -409,7 +428,9 @@ class TransportCoordinator:
 
     def set_settings(self, tempo: object, meter: object) -> dict[str, object]:
         client, clock, jack_module, transport_api = self._require_client()
-        settings = TransportSettings.create(tempo, meter)
+        settings = TransportSettings.create(
+            tempo, meter, self.metronome_volume
+        )
         state, position = query_transport(transport_api, jack_module)
         if state in (jack_module.ROLLING, jack_module.STARTING):
             if "bar" not in position:
@@ -432,7 +453,9 @@ class TransportCoordinator:
             "effective": "now",
         }
 
-    def set_metronome(self, enabled: object, sound: object) -> dict[str, object]:
+    def set_metronome(
+        self, enabled: object, sound: object, volume: object
+    ) -> dict[str, object]:
         self._require_client()
         player = self.metronome_player
         if player is None:
@@ -441,11 +464,30 @@ class TransportCoordinator:
             raise ValueError("L'état du métronome doit être booléen.")
         if not isinstance(sound, str):
             raise ValueError("Le type de son du métronome doit être une chaîne.")
+        volume_percent = validate_metronome_volume(volume)
         if not enabled:
             player.set_enabled(False)
             self.metronome_enabled = False
         if sound != player.sound:
             player.select_sound(sound)
+        if volume_percent != self.metronome_volume:
+            previous_volume = self.metronome_volume
+            player.set_volume(volume_percent)
+            clock = self.clock
+            settings = (
+                clock.pending_settings.settings
+                if clock.pending_settings is not None
+                else clock.active_settings
+            )
+            persisted_settings = TransportSettings.create(
+                settings.tempo, settings.meter, volume_percent
+            )
+            try:
+                save_settings(self.settings_path, persisted_settings)
+            except OSError:
+                player.set_volume(previous_volume)
+                raise
+            self.metronome_volume = volume_percent
         if enabled:
             player.set_enabled(True)
         self.metronome_enabled = enabled
@@ -523,6 +565,7 @@ class TransportCoordinator:
                     "available": False,
                     "enabled": False,
                     "sound": self.metronome_sound,
+                    "volume": self.metronome_volume,
                     "sounds": [],
                     "sample_rate": None,
                     "error": self.metronome_error
@@ -558,7 +601,9 @@ class TransportCoordinator:
             result = self.set_settings(request.get("tempo"), request.get("meter"))
         elif command == "set_metronome":
             result = self.set_metronome(
-                request.get("enabled"), request.get("sound")
+                request.get("enabled"),
+                request.get("sound"),
+                request.get("volume"),
             )
         else:
             raise ValueError("Commande de transport inconnue.")

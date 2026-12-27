@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from pathlib import Path
 
 DEFAULT_TEMPO = 120.0
 DEFAULT_METER = "4/4"
 MIN_TEMPO = 0.1
 MAX_TEMPO = 300.0
+MIN_METRONOME_VOLUME = 0
+MAX_METRONOME_VOLUME = 100
 SUPPORTED_METERS = ("2/4", "3/4", "4/4", "5/4", "6/8", "7/8", "9/8", "12/8")
 
 
@@ -38,6 +41,23 @@ def validate_meter(value: object) -> str:
             f"Signature rythmique non prise en charge. Choix : {choices}."
         )
     return value
+
+
+def validate_metronome_volume(value: object) -> int:
+    if isinstance(value, bool):
+        raise TransportValidationError("Le volume du métronome doit être un entier.")
+    if isinstance(value, str) and re.fullmatch(r"(?:0|[1-9][0-9]*)", value):
+        volume = int(value)
+    elif isinstance(value, int):
+        volume = value
+    else:
+        raise TransportValidationError("Le volume du métronome doit être un entier.")
+    if not MIN_METRONOME_VOLUME <= volume <= MAX_METRONOME_VOLUME:
+        raise TransportValidationError(
+            f"Le volume du métronome doit être compris entre "
+            f"{MIN_METRONOME_VOLUME} et {MAX_METRONOME_VOLUME} %."
+        )
+    return volume
 
 
 def meter_parts(value: str) -> tuple[int, int]:

@@ -33,6 +33,7 @@ SOUND_KITS = (
 DEFAULT_SOUND = "Ableton"
 OUTPUT_PORTS = ("metronome_L", "metronome_R")
 RELEASE_MILLISECONDS = 3
+VOLUME_RAMP_MILLISECONDS = 5
 JACK_FRAME_MASK = 0xFFFFFFFF
 JACK_FRAME_HALF_RANGE = 0x80000000
 
@@ -269,6 +270,7 @@ class MetronomePlayer:
         sound: str = DEFAULT_SOUND,
         directory: Path | None = None,
         callback_timing: CallbackTiming | None = None,
+        volume_percent: int = 100,
     ) -> None:
         self.client = client
         self.transport_api = transport_api
@@ -278,6 +280,21 @@ class MetronomePlayer:
         self.sounds = available_sounds(self.directory, self.sample_rate)
         self.sound = sound if sound in self.sounds else (
             self.sounds[0] if self.sounds else sound
+        )
+        if (
+            isinstance(volume_percent, bool)
+            or not isinstance(volume_percent, int)
+            or not 0 <= volume_percent <= 100
+        ):
+            raise ValueError("Le volume du métronome doit être un entier entre 0 et 100.")
+        self._volume_command = (volume_percent, volume_percent / 100.0)
+        self._active_volume_command = self._volume_command
+        self._volume_gain = volume_percent / 100.0
+        self._volume_ramp_start = self._volume_gain
+        self._volume_ramp_target = self._volume_gain
+        self._volume_ramp_position = 0
+        self._volume_ramp_frames = max(
+            1, self.sample_rate * VOLUME_RAMP_MILLISECONDS // 1000
         )
         self.enabled = False
         self.error = ""
@@ -356,11 +373,21 @@ class MetronomePlayer:
             raise RuntimeError(self.error or "Le métronome JACK n'est pas disponible.")
         self.enabled = enabled
 
+    def set_volume(self, volume_percent: object) -> None:
+        if (
+            isinstance(volume_percent, bool)
+            or not isinstance(volume_percent, int)
+            or not 0 <= volume_percent <= 100
+        ):
+            raise ValueError("Le volume du métronome doit être un entier entre 0 et 100.")
+        self._volume_command = (volume_percent, volume_percent / 100.0)
+
     def status(self) -> dict[str, object]:
         return {
             "available": self.ready,
             "enabled": self.enabled,
             "sound": self.sound,
+            "volume": self._volume_command[0],
             "sounds": list(self.sounds),
             "sample_rate": self.sample_rate,
             "error": self._query_error or self.error,
@@ -387,6 +414,34 @@ class MetronomePlayer:
             left[index] = 0.0
             right[index] = 0.0
         return left, right
+
+    def _apply_volume(self, left: Any, right: Any, frame_count: int) -> None:
+        command = self._volume_command
+        if command is not self._active_volume_command:
+            self._active_volume_command = command
+            self._volume_ramp_start = self._volume_gain
+            self._volume_ramp_target = command[1]
+            self._volume_ramp_position = 0
+
+        if (
+            self._volume_ramp_position >= self._volume_ramp_frames
+            and self._volume_gain == self._volume_ramp_target
+        ):
+            return
+
+        for index in range(frame_count):
+            if self._volume_ramp_position < self._volume_ramp_frames:
+                self._volume_ramp_position += 1
+                progress = (
+                    self._volume_ramp_position / self._volume_ramp_frames
+                )
+                self._volume_gain = self._volume_ramp_start + (
+                    self._volume_ramp_target - self._volume_ramp_start
+                ) * progress
+            else:
+                self._volume_gain = self._volume_ramp_target
+            left[index] *= self._volume_gain
+            right[index] *= self._volume_gain
 
     def _render_voices(
         self,
@@ -474,6 +529,7 @@ class MetronomePlayer:
                     self._voices.clear()
             else:
                 self._voices.clear()
+            self._apply_volume(left, right, frame_count)
             if callback_has_click:
                 self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
                 self._clip_buffers(left, right, frame_count)
@@ -532,6 +588,7 @@ class MetronomePlayer:
                     self._voices.append((sample, count))
                 self._last_scheduled_beat = absolute_beat
 
+        self._apply_volume(left, right, frame_count)
         if callback_has_click:
             self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
             self._clip_buffers(left, right, frame_count)

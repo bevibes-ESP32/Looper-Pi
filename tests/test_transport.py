@@ -35,6 +35,18 @@ class TransportProtocolTests(unittest.TestCase):
         with self.assertRaises(transport_protocol.TransportValidationError):
             transport_protocol.validate_meter("4/16")
 
+    def test_metronome_volume_validation_accepts_only_integer_percentages(self):
+        for volume in (0, 50, 100, "0", "50", "100"):
+            with self.subTest(volume=volume):
+                self.assertEqual(
+                    transport_protocol.validate_metronome_volume(volume),
+                    int(volume),
+                )
+        for volume in (True, -1, 101, 50.0, "50.0", "050", "invalid"):
+            with self.subTest(volume=volume):
+                with self.assertRaises(transport_protocol.TransportValidationError):
+                    transport_protocol.validate_metronome_volume(volume)
+
     def test_timebase_calculates_bbt_after_a_locate(self):
         jack = SimpleNamespace(POSITION_BBT=16)
         clock = transport_coordinator.TransportClock(
@@ -131,11 +143,13 @@ class TransportProtocolTests(unittest.TestCase):
             sound="Ableton",
             select_sound=mock.Mock(),
             set_enabled=mock.Mock(),
+            set_volume=mock.Mock(),
             status=mock.Mock(
                 return_value={
                     "available": True,
                     "enabled": True,
                     "sound": "Cubase",
+                    "volume": 62,
                     "sounds": ["Ableton", "Cubase"],
                 }
             ),
@@ -146,30 +160,154 @@ class TransportProtocolTests(unittest.TestCase):
         )
         coordinator = transport_coordinator.TransportCoordinator()
         coordinator.client = client
-        coordinator.clock = object()
+        coordinator.clock = SimpleNamespace(
+            active_settings=transport_coordinator.TransportSettings.create(120, "4/4"),
+            pending_settings=transport_coordinator.PendingSettings(
+                transport_coordinator.TransportSettings.create(123.5, "6/8"),
+                2,
+            ),
+        )
         coordinator.jack_module = object()
         coordinator.transport_api = object()
         coordinator.metronome_player = player
 
-        result = coordinator.dispatch(
-            {"command": "set_metronome", "enabled": True, "sound": "Cubase"}
-        )
+        with mock.patch.object(transport_coordinator, "save_settings") as save:
+            result = coordinator.dispatch(
+                {
+                    "command": "set_metronome",
+                    "enabled": True,
+                    "sound": "Cubase",
+                    "volume": 62,
+                }
+            )
 
         self.assertTrue(result["ok"])
         player.select_sound.assert_called_once_with("Cubase")
         player.set_enabled.assert_called_once_with(True)
+        player.set_volume.assert_called_once_with(62)
+        self.assertEqual(result["metronome"]["volume"], 62)
+        save.assert_called_once_with(
+            coordinator.settings_path,
+            transport_coordinator.TransportSettings.create(123.5, "6/8", 62),
+        )
         client.transport_start.assert_not_called()
         client.transport_stop.assert_not_called()
+
+    def test_metronome_volume_persistence_failure_restores_previous_gain(self):
+        player = SimpleNamespace(
+            sound="Ableton",
+            select_sound=mock.Mock(),
+            set_enabled=mock.Mock(),
+            set_volume=mock.Mock(),
+            status=mock.Mock(return_value={"volume": 100}),
+        )
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = SimpleNamespace()
+        coordinator.clock = SimpleNamespace(
+            active_settings=transport_coordinator.TransportSettings.create(120, "4/4"),
+            pending_settings=None,
+        )
+        coordinator.jack_module = object()
+        coordinator.transport_api = object()
+        coordinator.metronome_player = player
+
+        with mock.patch.object(
+            transport_coordinator, "save_settings", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(OSError):
+                coordinator.set_metronome(False, "Ableton", 50)
+
+        self.assertEqual(
+            player.set_volume.call_args_list,
+            [mock.call(50), mock.call(100)],
+        )
+        self.assertEqual(coordinator.metronome_volume, 100)
+
+    def test_zero_volume_is_applied_before_enabling_the_metronome(self):
+        call_order = []
+        player = SimpleNamespace(
+            sound="Ableton",
+            select_sound=mock.Mock(),
+            set_enabled=mock.Mock(
+                side_effect=lambda enabled: call_order.append(("enabled", enabled))
+            ),
+            set_volume=mock.Mock(
+                side_effect=lambda volume: call_order.append(("volume", volume))
+            ),
+            status=mock.Mock(return_value={"volume": 0}),
+        )
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = SimpleNamespace(
+            transport_start=mock.Mock(),
+            transport_stop=mock.Mock(),
+        )
+        coordinator.clock = SimpleNamespace(
+            active_settings=transport_coordinator.TransportSettings.create(120, "4/4"),
+            pending_settings=None,
+        )
+        coordinator.jack_module = object()
+        coordinator.transport_api = object()
+        coordinator.metronome_player = player
+
+        with mock.patch.object(transport_coordinator, "save_settings"):
+            coordinator.set_metronome(True, "Ableton", 0)
+
+        self.assertEqual(call_order, [("volume", 0), ("enabled", True)])
+        coordinator.client.transport_start.assert_not_called()
+        coordinator.client.transport_stop.assert_not_called()
 
     def test_settings_are_saved_atomically_and_loaded(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "transport.json"
-            settings = transport_coordinator.TransportSettings.create(123.5, "6/8")
+            settings = transport_coordinator.TransportSettings.create(123.5, "6/8", 42)
 
             transport_coordinator.save_settings(path, settings)
 
             self.assertEqual(transport_coordinator.load_settings(path), settings)
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["meter"], "6/8")
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["tempo"], 123.5)
+            self.assertEqual(saved["meter"], "6/8")
+            self.assertEqual(saved["metronome_volume"], 42)
+
+    def test_old_transport_settings_default_metronome_volume_to_full(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "transport.json"
+            path.write_text(
+                json.dumps({"tempo": 123.5, "meter": "6/8"}),
+                encoding="utf-8",
+            )
+
+            settings = transport_coordinator.load_settings(path)
+
+        self.assertEqual(settings.metronome_volume, 100)
+        self.assertEqual((settings.tempo, settings.meter), (123.5, "6/8"))
+
+    def test_tempo_and_meter_updates_preserve_metronome_volume(self):
+        client = SimpleNamespace(transport_frame=0)
+        position = make_position(frame=0)
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = client
+        coordinator.clock = transport_coordinator.TransportClock(
+            SimpleNamespace(POSITION_BBT=16),
+            transport_coordinator.TransportSettings.create(120, "4/4", 37),
+        )
+        coordinator.jack_module = SimpleNamespace(
+            STOPPED=0,
+            ROLLING=1,
+            STARTING=2,
+            POSITION_BBT=16,
+        )
+        coordinator.transport_api = SimpleNamespace(
+            query=mock.Mock(return_value=(0, position))
+        )
+        coordinator.metronome_volume = 37
+
+        with mock.patch.object(transport_coordinator, "save_settings") as save:
+            coordinator.set_settings(123, "3/4")
+
+        saved_settings = save.call_args.args[1]
+        self.assertEqual((saved_settings.tempo, saved_settings.meter), (123.0, "3/4"))
+        self.assertEqual(saved_settings.metronome_volume, 37)
 
     def test_rolling_settings_are_scheduled_for_the_next_bar(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -451,6 +589,12 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('id="transport-timeline"', page)
         self.assertIn('id="metronome-toggle"', page)
         self.assertIn('id="metronome-sound"', page)
+        self.assertIn(
+            'id="metronome-volume" type="range" min="0" max="100" step="1" value="100"',
+            page,
+        )
+        self.assertIn('id="metronome-volume-value"', page)
+        self.assertIn("}, 300);", page)
         for removed_sound in ("FL_Studio", "Logic", "Maschine", "Reason"):
             self.assertNotIn(f'<option value="{removed_sound}"', page)
         self.assertIn("result.metronome", page)
@@ -500,7 +644,7 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(json.load(raised.exception)["error"], "JACK indisponible")
 
     def test_metronome_route_dispatches_without_restarting_jack(self):
-        def post(enabled, sound):
+        def post(enabled, sound, volume=100):
             return Request(
                 f"{self.base_url}/transport/metronome",
                 data=urlencode(
@@ -508,6 +652,7 @@ class TransportWebTests(unittest.TestCase):
                         "csrf_token": "valid-token",
                         "enabled": enabled,
                         "sound": sound,
+                        "volume": volume,
                     }
                 ).encode(),
                 headers={
@@ -523,6 +668,7 @@ class TransportWebTests(unittest.TestCase):
                     "available": True,
                     "enabled": True,
                     "sound": "Ableton",
+                    "volume": 100,
                     "sounds": ["Ableton", "Cubase"],
                 },
             },
@@ -532,6 +678,7 @@ class TransportWebTests(unittest.TestCase):
                     "available": True,
                     "enabled": True,
                     "sound": "Cubase",
+                    "volume": 100,
                     "sounds": ["Ableton", "Cubase"],
                 },
             },
@@ -541,6 +688,17 @@ class TransportWebTests(unittest.TestCase):
                     "available": True,
                     "enabled": False,
                     "sound": "Cubase",
+                    "volume": 100,
+                    "sounds": ["Ableton", "Cubase"],
+                },
+            },
+            {
+                "ok": True,
+                "metronome": {
+                    "available": True,
+                    "enabled": True,
+                    "sound": "Cubase",
+                    "volume": 50,
                     "sounds": ["Ableton", "Cubase"],
                 },
             },
@@ -557,13 +715,16 @@ class TransportWebTests(unittest.TestCase):
                 ("true", "Ableton"),
                 ("true", "Cubase"),
                 ("false", "Cubase"),
+                ("true", "Cubase"),
             ):
-                with urlopen(post(enabled, sound), timeout=2) as response:
+                volume = 50 if len(transport_request.call_args_list) == 3 else 100
+                with urlopen(post(enabled, sound, volume), timeout=2) as response:
                     result = json.load(response)
                     self.assertEqual(response.status, 200)
                     self.assertEqual(
                         result["metronome"]["sound"], sound
                     )
+                    self.assertEqual(result["metronome"]["volume"], volume)
                     self.assertEqual(
                         result["metronome"]["enabled"], enabled == "true"
                     )
@@ -571,12 +732,48 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(
             transport_request.call_args_list,
             [
-                mock.call("set_metronome", enabled=True, sound="Ableton"),
-                mock.call("set_metronome", enabled=True, sound="Cubase"),
-                mock.call("set_metronome", enabled=False, sound="Cubase"),
+                mock.call(
+                    "set_metronome", enabled=True, sound="Ableton", volume=100
+                ),
+                mock.call(
+                    "set_metronome", enabled=True, sound="Cubase", volume=100
+                ),
+                mock.call(
+                    "set_metronome", enabled=False, sound="Cubase", volume=100
+                ),
+                mock.call(
+                    "set_metronome", enabled=True, sound="Cubase", volume=50
+                ),
             ],
         )
         restart.assert_not_called()
+
+    def test_metronome_route_rejects_invalid_volume_before_transport_command(self):
+        def post(token, volume):
+            return Request(
+                f"{self.base_url}/transport/metronome",
+                data=urlencode(
+                    {
+                        "csrf_token": token,
+                        "enabled": "true",
+                        "sound": "Ableton",
+                        "volume": volume,
+                    }
+                ).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=valid-token",
+                },
+            )
+
+        with mock.patch.object(web, "request_transport") as transport_request:
+            for token, volume in (("valid-token", "101"), ("wrong-token", "50")):
+                with self.subTest(token=token, volume=volume):
+                    with self.assertRaises(HTTPError) as raised:
+                        urlopen(post(token, volume), timeout=2)
+                    self.assertEqual(raised.exception.code, 400)
+
+        transport_request.assert_not_called()
 
     def test_transport_commands_require_csrf_and_validate_settings(self):
         def post(path, values, token="valid-token"):
