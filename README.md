@@ -40,6 +40,14 @@ actif empêche explicitement le service de prendre la maîtrise.
 Hydrogen n'est pas encore relié ou testé comme client de transport; ses
 contrôles et sa synchronisation doivent être validés sur l'appareil cible.
 
+Le service transport fournit aussi un métronome facultatif dans son client
+JACK. Les clics WAV suivent la position BBT publiée par JACK et accentuent le
+premier temps de chaque mesure; tempo, signature et lecture restent ceux du
+transport. Le bouton et le choix compact de son n'arrêtent ni ne redémarrent
+JACK. Seuls les presets disponibles à la fréquence JACK active sont proposés.
+Le callback audio Python et les sons doivent être testés pour les XRUN sur le
+Pi et l'interface audio cible.
+
 SooperLooper est installé depuis APT lorsqu'un paquet est disponible. Si la
 distribution n'en fournit pas, l'installeur construit le paquet Debian
 SooperLooper 1.7.8 depuis ses sources épinglées et vérifiées par SHA-256, avec
@@ -61,7 +69,7 @@ de dépendance :
 | --- | --- |
 | `install-server.sh` | Vérifie Raspberry Pi OS Lite, Pi 4 et 2 Go; installe les prérequis communs |
 | `install-audio.sh` | JACK2, permissions temps réel ciblées, runtime et unité audio utilisateur |
-| `install-transport.sh` | Installe `jack_transport`, le maître timebase et son service utilisateur |
+| `install-transport.sh` | Installe `jack_transport`, le maître timebase, le métronome et son service utilisateur |
 | `install-looper.sh` | Installe SooperLooper depuis APT ou compile le paquet Debian épinglé |
 | `install-drummer.sh` | Hydrogen, ses données, `mido` et `python-rtmidi` |
 | `install-web.sh` | Configurateur audio/transport sur le port 80, service système non-root et Avahi |
@@ -184,6 +192,13 @@ page interroge la socket locale à 10 Hz; à l'arrêt, à 1 Hz. Les boutons et
 changements de réglages utilisent le jeton CSRF de la page. Si JACK ou le
 service transport n'est pas disponible, l'erreur est affichée au lieu d'un état
 simulé.
+
+Le bouton métronome de cette section active ou coupe les clics sans modifier le
+transport. Le clic accentué (`MetronomeUp`) tombe sur le premier temps JACK de
+chaque mesure; les autres temps utilisent `Metronome`. Le choix compact propose
+les sons dont les WAV existent à la fréquence actuellement utilisée par JACK.
+L'activation pendant la lecture prend effet au prochain temps BBT. À l'arrêt,
+aucun nouveau clic n'est produit. Le métronome ne démarre ni ne redémarre JACK.
 
 Le service transport démarre avec JACK audio et ne dépend ni d'Hydrogen ni de
 SooperLooper. Le service SooperLooper dépend uniquement de JACK audio; son

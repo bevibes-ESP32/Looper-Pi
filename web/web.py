@@ -43,6 +43,7 @@ from transport_protocol import (
     validate_meter,
     validate_tempo,
 )
+from metronome import DEFAULT_SOUND, SOUND_KITS
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 80
@@ -926,6 +927,9 @@ def transport_control_script(csrf_token: str) -> str:
     const csrfToken = __CSRF_TOKEN__;
     const playButton = document.getElementById("transport-play");
     const stopButton = document.getElementById("transport-stop");
+    const metronomeButton = document.getElementById("metronome-toggle");
+    const metronomeSound = document.getElementById("metronome-sound");
+    const metronomeStatus = document.getElementById("metronome-status");
     const tempoInput = document.getElementById("transport-tempo");
     const meterInput = document.getElementById("transport-meter");
     const stateLabel = document.getElementById("transport-state");
@@ -934,6 +938,44 @@ def transport_control_script(csrf_token: str) -> str:
     const message = document.getElementById("transport-message");
     let polling = false;
     let timer = 0;
+    let metronomeEnabled = false;
+    let metronomeAvailable = false;
+    let metronomeBusy = false;
+
+    function renderMetronome(result) {
+        if (!result || !Array.isArray(result.sounds)) {
+            metronomeAvailable = false;
+            metronomeButton.disabled = true;
+            metronomeSound.disabled = true;
+            metronomeStatus.textContent = "Indisponible";
+            return;
+        }
+        const choices = result.sounds;
+        metronomeAvailable = Boolean(result.available);
+        if (document.activeElement !== metronomeSound) {
+            metronomeSound.replaceChildren();
+            for (const sound of choices) {
+                const option = document.createElement("option");
+                option.value = sound;
+                option.textContent = sound.replace(/_/g, " ");
+                metronomeSound.append(option);
+            }
+            if (choices.includes(result.sound)) metronomeSound.value = result.sound;
+        }
+        metronomeEnabled = Boolean(result.enabled);
+        metronomeButton.classList.toggle("active", metronomeEnabled);
+        metronomeButton.setAttribute("aria-pressed", String(metronomeEnabled));
+        metronomeButton.setAttribute(
+            "aria-label",
+            metronomeEnabled ? "Désactiver le métronome" : "Activer le métronome"
+        );
+        metronomeButton.disabled = !result.available || metronomeBusy;
+        metronomeSound.disabled = !result.available || metronomeBusy;
+        metronomeStatus.textContent = result.error ||
+            (result.available
+                ? (metronomeEnabled ? "Activé" : "Désactivé")
+                : "Indisponible");
+    }
 
     function renderTimeline(count, progress) {
         if (timeline.children.length !== count) {
@@ -961,6 +1003,7 @@ def transport_control_script(csrf_token: str) -> str:
             const response = await fetch("/transport/status", {cache: "no-store"});
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "Transport JACK indisponible.");
+            renderMetronome(result.metronome);
             const count = Number(result.subdivisions);
             const progress = Number(result.progress);
             if (!Number.isInteger(count) || count < 2 || !Number.isFinite(progress)) {
@@ -991,6 +1034,7 @@ def transport_control_script(csrf_token: str) -> str:
             }
             nextDelay = result.running ? 100 : 1000;
         } catch (error) {
+            renderMetronome(null);
             const errorText = String(error.message || error);
 
             const isTransient =
@@ -1044,6 +1088,39 @@ def transport_control_script(csrf_token: str) -> str:
 
     playButton.addEventListener("click", () => sendCommand("/transport/play"));
     stopButton.addEventListener("click", () => sendCommand("/transport/stop"));
+    async function sendMetronome(enabled, sound) {
+        metronomeBusy = true;
+        metronomeButton.disabled = true;
+        metronomeSound.disabled = true;
+        try {
+            const body = new URLSearchParams({
+                csrf_token: csrfToken,
+                enabled: String(enabled),
+                sound
+            });
+            const response = await fetch("/transport/metronome", {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Commande métronome impossible.");
+            renderMetronome(result.metronome);
+        } catch (error) {
+            metronomeStatus.textContent = error.message;
+        } finally {
+            metronomeBusy = false;
+            metronomeButton.disabled = !metronomeAvailable;
+            metronomeSound.disabled = !metronomeAvailable;
+            updateStatus();
+        }
+    }
+    metronomeButton.addEventListener("click", () => {
+        sendMetronome(!metronomeEnabled, metronomeSound.value);
+    });
+    metronomeSound.addEventListener("change", () => {
+        sendMetronome(metronomeEnabled, metronomeSound.value);
+    });
     async function updateSettings() {
         await sendCommand("/transport/settings", {
             tempo: tempoInput.value,
@@ -1212,9 +1289,15 @@ fieldset{{border:1px solid #4b5563;border-radius:10px;margin:1rem 0;padding:1rem
 label{{display:block;margin:.8rem 0 .25rem}}select,input{{box-sizing:border-box;width:100%;padding:.55rem;border-radius:6px;border:1px solid #6b7280}}
 input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem;background:#16a34a;color:white;border:0;border-radius:7px;font-weight:700}}
 .transport-panel{{border:1px solid #4b5563;border-radius:10px;padding:1rem;margin:1rem 0}}
-.transport-controls{{display:grid;grid-template-columns:auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}}
+.transport-controls{{display:grid;grid-template-columns:auto auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}}
 .transport-controls label{{margin:0}}.transport-controls button{{min-width:5rem}}
 #transport-stop{{background:#374151}}
+.metronome-controls{{display:flex;align-items:center;gap:.35rem}}
+.metronome-controls select{{width:auto;max-width:9rem;padding:.45rem}}
+#metronome-toggle{{min-width:2.8rem;width:2.8rem;height:2.8rem;padding:.45rem;background:#374151}}
+#metronome-toggle svg{{width:1.4rem;height:1.4rem;vertical-align:middle}}
+#metronome-toggle.active{{background:#166534;box-shadow:0 0 0 2px #4ade80}}
+#metronome-status{{font-size:.75rem}}
 .transport-timeline{{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}}
 .timeline-cell{{height:1rem;border-radius:3px;background:#374151}}
 .timeline-cell.done{{background:#16a34a}}.timeline-cell.current{{background:#f59e0b}}
@@ -1222,7 +1305,7 @@ input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem
 .xrun-counter button{{padding:.45rem .75rem;background:#374151}}
 .warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
 small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
-@media(max-width:600px){{.row{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}}}
+@media(max-width:600px){{.row{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}.metronome-controls{{grid-column:1/-1}}}}
 </style>
 </head>
 <body>
@@ -1232,6 +1315,15 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <div class="transport-controls">
 <button id="transport-play" type="button">Play</button>
 <button id="transport-stop" type="button">Stop</button>
+<div class="metronome-controls">
+<button id="metronome-toggle" type="button" aria-label="Activer le métronome" aria-pressed="false" disabled>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 5 21h14L12 3Z"/><path d="m12 8-2 8h4m-2-4 4-4"/></svg>
+</button>
+<select id="metronome-sound" aria-label="Son du métronome" disabled>
+{"".join(f'<option value="{html.escape(sound, quote=True)}" {"selected" if sound == DEFAULT_SOUND else ""}>{html.escape(sound.replace("_", " "))}</option>' for sound in SOUND_KITS)}
+</select>
+<small id="metronome-status" aria-live="polite">Connexion…</small>
+</div>
 <div><label for="transport-tempo">Tempo (BPM)</label><input id="transport-tempo" type="number" min="0.1" max="300" step="0.1" value="120"></div>
 <div><label for="transport-meter">Signature rythmique</label>{select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}</div>
 </div>
@@ -1414,7 +1506,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
-        if path in {"/transport/play", "/transport/stop", "/transport/settings"}:
+        if path in {
+            "/transport/play",
+            "/transport/stop",
+            "/transport/settings",
+            "/transport/metronome",
+        }:
             try:
                 form = self.read_secure_form()
             except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
@@ -1426,6 +1523,22 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                     meter = validate_meter(field(form, "meter"))
                     result = request_transport(
                         "set_settings", tempo=tempo, meter=meter
+                    )
+                elif path == "/transport/metronome":
+                    enabled_value = field(form, "enabled")
+                    if enabled_value not in {"true", "false"}:
+                        raise WebConfigurationError(
+                            "L'état du métronome doit être true ou false."
+                        )
+                    sound = field(form, "sound")
+                    if sound not in SOUND_KITS:
+                        raise WebConfigurationError(
+                            "Le type de son du métronome est invalide."
+                        )
+                    result = request_transport(
+                        "set_metronome",
+                        enabled=enabled_value == "true",
+                        sound=sound,
                     )
                 else:
                     command = "play" if path == "/transport/play" else "stop"

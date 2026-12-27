@@ -26,6 +26,7 @@ from transport_protocol import (
     validate_tempo,
 )
 from jack_transport_api import JackTransportAPI
+from metronome import DEFAULT_SOUND, MetronomePlayer
 
 TICKS_PER_BEAT = 1920.0
 TICKS_PER_BEAT_INT = 1920
@@ -222,6 +223,9 @@ class TransportCoordinator:
         self.client: Any | None = None
         self.transport_api: JackTransportAPI | None = None
         self.jack_module: Any | None = None
+        self.metronome_player: MetronomePlayer | None = None
+        self.metronome_enabled = False
+        self.metronome_sound = DEFAULT_SOUND
         self.shutdown_event = threading.Event()
         self.last_error = "Connexion à JACK en attente."
         self._active_timebase = False
@@ -231,9 +235,24 @@ class TransportCoordinator:
         client = jack_module.Client("LooperPiTransport", no_start_server=True)
         try:
             client.set_shutdown_callback(self._jack_shutdown)
+            transport_api = JackTransportAPI(jack_module, client)
+            metronome_player = None
+            try:
+                metronome_player = MetronomePlayer(
+                    client,
+                    transport_api,
+                    jack_module,
+                    sound=self.metronome_sound,
+                )
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                jack_module.JackError,
+            ) as exc:
+                print(f"Métronome JACK indisponible : {exc}", flush=True)
             client.activate()
             clock = TransportClock(jack_module, settings)
-            transport_api = JackTransportAPI(jack_module, client)
             is_master = transport_api.set_timebase_callback(
                 clock.timebase_callback, conditional=True
             )
@@ -241,6 +260,17 @@ class TransportCoordinator:
                 raise TransportUnavailable(
                     "Un autre client JACK détient déjà le maître timebase."
                 )
+            if metronome_player is not None:
+                if metronome_player.connect_outputs():
+                    if self.metronome_enabled:
+                        if metronome_player.ready:
+                            metronome_player.set_enabled(True)
+                        else:
+                            print(metronome_player.error, flush=True)
+                            self.metronome_enabled = False
+                else:
+                    print(metronome_player.error, flush=True)
+                    self.metronome_enabled = False
         except (OSError, RuntimeError, jack_module.JackError):
             client.deactivate(ignore_errors=True)
             client.close(ignore_errors=True)
@@ -250,6 +280,7 @@ class TransportCoordinator:
         self.transport_api = transport_api
         self.clock = clock
         self.jack_module = jack_module
+        self.metronome_player = metronome_player
         self.shutdown_event.clear()
         self.last_error = ""
         self._active_timebase = True
@@ -270,6 +301,7 @@ class TransportCoordinator:
         self.transport_api = None
         self.clock = None
         self.jack_module = None
+        self.metronome_player = None
         self._active_timebase = False
 
     def _jack_shutdown(self, status: object, reason: str) -> None:
@@ -342,6 +374,29 @@ class TransportCoordinator:
             "effective": "now",
         }
 
+    def set_metronome(self, enabled: object, sound: object) -> dict[str, object]:
+        self._require_client()
+        player = self.metronome_player
+        if player is None:
+            raise TransportUnavailable("Le métronome JACK n'est pas disponible.")
+        if not isinstance(enabled, bool):
+            raise ValueError("L'état du métronome doit être booléen.")
+        if not isinstance(sound, str):
+            raise ValueError("Le type de son du métronome doit être une chaîne.")
+        if not enabled:
+            player.set_enabled(False)
+            self.metronome_enabled = False
+        if sound != player.sound:
+            player.select_sound(sound)
+        if enabled:
+            player.set_enabled(True)
+        self.metronome_enabled = enabled
+        self.metronome_sound = sound
+        return {
+            "message": "Métronome activé." if enabled else "Métronome désactivé.",
+            "metronome": player.status(),
+        }
+
     def status(self) -> dict[str, object]:
         client, clock, jack_module, transport_api = self._require_client()
         state, position = query_transport(transport_api, jack_module)
@@ -397,6 +452,18 @@ class TransportCoordinator:
             "meter": clock.active_settings.meter,
             "beats_per_bar": beats_per_bar,
             "subdivisions": beats_per_bar * 2,
+            "metronome": (
+                self.metronome_player.status()
+                if self.metronome_player is not None
+                else {
+                    "available": False,
+                    "enabled": False,
+                    "sound": self.metronome_sound,
+                    "sounds": [],
+                    "sample_rate": None,
+                    "error": "Le client JACK du métronome est indisponible.",
+                }
+            ),
         }
         if pending:
             result["pending"] = {
@@ -418,6 +485,10 @@ class TransportCoordinator:
             result = self.stop()
         elif command == "set_settings":
             result = self.set_settings(request.get("tempo"), request.get("meter"))
+        elif command == "set_metronome":
+            result = self.set_metronome(
+                request.get("enabled"), request.get("sound")
+            )
         else:
             raise ValueError("Commande de transport inconnue.")
         return {"ok": True, **result}

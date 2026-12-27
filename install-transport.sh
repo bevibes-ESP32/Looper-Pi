@@ -33,6 +33,45 @@ as_root() {
     fi
 }
 
+prepare_metronome_samples() {
+    local source_dir="$1"
+    local extracted_dir="$2"
+    local archive="$TEMP_DIR/looper-pi-source.tar.gz"
+    local sample_dir=""
+    local url="https://github.com/bevibes-ESP32/Looper-Pi/archive/refs/heads/${SOURCE_BRANCH}.tar.gz"
+    local sample_count
+
+    if [[ -d "$source_dir" ]]; then
+        sample_dir="$source_dir"
+    else
+        command -v tar >/dev/null 2>&1 ||
+            fail "tar is required to retrieve the metronome samples."
+        if command -v curl >/dev/null 2>&1; then
+            curl --fail --location --silent --show-error --connect-timeout 15 \
+                --max-time 300 --retry 2 --output "$archive" "$url"
+        elif command -v wget >/dev/null 2>&1; then
+            wget --https-only --quiet --tries=3 --timeout=300 \
+                --output-document="$archive" "$url"
+        else
+            fail "curl or wget is required to retrieve the metronome samples."
+        fi
+        tar -tzf "$archive" |
+            grep -E '/assets/Metronome/[^/]+\.wav$' >/dev/null ||
+            fail "The selected source branch does not contain the metronome WAV files."
+        mkdir -p "$extracted_dir"
+        tar -xzf "$archive" -C "$extracted_dir" --wildcards \
+            '*/assets/Metronome/*.wav'
+        sample_dir="$(find "$extracted_dir" -type d -path '*/assets/Metronome' -print -quit)"
+    fi
+
+    [[ -n "$sample_dir" && -d "$sample_dir" ]] ||
+        fail "Could not find assets/Metronome in the selected source."
+    sample_count="$(find "$sample_dir" -maxdepth 1 -type f -name '*.wav' | wc -l)"
+    [[ "$sample_count" -eq 140 ]] ||
+        fail "Expected 140 metronome WAV samples in $sample_dir; found $sample_count."
+    printf '%s\n' "$sample_dir"
+}
+
 download() {
     local remote_path="$1"
     local destination="$2"
@@ -63,6 +102,9 @@ install_transport_runtime() {
     local user_group="$2"
     local user_home="$3"
     local app_dir="$user_home/.local/share/looper-pi/audio"
+    local application_dir="$user_home/.local/share/looper-pi"
+    local sample_source
+    local sample_files=()
     local unit_dir="$user_home/.config/systemd/user"
 
     [[ -s "$unit_dir/looper-pi-audio.service" ]] ||
@@ -72,21 +114,32 @@ install_transport_runtime() {
     download "audio/jack_transport_api.py" "$TEMP_DIR/jack_transport_api.py"
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
+    download "audio/metronome.py" "$TEMP_DIR/metronome.py"
     download "systemd/looper-pi-transport.service" "$TEMP_DIR/looper-pi-transport.service"
     [[ -s "$TEMP_DIR/transport_coordinator.py" &&
         -s "$TEMP_DIR/jack_transport_api.py" &&
         -s "$TEMP_DIR/transport_client.py" &&
         -s "$TEMP_DIR/transport_protocol.py" &&
+        -s "$TEMP_DIR/metronome.py" &&
         -s "$TEMP_DIR/looper-pi-transport.service" ]] ||
         fail "One or more downloaded transport runtime files are empty."
+    sample_source="$(prepare_metronome_samples \
+        "${LOOPER_PI_SOURCE_DIR:-}/assets/Metronome" "$TEMP_DIR/source")"
+    shopt -s nullglob
+    sample_files=("$sample_source"/*.wav)
+    shopt -u nullglob
+    ((${#sample_files[@]} == 140)) ||
+        fail "The metronome sample set changed while it was being prepared."
     python3 -m py_compile \
         "$TEMP_DIR/transport_coordinator.py" \
         "$TEMP_DIR/jack_transport_api.py" \
         "$TEMP_DIR/transport_client.py" \
-        "$TEMP_DIR/transport_protocol.py" ||
+        "$TEMP_DIR/transport_protocol.py" \
+        "$TEMP_DIR/metronome.py" ||
         fail "The downloaded transport Python files did not pass syntax validation."
 
-    as_root install -d -o "$user" -g "$user_group" -m 0755 "$app_dir" "$unit_dir"
+    as_root install -d -o "$user" -g "$user_group" -m 0755 \
+        "$app_dir" "$application_dir/metronome" "$unit_dir"
     as_root install -o "$user" -g "$user_group" -m 0644 \
         "$TEMP_DIR/transport_coordinator.py" "$app_dir/transport_coordinator.py"
     as_root install -o "$user" -g "$user_group" -m 0644 \
@@ -95,6 +148,10 @@ install_transport_runtime() {
         "$TEMP_DIR/transport_client.py" "$app_dir/transport_client.py"
     as_root install -o "$user" -g "$user_group" -m 0644 \
         "$TEMP_DIR/transport_protocol.py" "$app_dir/transport_protocol.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "$TEMP_DIR/metronome.py" "$app_dir/metronome.py"
+    as_root install -o "$user" -g "$user_group" -m 0644 \
+        "${sample_files[@]}" "$application_dir/metronome/"
     as_root install -o "$user" -g "$user_group" -m 0644 \
         "$TEMP_DIR/looper-pi-transport.service" "$unit_dir/looper-pi-transport.service"
     printf 'Installed JACK transport runtime and user service for %s.\n' "$user"

@@ -101,6 +101,41 @@ class TransportProtocolTests(unittest.TestCase):
         self.assertEqual(client.transport_frame, 24000)
         self.assertEqual(client.transport_stop.call_count, 2)
 
+    def test_metronome_command_changes_only_metronome_state(self):
+        player = SimpleNamespace(
+            sound="Ableton",
+            select_sound=mock.Mock(),
+            set_enabled=mock.Mock(),
+            status=mock.Mock(
+                return_value={
+                    "available": True,
+                    "enabled": True,
+                    "sound": "Cubase",
+                    "sounds": ["Ableton", "Cubase"],
+                }
+            ),
+        )
+        client = SimpleNamespace(
+            transport_start=mock.Mock(),
+            transport_stop=mock.Mock(),
+        )
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = client
+        coordinator.clock = object()
+        coordinator.jack_module = object()
+        coordinator.transport_api = object()
+        coordinator.metronome_player = player
+
+        result = coordinator.dispatch(
+            {"command": "set_metronome", "enabled": True, "sound": "Cubase"}
+        )
+
+        self.assertTrue(result["ok"])
+        player.select_sound.assert_called_once_with("Cubase")
+        player.set_enabled.assert_called_once_with(True)
+        client.transport_start.assert_not_called()
+        client.transport_stop.assert_not_called()
+
     def test_settings_are_saved_atomically_and_loaded(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "transport.json"
@@ -353,6 +388,8 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('value="120"', page)
         self.assertIn('<option value="4/4" selected>4/4</option>', page)
         self.assertIn('id="transport-timeline"', page)
+        self.assertIn('id="metronome-toggle"', page)
+        self.assertIn('id="metronome-sound"', page)
         self.assertIn('fetch("/transport/status"', page)
         self.assertIn('<script nonce="token">', page)
 
@@ -396,6 +433,45 @@ class TransportWebTests(unittest.TestCase):
                 urlopen(f"{self.base_url}/transport/status", timeout=2)
         self.assertEqual(raised.exception.code, 503)
         self.assertEqual(json.load(raised.exception)["error"], "JACK indisponible")
+
+    def test_metronome_route_dispatches_without_restarting_jack(self):
+        request = Request(
+            f"{self.base_url}/transport/metronome",
+            data=urlencode(
+                {
+                    "csrf_token": "valid-token",
+                    "enabled": "true",
+                    "sound": "Ableton",
+                }
+            ).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": "looper_pi_csrf=valid-token",
+            },
+        )
+        with (
+            mock.patch.object(
+                web,
+                "request_transport",
+                return_value={
+                    "ok": True,
+                    "metronome": {
+                        "available": True,
+                        "enabled": True,
+                        "sound": "Ableton",
+                        "sounds": ["Ableton"],
+                    },
+                },
+            ) as transport_request,
+            mock.patch.object(web, "restart_audio_service") as restart,
+            urlopen(request, timeout=2) as response,
+        ):
+            self.assertEqual(response.status, 200)
+
+        transport_request.assert_called_once_with(
+            "set_metronome", enabled=True, sound="Ableton"
+        )
+        restart.assert_not_called()
 
     def test_transport_commands_require_csrf_and_validate_settings(self):
         def post(path, values, token="valid-token"):
