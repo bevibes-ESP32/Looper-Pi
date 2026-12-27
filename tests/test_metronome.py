@@ -247,12 +247,15 @@ class MetronomeScheduleTests(unittest.TestCase):
 
     def test_sample_sets_match_jack_sample_rates_and_decode_all_48khz_presets(self):
         rates = (32000, 44100, 48000, 88200, 96000, 176400, 192000)
+        removed_sounds = {"FL_Studio", "Logic", "Maschine", "Reason"}
         for sample_rate in rates:
             with self.subTest(sample_rate=sample_rate):
+                available = metronome.available_sounds(SAMPLE_DIRECTORY, sample_rate)
                 self.assertIn(
                     metronome.DEFAULT_SOUND,
-                    metronome.available_sounds(SAMPLE_DIRECTORY, sample_rate),
+                    available,
                 )
+                self.assertTrue(removed_sounds.isdisjoint(available))
                 pair = metronome.load_sound_pair(
                     SAMPLE_DIRECTORY, metronome.DEFAULT_SOUND, sample_rate
                 )

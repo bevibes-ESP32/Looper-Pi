@@ -13,13 +13,9 @@ from typing import Any
 SOUND_KITS = (
     "Ableton",
     "Cubase",
-    "FL_Studio",
-    "Logic",
-    "Maschine",
     "MPC",
     "Pro_Tools_Default",
     "Pro_Tools_Marimba",
-    "Reason",
     "Sonar",
 )
 DEFAULT_SOUND = "Ableton"

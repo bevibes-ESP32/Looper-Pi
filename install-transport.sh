@@ -67,8 +67,8 @@ prepare_metronome_samples() {
     [[ -n "$sample_dir" && -d "$sample_dir" ]] ||
         fail "Could not find assets/Metronome in the selected source."
     sample_count="$(find "$sample_dir" -maxdepth 1 -type f -name '*.wav' | wc -l)"
-    [[ "$sample_count" -eq 140 ]] ||
-        fail "Expected 140 metronome WAV samples in $sample_dir; found $sample_count."
+    [[ "$sample_count" -eq 84 ]] ||
+        fail "Expected 84 metronome WAV samples in $sample_dir; found $sample_count."
     printf '%s\n' "$sample_dir"
 }
 
@@ -128,7 +128,7 @@ install_transport_runtime() {
     shopt -s nullglob
     sample_files=("$sample_source"/*.wav)
     shopt -u nullglob
-    ((${#sample_files[@]} == 140)) ||
+    ((${#sample_files[@]} == 84)) ||
         fail "The metronome sample set changed while it was being prepared."
     python3 -m py_compile \
         "$TEMP_DIR/transport_coordinator.py" \

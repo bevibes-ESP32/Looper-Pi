@@ -390,6 +390,8 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('id="transport-timeline"', page)
         self.assertIn('id="metronome-toggle"', page)
         self.assertIn('id="metronome-sound"', page)
+        for removed_sound in ("FL_Studio", "Logic", "Maschine", "Reason"):
+            self.assertNotIn(f'<option value="{removed_sound}"', page)
         self.assertIn("result.metronome", page)
         self.assertIn("Le service transport n'a pas publié l'état du métronome.", page)
         self.assertIn('fetch("/transport/status"', page)
