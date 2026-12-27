@@ -11,3 +11,6 @@ git fetch origin
 git switch transport-baseline
 git pull --ff-only origin transport-baseline
 bash install-all.sh --repair
+
+sudo reboot
+
