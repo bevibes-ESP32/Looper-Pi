@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "audio"))
 
 import metronome
+import jack_transport_api
 import transport_coordinator
 
 
@@ -111,20 +112,32 @@ def make_position(**overrides):
         "beat_type": 4.0,
         "ticks_per_beat": 1920.0,
         "beats_per_minute": 120.0,
+        "tick_double": 0.0,
+        "bbt_offset": 0,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
 
 
 class MetronomeScheduleTests(unittest.TestCase):
-    def make_enabled_player(self, responses):
+    def make_enabled_player(self, responses, samplerate=48000):
         api = SimpleNamespace(query=mock.Mock(side_effect=responses))
         player = metronome.MetronomePlayer(
-            FakeClient(), api, FakeJack, directory=SAMPLE_DIRECTORY
+            FakeClient(samplerate), api, FakeJack, directory=SAMPLE_DIRECTORY
         )
         self.assertTrue(player.connect_outputs())
         player.set_enabled(True)
         return player
+
+    def make_timebase_position(self, clock, frame):
+        position = make_position(frame=frame, frame_rate=44100)
+        clock.timebase_callback(FakeJack.ROLLING, 0, position, True)
+        return position
+
+    @staticmethod
+    def make_test_sample(value=0.25):
+        sample = SimpleNamespace(left=(value,), right=(value,))
+        return SimpleNamespace(regular=sample, accent=sample)
 
     def test_coordinator_initializes_ready_player_at_jack_sample_rate(self):
         coordinator = transport_coordinator.TransportCoordinator()
@@ -234,6 +247,290 @@ class MetronomeScheduleTests(unittest.TestCase):
         self.assertEqual(
             metronome.click_events(1, six_eight, 24001, 48000, 1, 16),
             ((0, False, (1, 6)), (24000, True, (2, 1))),
+        )
+
+    def test_fractional_tick_schedules_the_reproduced_frame_286592_click(self):
+        settings = transport_coordinator.TransportSettings.create(240, "4/4")
+        clock = transport_coordinator.TransportClock(
+            SimpleNamespace(POSITION_BBT=FakeJack.POSITION_BBT), settings
+        )
+        first = self.make_timebase_position(clock, 286592)
+        second = make_position(**vars(first))
+        clock.timebase_callback(FakeJack.ROLLING, 64, second, False)
+        second.frame = 286656
+
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, first),
+                (FakeJack.ROLLING, second),
+            ],
+            samplerate=44100,
+        )
+        player._samples = self.make_test_sample()
+
+        player.process(64)
+        first_output = list(player.left_port.buffer)
+        player.process(64)
+        second_output = list(player.left_port.buffer)
+
+        self.assertEqual((first.bar, first.beat, first.tick), (7, 2, 1909))
+        self.assertAlmostEqual(first.tick_double, 1909.8993197278912)
+        self.assertEqual(first.bbt_offset, 0)
+        self.assertTrue(first.valid & jack_transport_api.JACK_TICK_DOUBLE)
+        self.assertEqual(first_output[58], 0.25)
+        self.assertEqual(sum(value != 0.0 for value in first_output), 1)
+        self.assertFalse(any(second_output))
+        self.assertEqual(player.status()["diagnostics"]["clicks_written"], 1)
+
+    def test_event_one_frame_before_on_and_after_block_boundary_is_written_once(self):
+        for boundary_delta, expected_offset in ((63, 63), (64, 0), (65, 1)):
+            with self.subTest(boundary_delta=boundary_delta):
+                settings = transport_coordinator.TransportSettings.create(
+                    240, "4/4"
+                )
+                clock = transport_coordinator.TransportClock(
+                    SimpleNamespace(POSITION_BBT=FakeJack.POSITION_BBT),
+                    settings,
+                )
+                frame = 26 * 11025 - boundary_delta
+                first = self.make_timebase_position(clock, frame)
+                second = make_position(**vars(first))
+                clock.timebase_callback(FakeJack.ROLLING, 64, second, False)
+                second.frame = frame + 64
+                player = self.make_enabled_player(
+                    [
+                        (FakeJack.ROLLING, first),
+                        (FakeJack.ROLLING, second),
+                    ],
+                    samplerate=44100,
+                )
+                player._samples = self.make_test_sample()
+
+                player.process(64)
+                first_output = list(player.left_port.buffer)
+                player.process(64)
+                second_output = list(player.left_port.buffer)
+
+                self.assertEqual(
+                    sum(value != 0.0 for value in first_output + second_output),
+                    1,
+                )
+                actual_output = (
+                    first_output
+                    if boundary_delta == 63
+                    else second_output
+                )
+                self.assertEqual(actual_output[expected_offset], 0.25)
+                self.assertEqual(
+                    player.status()["diagnostics"]["clicks_written"], 1
+                )
+
+    def test_boundary_deferred_click_is_cleared_by_stop_before_resume(self):
+        settings = transport_coordinator.TransportSettings.create(240, "4/4")
+        clock = transport_coordinator.TransportClock(
+            SimpleNamespace(POSITION_BBT=FakeJack.POSITION_BBT), settings
+        )
+        first = self.make_timebase_position(clock, 286586)
+        stopped = make_position(frame=286650, frame_rate=44100)
+        resumed = self.make_timebase_position(clock, 0)
+        player = self.make_enabled_player(
+            [
+                (FakeJack.ROLLING, first),
+                (FakeJack.STOPPED, stopped),
+                (FakeJack.ROLLING, resumed),
+            ],
+            samplerate=44100,
+        )
+        player._samples = self.make_test_sample()
+
+        player.process(64)
+        self.assertIsNotNone(player._pending_click)
+        player.process(64)
+        self.assertIsNone(player._pending_click)
+        player.process(64)
+
+        self.assertEqual(player.left_port.buffer[0], 0.25)
+        self.assertEqual(player.status()["diagnostics"]["clicks_written"], 1)
+
+    def test_forward_and_backward_rolling_locates_reset_scheduled_beat(self):
+        for initial_frame, locate_frame in ((0, 192000), (192000, 0)):
+            with self.subTest(
+                initial_frame=initial_frame, locate_frame=locate_frame
+            ):
+                settings = transport_coordinator.TransportSettings.create(
+                    120, "4/4"
+                )
+                clock = transport_coordinator.TransportClock(
+                    SimpleNamespace(POSITION_BBT=FakeJack.POSITION_BBT),
+                    settings,
+                )
+                initial = make_position(
+                    frame=initial_frame, frame_rate=48000
+                )
+                clock.timebase_callback(
+                    FakeJack.ROLLING, 0, initial, True
+                )
+                located = make_position(
+                    frame=locate_frame, frame_rate=48000
+                )
+                clock.timebase_callback(
+                    FakeJack.ROLLING, 0, located, True
+                )
+                player = self.make_enabled_player(
+                    [
+                        (FakeJack.ROLLING, initial),
+                        (FakeJack.ROLLING, located),
+                    ]
+                )
+                player._samples = self.make_test_sample()
+
+                player.process(64)
+                first_output = list(player.left_port.buffer)
+                player.process(64)
+                second_output = list(player.left_port.buffer)
+
+                self.assertEqual(first_output[0], 0.25)
+                self.assertEqual(second_output[0], 0.25)
+                self.assertEqual(
+                    player.status()["diagnostics"]["clicks_written"], 2
+                )
+
+    def test_forward_and_backward_locates_discard_pending_boundary_click(self):
+        for locate_frame in (0, 441000):
+            with self.subTest(locate_frame=locate_frame):
+                clock = transport_coordinator.TransportClock(
+                    SimpleNamespace(POSITION_BBT=FakeJack.POSITION_BBT),
+                    transport_coordinator.TransportSettings.create(240, "4/4"),
+                )
+                first = self.make_timebase_position(clock, 286586)
+                located = self.make_timebase_position(clock, locate_frame)
+                player = self.make_enabled_player(
+                    [
+                        (FakeJack.ROLLING, first),
+                        (FakeJack.ROLLING, located),
+                    ],
+                    samplerate=44100,
+                )
+                player._samples = self.make_test_sample()
+
+                player.process(64)
+                self.assertIsNotNone(player._pending_click)
+                player.process(64)
+
+                self.assertIsNone(player._pending_click)
+                self.assertEqual(player.left_port.buffer[0], 0.25)
+                self.assertEqual(
+                    player.status()["diagnostics"]["clicks_written"], 1
+                )
+
+    def test_tick_double_and_bbt_offset_are_used_only_with_valid_flags(self):
+        fractional = make_position(
+            frame_rate=44100,
+            beats_per_minute=240.0,
+            bar=7,
+            beat=2,
+            tick=1909,
+            tick_double=1909.8993197278912,
+            bbt_offset=100,
+            valid=(
+                FakeJack.POSITION_BBT
+                | jack_transport_api.JACK_TICK_DOUBLE
+            ),
+        )
+        self.assertEqual(
+            metronome.click_events(
+                1, fractional, 64, 44100, 1, FakeJack.POSITION_BBT, (7, 2)
+            ),
+            ((58, False, (7, 3)),),
+        )
+
+        integer_fallback = make_position(
+            frame_rate=44100,
+            beats_per_minute=240.0,
+            bar=7,
+            beat=2,
+            tick=1909,
+            tick_double=1919.5,
+            bbt_offset=1000,
+        )
+        self.assertEqual(
+            metronome.click_events(
+                1,
+                integer_fallback,
+                64,
+                44100,
+                1,
+                FakeJack.POSITION_BBT,
+                (7, 2),
+            ),
+            ((64, False, (7, 3)),),
+        )
+
+        offset_position = make_position(
+            bar=1,
+            beat=1,
+            tick=1919,
+            tick_double=1919.5,
+            bbt_offset=10,
+            valid=(
+                FakeJack.POSITION_BBT
+                | jack_transport_api.JACK_TICK_DOUBLE
+                | jack_transport_api.JACK_BBT_FRAME_OFFSET
+            ),
+        )
+        self.assertEqual(
+            metronome.click_events(
+                1, offset_position, 24000, 48000, 1, FakeJack.POSITION_BBT
+            ),
+            ((23997, False, (1, 3)),),
+        )
+
+        offset_ignored = make_position(
+            tick=1919,
+            tick_double=1919.5,
+            bbt_offset=10,
+        )
+        self.assertEqual(
+            metronome.click_events(
+                1, offset_ignored, 24000, 48000, 1, FakeJack.POSITION_BBT
+            ),
+            ((13, False, (1, 2)),),
+        )
+
+    def test_invalid_bbt_does_not_schedule_a_fractional_click(self):
+        position = make_position(
+            valid=(
+                jack_transport_api.JACK_TICK_DOUBLE
+                | jack_transport_api.JACK_BBT_FRAME_OFFSET
+            ),
+            tick_double=100.5,
+            bbt_offset=3,
+        )
+
+        self.assertEqual(
+            metronome.click_events(1, position, 64, 48000, 1, 16), ()
+        )
+
+    def test_changed_tempo_and_meter_are_used_for_new_measure_click(self):
+        position = make_position(
+            bar=2,
+            beat=1,
+            tick=0,
+            beats_per_bar=3.0,
+            beats_per_minute=90.0,
+            tick_double=0.0,
+            valid=(
+                FakeJack.POSITION_BBT
+                | jack_transport_api.JACK_TICK_DOUBLE
+                | jack_transport_api.JACK_BBT_FRAME_OFFSET
+            ),
+        )
+
+        self.assertEqual(
+            metronome.click_events(
+                1, position, 64, 48000, 1, FakeJack.POSITION_BBT
+            ),
+            ((0, True, (2, 1)),),
         )
 
     def test_scheduler_ignores_stopped_invalid_and_inconsistent_positions(self):

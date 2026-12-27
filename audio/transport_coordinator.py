@@ -26,7 +26,11 @@ from transport_protocol import (
     validate_tempo,
 )
 from callback_timing import CallbackTiming
-from jack_transport_api import JackTransportAPI
+from jack_transport_api import (
+    JACK_BBT_FRAME_OFFSET,
+    JACK_TICK_DOUBLE,
+    JackTransportAPI,
+)
 from metronome import DEFAULT_SOUND, MetronomePlayer
 
 TICKS_PER_BEAT = 1920.0
@@ -178,6 +182,9 @@ class TransportClock:
             position.bar = bar_index + 1
             position.beat = beat_index + 1
             position.tick = int(self._tick)
+            position.tick_double = self._tick
+            position.bbt_offset = 0
+            position.valid |= JACK_TICK_DOUBLE | JACK_BBT_FRAME_OFFSET
             position.bar_start_tick = (
                 bar_index * beats_per_bar * TICKS_PER_BEAT_INT
             )
@@ -215,6 +222,9 @@ class TransportClock:
                     position.beats_per_minute = pending.settings.tempo
 
         position.tick = int(self._tick)
+        position.tick_double = self._tick
+        position.bbt_offset = 0
+        position.valid |= JACK_TICK_DOUBLE | JACK_BBT_FRAME_OFFSET
 
 
 class TransportCoordinator:

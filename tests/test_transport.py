@@ -46,7 +46,32 @@ class TransportProtocolTests(unittest.TestCase):
 
         self.assertEqual((position.bar, position.beat, position.tick), (2, 1, 0))
         self.assertEqual(position.bar_start_tick, 7680)
-        self.assertEqual(position.valid, 16)
+        self.assertEqual(
+            position.valid,
+            16
+            | jack_transport_api.JACK_TICK_DOUBLE
+            | jack_transport_api.JACK_BBT_FRAME_OFFSET,
+        )
+        self.assertEqual(position.tick_double, 0.0)
+        self.assertEqual(position.bbt_offset, 0)
+
+    def test_timebase_publishes_fractional_tick_at_reproduced_frame(self):
+        jack = SimpleNamespace(POSITION_BBT=16)
+        clock = transport_coordinator.TransportClock(
+            jack, transport_coordinator.TransportSettings.create(240, "4/4")
+        )
+        position = make_position(frame=286592)
+        position.frame_rate = 44100
+
+        clock.timebase_callback(1, 0, position, True)
+
+        self.assertEqual((position.bar, position.beat, position.tick), (7, 2, 1909))
+        self.assertAlmostEqual(position.tick_double, 1909.8993197278912)
+        self.assertEqual(position.bbt_offset, 0)
+        self.assertTrue(position.valid & jack_transport_api.JACK_TICK_DOUBLE)
+        self.assertTrue(
+            position.valid & jack_transport_api.JACK_BBT_FRAME_OFFSET
+        )
 
     def test_live_settings_take_effect_at_the_next_bar_boundary(self):
         jack = SimpleNamespace(POSITION_BBT=16)
@@ -578,6 +603,8 @@ def make_position(frame=0, bar=1):
         beat_type=4.0,
         beats_per_minute=120.0,
         ticks_per_beat=1920.0,
+        tick_double=0.0,
+        bbt_offset=0,
     )
 
 

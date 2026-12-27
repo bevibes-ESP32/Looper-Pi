@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from callback_timing import CallbackTiming
+from jack_transport_api import JACK_BBT_FRAME_OFFSET, JACK_TICK_DOUBLE
 
 _STAT_CALLBACKS = 0
 _STAT_ROLLING_CALLBACKS = 1
@@ -32,6 +33,8 @@ SOUND_KITS = (
 DEFAULT_SOUND = "Ableton"
 OUTPUT_PORTS = ("metronome_L", "metronome_R")
 RELEASE_MILLISECONDS = 3
+JACK_FRAME_MASK = 0xFFFFFFFF
+JACK_FRAME_HALF_RANGE = 0x80000000
 
 
 @dataclass(frozen=True)
@@ -163,6 +166,13 @@ def load_sound_pair(
     return SoundPair(regular, accent)
 
 
+def _ceil_frame_offset(offset: float) -> int:
+    nearest_frame = round(offset)
+    if math.isclose(offset, nearest_frame, rel_tol=0.0, abs_tol=1e-9):
+        return int(nearest_frame)
+    return math.ceil(offset)
+
+
 def click_events(
     state: int,
     position: Any,
@@ -177,6 +187,7 @@ def click_events(
     if getattr(position, "unique_1", 1) != getattr(position, "unique_2", 1):
         return ()
 
+    valid = int(position.valid)
     beats_per_bar_value = float(position.beats_per_bar)
     if not math.isfinite(beats_per_bar_value) or beats_per_bar_value < 1:
         return ()
@@ -186,7 +197,16 @@ def click_events(
     frame_rate = float(position.frame_rate)
     bar = int(position.bar)
     beat = int(position.beat)
-    tick = float(position.tick)
+    tick = (
+        float(position.tick_double)
+        if valid & JACK_TICK_DOUBLE
+        else float(position.tick)
+    )
+    bbt_offset = (
+        int(position.bbt_offset)
+        if valid & JACK_BBT_FRAME_OFFSET
+        else 0
+    )
     if (
         beats_per_bar < 1
         or bar < 1
@@ -200,12 +220,21 @@ def click_events(
         or abs(frame_rate - sample_rate) >= 0.5
         or not math.isfinite(tick)
         or not 0 <= tick < ticks_per_beat
+        or bbt_offset < 0
         or frame_count <= 0
         or sample_rate <= 0
     ):
         return ()
 
     frames_per_beat = frame_rate * 60.0 / tempo
+    tick_at_cycle_start = tick + bbt_offset * ticks_per_beat / frames_per_beat
+    beats_advanced = int(tick_at_cycle_start // ticks_per_beat)
+    tick = tick_at_cycle_start - beats_advanced * ticks_per_beat
+    absolute_beat_index = (
+        (bar - 1) * beats_per_bar + beat - 1 + beats_advanced
+    )
+    bar = absolute_beat_index // beats_per_bar + 1
+    beat = absolute_beat_index % beats_per_bar + 1
     if tick == 0:
         first_offset = 0.0
         first_beat = beat
@@ -214,8 +243,13 @@ def click_events(
         first_beat = beat + 1
     events = []
     event_index = 0
-    while math.ceil(first_offset + event_index * frames_per_beat) < frame_count:
-        offset = int(math.ceil(first_offset + event_index * frames_per_beat))
+    while (
+        _ceil_frame_offset(first_offset + event_index * frames_per_beat)
+        <= frame_count
+    ):
+        offset = _ceil_frame_offset(
+            first_offset + event_index * frames_per_beat
+        )
         beat_index = first_beat - 1 + event_index
         event_bar = bar + beat_index // beats_per_bar
         event_beat = beat_index % beats_per_bar + 1
@@ -255,6 +289,9 @@ class MetronomePlayer:
         )
         self._voices: list[tuple[StereoSample, int]] = []
         self._last_scheduled_beat: tuple[int, int] | None = None
+        self._pending_click: tuple[int, bool, tuple[int, int]] | None = None
+        self._last_position_frame: int | None = None
+        self._last_frame_count = 0
         self._callback_stats = array("Q", [0]) * _STAT_COUNT
 
         self.left_port = client.outports.register(OUTPUT_PORTS[0])
@@ -395,8 +432,14 @@ class MetronomePlayer:
             self.enabled = False
             self._voices.clear()
             self._release_remaining = 0
+            self._reset_schedule()
             return
         self._query_error = ""
+
+        if state == self.jack_module.ROLLING:
+            self._observe_position(position.frame, frame_count)
+        else:
+            self._reset_schedule()
 
         if state == self.jack_module.ROLLING:
             self._callback_stats[_STAT_ROLLING_CALLBACKS] += 1
@@ -406,8 +449,14 @@ class MetronomePlayer:
                 self._callback_stats[_STAT_INCONSISTENT_BBT] += 1
 
         if not self.enabled or state != self.jack_module.ROLLING:
-            if state != self.jack_module.ROLLING:
-                self._last_scheduled_beat = None
+            if not self.enabled:
+                if (
+                    self._pending_click is not None
+                    and self._last_scheduled_beat
+                    == self._pending_click[2]
+                ):
+                    self._last_scheduled_beat = None
+                self._pending_click = None
             if self._voices and self._release_remaining == 0:
                 self._release_remaining = self._release_frames
             callback_has_click = False
@@ -435,16 +484,42 @@ class MetronomePlayer:
         self._release_remaining = 0
         callback_has_click = self._render_voices(left, right, frame_count)
         if self._samples is not None:
-            events = click_events(
-                state,
-                position,
-                frame_count,
-                self.sample_rate,
-                self.jack_module.ROLLING,
-                self.jack_module.POSITION_BBT,
-                self._last_scheduled_beat,
-            )
+            current_frame = int(position.frame) & JACK_FRAME_MASK
+            pending_event = self._take_pending_click(current_frame, frame_count)
+            if pending_event is not None:
+                pending_offset, pending_accented, pending_key = pending_event
+                events = (
+                    (pending_offset, pending_accented, pending_key),
+                ) + click_events(
+                    state,
+                    position,
+                    frame_count,
+                    self.sample_rate,
+                    self.jack_module.ROLLING,
+                    self.jack_module.POSITION_BBT,
+                    self._last_scheduled_beat,
+                )
+            elif self._pending_click is None:
+                events = click_events(
+                    state,
+                    position,
+                    frame_count,
+                    self.sample_rate,
+                    self.jack_module.ROLLING,
+                    self.jack_module.POSITION_BBT,
+                    self._last_scheduled_beat,
+                )
+            else:
+                events = ()
             for offset, accented, absolute_beat in events:
+                if offset == frame_count:
+                    self._pending_click = (
+                        (current_frame + frame_count) & JACK_FRAME_MASK,
+                        accented,
+                        absolute_beat,
+                    )
+                    self._last_scheduled_beat = absolute_beat
+                    continue
                 sample = self._samples.accent if accented else self._samples.regular
                 count = min(frame_count - offset, len(sample.left))
                 for index in range(count):
@@ -460,6 +535,44 @@ class MetronomePlayer:
         if callback_has_click:
             self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
             self._clip_buffers(left, right, frame_count)
+
+    def _observe_position(self, frame: int, frame_count: int) -> None:
+        current_frame = int(frame) & JACK_FRAME_MASK
+        if self._last_position_frame is not None:
+            expected_frame = (
+                self._last_position_frame + self._last_frame_count
+            ) & JACK_FRAME_MASK
+            if current_frame != expected_frame:
+                self._pending_click = None
+                self._last_scheduled_beat = None
+        self._last_position_frame = current_frame
+        self._last_frame_count = frame_count
+
+    def _take_pending_click(
+        self, current_frame: int, frame_count: int
+    ) -> tuple[int, bool, tuple[int, int]] | None:
+        pending = self._pending_click
+        if pending is None:
+            return None
+
+        target_frame, accented, beat_key = pending
+        offset = (target_frame - current_frame) & JACK_FRAME_MASK
+        if offset < JACK_FRAME_HALF_RANGE:
+            if offset < frame_count:
+                self._pending_click = None
+                return offset, accented, beat_key
+            return None
+
+        self._pending_click = None
+        if self._last_scheduled_beat == beat_key:
+            self._last_scheduled_beat = None
+        return None
+
+    def _reset_schedule(self) -> None:
+        self._pending_click = None
+        self._last_scheduled_beat = None
+        self._last_position_frame = None
+        self._last_frame_count = 0
 
     @staticmethod
     def _clip_buffers(left: Any, right: Any, frame_count: int) -> None:

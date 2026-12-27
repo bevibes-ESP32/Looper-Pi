@@ -9,6 +9,10 @@ import platform
 from typing import Any, Callable
 
 
+JACK_BBT_FRAME_OFFSET = 0x40
+JACK_TICK_DOUBLE = 0x200
+
+
 _MACHINE = platform.machine().lower()
 _IS_UNPACKED_JACK_ARCH = _MACHINE.startswith(
     ("arm", "aarch64", "mips", "ppc", "powerpc")
