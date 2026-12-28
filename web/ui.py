@@ -175,7 +175,9 @@ def render_app_shell(
         f'{" hidden" if initial_page != "setup" else ""}>'
         f'<article class="module-card module-card--setup">'
         f'<p class="module-eyebrow">{PAGE_LABELS["setup"]}</p>'
-        f"<h1>Réglages audio</h1>{setup_markup}</article></section>"
+        f'<h1>R\u00e9glages audio</h1>'
+        f'<p id="audio-settings-status" class="warning" aria-live="polite">'
+        f"Lecture de l\u2019\u00e9tat des param\u00e8tres\u2026</p>{setup_markup}</article></section>"
     )
     page_script = f"""<script nonce="{escape(csrf_token, quote=True)}">
 (() => {{
@@ -225,14 +227,13 @@ def render_app_shell(
 <span class="brand-mark" aria-hidden="true"><span class="brand-waveform"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
 <span><strong>Looper-Pi</strong><small>Loop. Create. Perform.</small></span>
 </a>
-{xrun_markup}
 </div>
+{xrun_markup}
 {navigation}
 </div>
 {shared_markup}
 <section class="notification-zone" aria-label="Notifications">
 <p id="transport-message" aria-live="polite"></p>
-<p id="audio-settings-status" class="warning" aria-live="polite">Lecture de l’état des paramètres…</p>
 </section>
 </header>
 <main class="page-content" aria-label="Contenu de la page">
@@ -241,7 +242,6 @@ def render_app_shell(
 </main>
 <footer class="app-footer">
 {status_markup}
-<small>Looper Pi · Accès prévu au réseau local uniquement.</small>
 </footer>
 </div>
 {page_script}

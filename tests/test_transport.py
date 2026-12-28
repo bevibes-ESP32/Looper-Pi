@@ -631,9 +631,25 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn("Loop. Create. Perform.", page)
         self.assertIn('id="xrun-count"', page)
         self.assertIn('id="xrun-reset"', page)
+        header = page.split('<header class="app-header">', 1)[1].split(
+            "</header>", 1
+        )[0]
+        self.assertIn('class="xrun-counter"', header)
+        self.assertIn('id="xrun-count"', header)
+        self.assertIn('id="xrun-reset"', header)
+        self.assertLess(
+            header.index('class="xrun-counter"'),
+            header.index('<nav class="page-navigation"'),
+        )
+        self.assertNotIn("Looper Pi · Accès prévu au réseau local uniquement.", page)
+        self.assertIn(
+            ".xrun-details {\n    position: absolute;",
+            page,
+        )
         footer_position = page.index('<footer class="app-footer">')
         self.assertGreater(page.index('id="jack-status"'), footer_position)
         self.assertGreater(page.index('id="transport-state"'), footer_position)
+        self.assertGreater(page.index('id="jack-restart"'), footer_position)
         self.assertGreater(page.index('id="xrun-status"'), footer_position)
         self.assertGreater(page.index('id="jack-action-status"'), footer_position)
 
@@ -723,7 +739,12 @@ class TransportWebTests(unittest.TestCase):
             self.assertIn(f'data-page-view="{page_name}"', page)
         setup = page.split('data-page-view="setup"', 1)[1].split("</section>", 1)[0]
         self.assertIn('id="audio-settings-form"', setup)
+        self.assertIn('id="audio-settings-status"', setup)
         self.assertIn('id="software-monitor"', setup)
+        notification_zone = page.split(
+            '<section class="notification-zone"', 1
+        )[1].split("</section>", 1)[0]
+        self.assertNotIn('id="audio-settings-status"', notification_zone)
         self.assertIn('id="transport-play"', page)
         self.assertIn('id="xrun-count"', page)
         self.assertIn('id="jack-status"', page)
