@@ -419,6 +419,19 @@ class MetronomePlayer:
     def _buffers(self, frame_count: int) -> tuple[Any, Any]:
         left = self.left_port.get_array()
         right = self.right_port.get_array()
+        left_fill = getattr(type(left), "fill", None)
+        right_fill = getattr(type(right), "fill", None)
+        if (
+            frame_count > 0
+            and callable(left_fill)
+            and callable(right_fill)
+            and len(left) == frame_count
+            and len(right) == frame_count
+        ):
+            left.fill(0.0)
+            right.fill(0.0)
+            return left, right
+
         for index in range(frame_count):
             left[index] = 0.0
             right[index] = 0.0

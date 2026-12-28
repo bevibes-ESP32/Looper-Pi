@@ -35,6 +35,29 @@ class FakeBuffer(list):
         super().__setitem__(index, value)
 
 
+class FillBuffer:
+    def __init__(self, values):
+        self.values = list(values)
+        self.fill_calls = 0
+        self.index_writes = 0
+
+    def __len__(self):
+        return len(self.values)
+
+    def __getitem__(self, index):
+        return self.values[index]
+
+    def __setitem__(self, index, value):
+        if isinstance(index, slice):
+            raise AssertionError("Expected indexed fallback writes")
+        self.index_writes += 1
+        self.values[index] = value
+
+    def fill(self, value):
+        self.fill_calls += 1
+        self.values[:] = [value] * len(self.values)
+
+
 class NoAccessBuffer:
     def __getitem__(self, _index):
         raise AssertionError("Silent volume application read an audio buffer")
@@ -963,6 +986,74 @@ class MetronomeScheduleTests(unittest.TestCase):
         clip_buffers.assert_not_called()
         self.assertEqual(player.left_port.buffer, [0.0] * 64)
         self.assertEqual(player.right_port.buffer, [0.0] * 64)
+
+    def test_buffers_bulk_fill_exact_blocks_on_both_channels(self):
+        player = self.make_enabled_player([])
+
+        for frame_count in (1, 32, 64, 128, 256):
+            with self.subTest(frame_count=frame_count):
+                left = FillBuffer([0.25] * frame_count)
+                right = FillBuffer([-0.5] * frame_count)
+                player.left_port = SimpleNamespace(get_array=lambda: left)
+                player.right_port = SimpleNamespace(get_array=lambda: right)
+
+                result_left, result_right = player._buffers(frame_count)
+
+                self.assertIs(result_left, left)
+                self.assertIs(result_right, right)
+                self.assertEqual(left.values, [0.0] * frame_count)
+                self.assertEqual(right.values, [0.0] * frame_count)
+                self.assertEqual(left.fill_calls, 1)
+                self.assertEqual(right.fill_calls, 1)
+                self.assertEqual(left.index_writes, 0)
+                self.assertEqual(right.index_writes, 0)
+
+    def test_buffers_preserve_fallback_for_simulated_and_unexpected_sizes(self):
+        player = self.make_enabled_player([])
+        left = FakeBuffer([0.25, 0.5, -0.5, 0.75, 1.0])
+        right = FakeBuffer([-0.25, -0.5, 0.5, -0.75, -1.0])
+        player.left_port = SimpleNamespace(get_array=lambda: left)
+        player.right_port = SimpleNamespace(get_array=lambda: right)
+
+        player._buffers(4)
+
+        self.assertEqual(left, [0.0, 0.0, 0.0, 0.0, 1.0])
+        self.assertEqual(right, [0.0, 0.0, 0.0, 0.0, -1.0])
+
+        left = FillBuffer([0.25] * 5)
+        right = FillBuffer([-0.5] * 5)
+        player.left_port = SimpleNamespace(get_array=lambda: left)
+        player.right_port = SimpleNamespace(get_array=lambda: right)
+
+        player._buffers(4)
+
+        self.assertEqual(left.values, [0.0, 0.0, 0.0, 0.0, 0.25])
+        self.assertEqual(right.values, [0.0, 0.0, 0.0, 0.0, -0.5])
+        self.assertEqual(left.fill_calls, 0)
+        self.assertEqual(right.fill_calls, 0)
+        self.assertEqual(left.index_writes, 4)
+        self.assertEqual(right.index_writes, 4)
+
+    def test_buffers_keep_short_and_empty_buffer_behavior(self):
+        player = self.make_enabled_player([])
+        left = [0.25]
+        right = [-0.5]
+        player.left_port = SimpleNamespace(get_array=lambda: left)
+        player.right_port = SimpleNamespace(get_array=lambda: right)
+
+        with self.assertRaises(IndexError):
+            player._buffers(2)
+
+        self.assertEqual(left, [0.0])
+        self.assertEqual(right, [0.0])
+
+        left = []
+        right = []
+        player.left_port = SimpleNamespace(get_array=lambda: left)
+        player.right_port = SimpleNamespace(get_array=lambda: right)
+        self.assertEqual(player._buffers(0), (left, right))
+        self.assertEqual(left, [])
+        self.assertEqual(right, [])
 
     def test_new_voice_triggers_clipping(self):
         player = self.make_enabled_player(
