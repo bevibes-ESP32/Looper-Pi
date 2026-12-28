@@ -50,38 +50,38 @@ def _page_placeholders() -> str:
         if page == "looper":
             track_rows = []
             for number, color_class in enumerate(sample(TRACK_COLOR_CLASSES, 4), 1):
-                title_id = f"looper-track-{number}-title"
                 track_rows.append(
-                    f"""<article class="track-row {color_class}" aria-labelledby="{title_id}">
+                    f"""<article class="track-row {color_class}" aria-label="Piste {number}">
 <div class="track-identity">
-<span class="track-number" aria-hidden="true">{number:02d}</span>
-<h2 id="{title_id}">Piste {number}</h2>
+<span class="track-number" aria-hidden="true">{number}</span>
 </div>
-<div class="track-controls" role="group" aria-label="Commandes de la piste {number}">
+<div class="track-controls" role="group" aria-label="Commandes">
 <div class="track-primary-actions">
-<button class="track-command track-command--primary" type="button" disabled title="Commande non connectée">REC / PLAY / OVERDUB</button>
-<button class="track-command" type="button" disabled title="Commande non connectée">STOP / MUTE</button>
+<button class="track-command track-command--primary" type="button" disabled>REC / PLAY / OVERDUB</button>
+<button class="track-command" type="button" disabled>STOP / MUTE</button>
 </div>
 <div class="track-secondary-actions">
-<div class="track-state">
 <span class="track-led" role="img" aria-label="État de piste indisponible"></span>
-<span>Indisponible</span>
-</div>
-<button class="track-sync" type="button" disabled title="Commande non connectée">SYNC</button>
+<button class="track-sync" type="button" disabled aria-label="SYNC indisponible">SYNC</button>
 </div>
 </div>
-<div class="track-timeline-block">
-<div class="track-timeline-heading">
-<span>Progression</span>
-<span class="track-length">
-<span>Longueur</span>
-<output aria-label="Longueur de boucle indisponible">—</output>
-<small>mesures en synchro · min:s en libre</small>
-</span>
-</div>
+<div class="track-timeline-block" aria-label="Progression et longueur indisponibles">
 <div class="track-timeline" role="img" aria-label="Progression de lecture indisponible">
 <span class="track-timeline-fill" aria-hidden="true"></span>
 </div>
+<output class="track-length" aria-label="Longueur de boucle indisponible">—</output>
+</div>
+<div class="track-volume">
+<span class="track-control-label" aria-hidden="true">VOL</span>
+<div class="track-volume-slider" role="img" aria-label="Volume de piste indisponible" aria-disabled="true"></div>
+<span class="track-volume-value" aria-hidden="true">N/D</span>
+</div>
+<div class="track-pan">
+<span class="track-control-label" aria-hidden="true">PAN</span>
+<button class="track-pan-knob" type="button" disabled aria-label="Panoramique de piste indisponible">
+<span class="track-pan-marker" aria-hidden="true"></span>
+</button>
+<span class="track-pan-scale" aria-hidden="true"><span>L</span><span>C</span><span>R</span></span>
 </div>
 <div class="track-vu" role="img" aria-label="Niveau audio indisponible">
 <span class="track-vu-label">VU</span>
@@ -93,9 +93,6 @@ def _page_placeholders() -> str:
             sections.append(
                 f'<section class="page-view page-view--looper" data-page-view="looper">'
                 '<article class="module-card module-card--looper">'
-                '<p class="module-eyebrow">LOOPER</p>'
-                "<h1>Pistes de boucle</h1>"
-                '<p class="looper-notice">Commandes et données SooperLooper non connectées.</p>'
                 '<div class="looper-board" aria-label="Présentation de quatre pistes">'
                 '<button class="single-multi" type="button" disabled '
                 'aria-label="Mode SINGLE / MULTI indisponible">'
