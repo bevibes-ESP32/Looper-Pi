@@ -615,6 +615,45 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('fetch("/transport/status"', page)
         self.assertIn('<script nonce="token">', page)
 
+    def test_timeline_interpolates_one_anchor_without_polling_per_frame(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+        interpolation = page.split(
+            "function interpolatedTimelinePosition(anchor, now)", 1
+        )[1].split("\n    function renderTimelineFrame", 1)[0]
+        frame = page.split("function renderTimelineFrame(now)", 1)[1].split(
+            "\n    function synchronizeTimeline", 1
+        )[0]
+        synchronization = page.split(
+            "function synchronizeTimeline(result, count, progress)", 1
+        )[1].split("\n    async function updateStatus", 1)[0]
+
+        self.assertEqual(page.count("requestAnimationFrame("), 1)
+        self.assertEqual(page.count('fetch("/transport/status"'), 1)
+        self.assertIn("performance.now()", page)
+        self.assertIn("now - anchor.receivedAt", interpolation)
+        self.assertIn("anchor.progress + beatsElapsed / anchor.beatsPerBar", interpolation)
+        self.assertIn("elapsed * anchor.tempo / 60", interpolation)
+        self.assertNotIn("anchor.progress +=", interpolation)
+        self.assertNotIn("fetch(", frame)
+        for field in (
+            "bar: Number(result.bar)",
+            "progress,",
+            "tempo: Number(result.tempo)",
+            "beatsPerBar: Number(result.beats_per_bar)",
+            "state: result.state",
+            "receivedAt: performance.now()",
+        ):
+            self.assertIn(field, synchronization)
+        self.assertIn("stopTimelineAnimation();", synchronization)
+        self.assertIn('cell.style.setProperty("--cell-fill", currentFill);', page)
+        self.assertIn("renderTimeline(timelineCellCount, 0, false);", page)
+        self.assertIn("if (document.hidden) {\n            stopTimelineAnimation();", page)
+        self.assertIn("nextDelay = result.running ? 100 : 1000;", page)
+
     def test_transport_status_endpoint_reports_service_state(self):
         result = {"ok": True, "state": "rolling", "bar": 3}
         with mock.patch.object(web, "request_transport", return_value=result) as request:

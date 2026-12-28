@@ -2108,6 +2108,9 @@ def transport_control_script(csrf_token: str) -> str:
     let confirmedVolume = 100;
     let metronomeBusy = false;
     let volumeTimer = 0;
+    let timelineCellCount = timeline.children.length || 8;
+    let timelineAnchor = null;
+    let animationFrame = null;
 
     function renderMetronome(
         result,
@@ -2169,7 +2172,7 @@ def transport_control_script(csrf_token: str) -> str:
                 : "Indisponible");
     }
 
-    function renderTimeline(count, progress) {
+    function renderTimeline(count, progress, synchronized = true) {
         if (timeline.children.length !== count) {
             timeline.replaceChildren();
             for (let index = 0; index < count; index += 1) {
@@ -2180,11 +2183,91 @@ def transport_control_script(csrf_token: str) -> str:
             }
             timeline.style.setProperty("--subdivision-count", String(count));
         }
-        const current = Math.min(count - 1, Math.floor(progress * count));
+        timelineCellCount = count;
+        if (!synchronized) {
+            Array.from(timeline.children).forEach(cell => {
+                cell.classList.remove("done", "current");
+                cell.style.removeProperty("--cell-fill");
+            });
+            return;
+        }
+
+        const boundedProgress = Math.max(0, Math.min(0.999999999, progress));
+        const position = boundedProgress * count;
+        const current = Math.min(count - 1, Math.floor(position));
+        const currentFill = `${(position - current) * 100}%`;
         Array.from(timeline.children).forEach((cell, index) => {
             cell.classList.toggle("done", index < current);
             cell.classList.toggle("current", index === current);
+            if (index === current) {
+                cell.style.setProperty("--cell-fill", currentFill);
+            } else {
+                cell.style.removeProperty("--cell-fill");
+            }
         });
+    }
+
+    function stopTimelineAnimation() {
+        if (animationFrame !== null) {
+            window.cancelAnimationFrame(animationFrame);
+            animationFrame = null;
+        }
+    }
+
+    function scheduleTimelineFrame() {
+        if (
+            animationFrame === null &&
+            !document.hidden &&
+            timelineAnchor?.state === "rolling"
+        ) {
+            animationFrame = window.requestAnimationFrame(renderTimelineFrame);
+        }
+    }
+
+    function interpolatedTimelinePosition(anchor, now) {
+        const elapsed = Math.max(0, now - anchor.receivedAt) / 1000;
+        const beatsElapsed = anchor.state === "rolling"
+            ? elapsed * anchor.tempo / 60
+            : 0;
+        const totalProgress = anchor.progress + beatsElapsed / anchor.beatsPerBar;
+        const barsElapsed = Math.floor(totalProgress);
+        return {
+            bar: anchor.bar + barsElapsed,
+            progress: totalProgress - barsElapsed
+        };
+    }
+
+    function renderTimelineFrame(now) {
+        animationFrame = null;
+        const anchor = timelineAnchor;
+        if (
+            !anchor ||
+            document.hidden ||
+            anchor.state !== "rolling"
+        ) {
+            return;
+        }
+
+        const position = interpolatedTimelinePosition(anchor, now);
+        barLabel.textContent = String(position.bar);
+        renderTimeline(anchor.subdivisions, position.progress);
+        scheduleTimelineFrame();
+    }
+
+    function synchronizeTimeline(result, count, progress) {
+        stopTimelineAnimation();
+        timelineAnchor = {
+            bar: Number(result.bar),
+            progress,
+            tempo: Number(result.tempo),
+            beatsPerBar: Number(result.beats_per_bar),
+            subdivisions: count,
+            state: result.state,
+            receivedAt: performance.now()
+        };
+        barLabel.textContent = String(timelineAnchor.bar);
+        renderTimeline(count, progress);
+        scheduleTimelineFrame();
     }
 
     async function updateStatus() {
@@ -2198,7 +2281,22 @@ def transport_control_script(csrf_token: str) -> str:
             renderMetronome(result.metronome);
             const count = Number(result.subdivisions);
             const progress = Number(result.progress);
-            if (!Number.isInteger(count) || count < 2 || !Number.isFinite(progress)) {
+            const bar = Number(result.bar);
+            const tempo = Number(result.tempo);
+            const beatsPerBar = Number(result.beats_per_bar);
+            if (
+                !Number.isInteger(count) ||
+                count < 2 ||
+                !Number.isInteger(bar) ||
+                bar < 1 ||
+                !Number.isFinite(progress) ||
+                progress < 0 ||
+                progress >= 1 ||
+                !Number.isFinite(tempo) ||
+                tempo <= 0 ||
+                !Number.isInteger(beatsPerBar) ||
+                beatsPerBar < 1
+            ) {
                 throw new Error("Position BBT JACK invalide.");
             }
             const stateLabels = {
@@ -2208,8 +2306,7 @@ def transport_control_script(csrf_token: str) -> str:
                 stopped: "Arrêté"
             };
             stateLabel.textContent = stateLabels[result.state] || "État inconnu";
-            barLabel.textContent = String(result.bar);
-            renderTimeline(count, Math.max(0, Math.min(0.999999, progress)));
+            synchronizeTimeline(result, count, progress);
             if (document.activeElement !== tempoInput) {
                 tempoInput.value = String(result.pending?.tempo ?? result.tempo);
             }
@@ -2227,6 +2324,8 @@ def transport_control_script(csrf_token: str) -> str:
             nextDelay = result.running ? 100 : 1000;
         } catch (error) {
             const errorText = String(error.message || error);
+            stopTimelineAnimation();
+            timelineAnchor = null;
             renderMetronome(null, errorText);
 
             const isTransient =
@@ -2244,7 +2343,8 @@ def transport_control_script(csrf_token: str) -> str:
                 message.textContent = errorText;
             }
 
-            renderTimeline(8, 0);
+            barLabel.textContent = "—";
+            renderTimeline(timelineCellCount, 0, false);
         } finally {
             polling = false;
             window.clearTimeout(timer);
@@ -2361,7 +2461,11 @@ def transport_control_script(csrf_token: str) -> str:
     tempoInput.addEventListener("change", updateSettings);
     meterInput.addEventListener("change", updateSettings);
     document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) updateStatus();
+        if (document.hidden) {
+            stopTimelineAnimation();
+        } else {
+            updateStatus();
+        }
     });
     updateStatus();
 })();
@@ -2540,7 +2644,8 @@ input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem
 #metronome-status{{font-size:.75rem}}
 .transport-timeline{{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}}
 .timeline-cell{{height:1rem;border-radius:3px;background:#374151}}
-.timeline-cell.done{{background:#16a34a}}.timeline-cell.current{{background:#f59e0b}}
+.timeline-cell.done{{background:#16a34a}}
+.timeline-cell.current{{background:linear-gradient(to right,#f59e0b 0 var(--cell-fill,0%),#374151 var(--cell-fill,0%) 100%)}}
 .xrun-counter{{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}}
 .xrun-counter button{{padding:.45rem .75rem;background:#374151}}
 .warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
