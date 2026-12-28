@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from unittest import mock
+from xml.etree import ElementTree
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -584,6 +585,8 @@ class TransportWebTests(unittest.TestCase):
 
         self.assertIn('id="transport-play"', page)
         self.assertIn('id="transport-stop"', page)
+        self.assertIn('id="transport-tap-tempo"', page)
+        self.assertIn('id="transport-beat"', page)
         self.assertIn('value="120"', page)
         self.assertIn('<option value="4/4" selected>4/4</option>', page)
         self.assertIn('id="transport-timeline"', page)
@@ -594,7 +597,7 @@ class TransportWebTests(unittest.TestCase):
             page,
         )
         self.assertIn('id="metronome-volume-value"', page)
-        settings_group = page.index('<div class="metronome-settings">')
+        settings_group = page.index('<details class="metronome-settings">')
         sound_menu = page.index('<select id="metronome-sound"')
         volume_control = page.index('<div class="metronome-volume">')
         self.assertLess(settings_group, sound_menu)
@@ -612,8 +615,43 @@ class TransportWebTests(unittest.TestCase):
             self.assertNotIn(f'<option value="{removed_sound}"', page)
         self.assertIn("result.metronome", page)
         self.assertIn("Le service transport n'a pas publié l'état du métronome.", page)
+        self.assertIn("function medianInterval(intervals)", page)
+        self.assertIn("function acceptTapInterval(interval)", page)
+        self.assertIn('await sendCommand("/transport/settings"', page)
         self.assertIn('fetch("/transport/status"', page)
+        self.assertEqual(page.count('fetch("/transport/status"'), 1)
         self.assertIn('<script nonce="token">', page)
+
+    def test_transport_icons_are_local_tabler_svgs(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+
+        icon_directory = (
+            Path(web.__file__).resolve().parent / "static" / "icons" / "tabler"
+        )
+        icon_names = (
+            "player-record",
+            "player-play",
+            "copy-plus",
+            "player-stop",
+            "player-pause",
+            "refresh",
+            "metronome",
+            "music",
+            "volume-2",
+            "volume-off",
+        )
+        for name in icon_names:
+            with self.subTest(icon=name):
+                icon_path = icon_directory / f"{name}.svg"
+                root = ElementTree.parse(icon_path).getroot()
+                self.assertEqual(root.tag.rsplit("}", 1)[-1], "svg")
+        for name in ("player-play", "player-stop", "metronome", "music", "volume-off"):
+            self.assertIn(f"icon-tabler-{name}", page)
+        self.assertNotIn("cdn.jsdelivr.net", page)
 
     def test_shared_shell_separates_pages_and_keeps_audio_settings_in_setup(self):
         page = web.render_page(

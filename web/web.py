@@ -90,6 +90,34 @@ JACK_RESTART_FIELDS = (
 AUDIO_FORM_FIELDS = frozenset(
     ("audio_card", "input_source", "sample_rate", "buffer_size", "periods")
 )
+TABLER_TRANSPORT_ICONS = {
+    "play": "player-play.svg",
+    "stop": "player-stop.svg",
+    "tap": "metronome.svg",
+    "metronome": "music.svg",
+    "muted": "volume-off.svg",
+    "volume": "volume-2.svg",
+}
+
+
+def tabler_transport_icon(name: str) -> str:
+    filename = TABLER_TRANSPORT_ICONS.get(name)
+    if filename is None:
+        raise ValueError(f"Unknown Tabler transport icon: {name}")
+    icon_path = (
+        Path(__file__).resolve().parent
+        / "static"
+        / "icons"
+        / "tabler"
+        / filename
+    )
+    try:
+        svg = icon_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise RuntimeError(f"Unable to load Tabler icon {filename}: {exc}") from exc
+    if not svg.startswith("<svg") or "</svg>" not in svg:
+        raise RuntimeError(f"Tabler icon {filename} is not a valid SVG document.")
+    return f'<span class="transport-icon" aria-hidden="true">{svg}</span>'
 
 
 class WebConfigurationError(RuntimeError):
@@ -2090,6 +2118,7 @@ def transport_control_script(csrf_token: str) -> str:
     const csrfToken = __CSRF_TOKEN__;
     const playButton = document.getElementById("transport-play");
     const stopButton = document.getElementById("transport-stop");
+    const tapTempoButton = document.getElementById("transport-tap-tempo");
     const metronomeButton = document.getElementById("metronome-toggle");
     const metronomeSound = document.getElementById("metronome-sound");
     const metronomeStatus = document.getElementById("metronome-status");
@@ -2099,6 +2128,7 @@ def transport_control_script(csrf_token: str) -> str:
     const meterInput = document.getElementById("transport-meter");
     const stateLabel = document.getElementById("transport-state");
     const barLabel = document.getElementById("transport-bar");
+    const beatLabel = document.getElementById("transport-beat");
     const timeline = document.getElementById("transport-timeline");
     const message = document.getElementById("transport-message");
     let polling = false;
@@ -2112,6 +2142,14 @@ def transport_control_script(csrf_token: str) -> str:
     let timelineCellCount = timeline.children.length || 8;
     let timelineAnchor = null;
     let animationFrame = null;
+    let tapIntervals = [];
+    let tapOutliers = [];
+    let lastTapAt = null;
+    let tapApplyTimer = 0;
+    let tapSettingsPending = false;
+    let tapFeedbackTimer = 0;
+    const tapResetMilliseconds = 3000;
+    const tapMinimumInterval = 60000 / Number(tempoInput.max);
 
     function renderMetronome(
         result,
@@ -2234,6 +2272,10 @@ def transport_control_script(csrf_token: str) -> str:
         const barsElapsed = Math.floor(totalProgress);
         return {
             bar: anchor.bar + barsElapsed,
+            beat: Math.min(
+                anchor.beatsPerBar,
+                Math.floor((totalProgress - barsElapsed) * anchor.beatsPerBar) + 1
+            ),
             progress: totalProgress - barsElapsed
         };
     }
@@ -2250,7 +2292,8 @@ def transport_control_script(csrf_token: str) -> str:
         }
 
         const position = interpolatedTimelinePosition(anchor, now);
-        barLabel.textContent = String(position.bar);
+        barLabel.textContent = String(position.bar).padStart(3, "0");
+        beatLabel.textContent = String(position.beat).padStart(2, "0");
         renderTimeline(anchor.subdivisions, position.progress);
         scheduleTimelineFrame();
     }
@@ -2266,7 +2309,8 @@ def transport_control_script(csrf_token: str) -> str:
             state: result.state,
             receivedAt: performance.now()
         };
-        barLabel.textContent = String(timelineAnchor.bar);
+        barLabel.textContent = String(timelineAnchor.bar).padStart(3, "0");
+        beatLabel.textContent = String(result.beat).padStart(2, "0");
         renderTimeline(count, progress);
         scheduleTimelineFrame();
     }
@@ -2283,6 +2327,7 @@ def transport_control_script(csrf_token: str) -> str:
             const count = Number(result.subdivisions);
             const progress = Number(result.progress);
             const bar = Number(result.bar);
+            const beat = Number(result.beat);
             const tempo = Number(result.tempo);
             const beatsPerBar = Number(result.beats_per_bar);
             if (
@@ -2290,6 +2335,9 @@ def transport_control_script(csrf_token: str) -> str:
                 count < 2 ||
                 !Number.isInteger(bar) ||
                 bar < 1 ||
+                !Number.isInteger(beat) ||
+                beat < 1 ||
+                beat > beatsPerBar ||
                 !Number.isFinite(progress) ||
                 progress < 0 ||
                 progress >= 1 ||
@@ -2307,8 +2355,16 @@ def transport_control_script(csrf_token: str) -> str:
                 stopped: "Arrêté"
             };
             stateLabel.textContent = stateLabels[result.state] || "État inconnu";
+            stateLabel.classList.toggle("is-running", result.state === "rolling");
+            stateLabel.classList.toggle("is-stopped", result.state === "stopped");
+            playButton.classList.toggle("is-active", result.state === "rolling");
+            stopButton.classList.toggle("is-active", result.state === "stopped");
             synchronizeTimeline(result, count, progress);
-            if (document.activeElement !== tempoInput) {
+            if (
+                document.activeElement !== tempoInput &&
+                tapApplyTimer === 0 &&
+                !tapSettingsPending
+            ) {
                 tempoInput.value = String(result.pending?.tempo ?? result.tempo);
             }
             if (document.activeElement !== meterInput) {
@@ -2345,6 +2401,10 @@ def transport_control_script(csrf_token: str) -> str:
             }
 
             barLabel.textContent = "—";
+            beatLabel.textContent = "—";
+            stateLabel.classList.remove("is-running", "is-stopped");
+            playButton.classList.remove("is-active");
+            stopButton.classList.remove("is-active");
             renderTimeline(timelineCellCount, 0, false);
         } finally {
             polling = false;
@@ -2459,7 +2519,97 @@ def transport_control_script(csrf_token: str) -> str:
             meter: meterInput.value
         });
     }
-    tempoInput.addEventListener("change", updateSettings);
+    function medianInterval(intervals) {
+        const ordered = intervals.slice().sort((left, right) => left - right);
+        const middle = Math.floor(ordered.length / 2);
+        return ordered.length % 2 === 0
+            ? (ordered[middle - 1] + ordered[middle]) / 2
+            : ordered[middle];
+    }
+    function resetTapTempo() {
+        tapIntervals = [];
+        tapOutliers = [];
+        lastTapAt = null;
+    }
+    function acceptTapInterval(interval) {
+        if (interval < tapMinimumInterval) {
+            tapOutliers = [];
+            return false;
+        }
+        if (tapIntervals.length >= 2) {
+            const baseline = medianInterval(tapIntervals);
+            const isOutlier = interval < baseline * 0.65 || interval > baseline * 1.5;
+            if (isOutlier) {
+                const previousOutlier = tapOutliers[tapOutliers.length - 1];
+                if (
+                    previousOutlier !== undefined &&
+                    Math.abs(interval - previousOutlier) <= previousOutlier * 0.2
+                ) {
+                    tapOutliers.push(interval);
+                    if (tapOutliers.length >= 2) {
+                        tapIntervals = tapOutliers.slice(-5);
+                        tapOutliers = [];
+                        return true;
+                    }
+                } else {
+                    tapOutliers = [interval];
+                }
+                return false;
+            }
+        }
+        tapOutliers = [];
+        tapIntervals.push(interval);
+        if (tapIntervals.length > 5) tapIntervals.shift();
+        return true;
+    }
+    function scheduleTapTempoUpdate(interval) {
+        window.clearTimeout(tapApplyTimer);
+        const delay = Math.min(
+            tapResetMilliseconds - 250,
+            Math.max(650, interval * 1.25)
+        );
+        tapApplyTimer = window.setTimeout(() => {
+            tapApplyTimer = 0;
+            tapSettingsPending = true;
+            updateSettings().finally(() => {
+                tapSettingsPending = false;
+            });
+        }, delay);
+    }
+    tapTempoButton.addEventListener("click", () => {
+        tapTempoButton.classList.remove("tap-feedback");
+        void tapTempoButton.offsetWidth;
+        tapTempoButton.classList.add("tap-feedback");
+        window.clearTimeout(tapFeedbackTimer);
+        tapFeedbackTimer = window.setTimeout(
+            () => tapTempoButton.classList.remove("tap-feedback"),
+            180
+        );
+
+        const now = performance.now();
+        if (lastTapAt === null || now - lastTapAt > tapResetMilliseconds) {
+            resetTapTempo();
+            lastTapAt = now;
+            return;
+        }
+        const interval = now - lastTapAt;
+        lastTapAt = now;
+        if (!acceptTapInterval(interval) || tapIntervals.length < 2) return;
+
+        const measuredTempo = Math.round((60000 / medianInterval(tapIntervals)) * 10) / 10;
+        const tempo = Math.max(
+            Number(tempoInput.min),
+            Math.min(Number(tempoInput.max), measuredTempo)
+        );
+        tempoInput.value = tempo.toFixed(1);
+        scheduleTapTempoUpdate(medianInterval(tapIntervals));
+    });
+    tempoInput.addEventListener("change", () => {
+        window.clearTimeout(tapApplyTimer);
+        tapApplyTimer = 0;
+        resetTapTempo();
+        updateSettings();
+    });
     meterInput.addEventListener("change", updateSettings);
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
@@ -2618,35 +2768,70 @@ def render_page(
     else:
         no_device = ""
 
-    shared_markup = f"""<section class="transport-panel" aria-labelledby="transport-heading">
-<h2 id="transport-heading">Transport JACK</h2>
-<div class="transport-controls">
-<button id="transport-play" type="button">Play</button>
-<button id="transport-stop" type="button">Stop</button>
+    shared_markup = f"""<section class="transport-panel" aria-label="Bandeau de transport JACK">
+<div class="transport-zone transport-zone--tempo">
+<h2>TEMPO</h2>
+<div class="tempo-controls">
+<div class="tempo-display">
+<label class="visually-hidden" for="transport-tempo">Tempo en BPM</label>
+<input id="transport-tempo" type="number" min="0.1" max="300" step="0.1" value="120">
+<span>BPM</span>
+</div>
+<div class="tempo-secondary">
+<label class="visually-hidden" for="transport-meter">Signature rythmique</label>
+{select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}
+<button id="transport-tap-tempo" class="transport-tap-button" type="button" aria-label="Tap tempo" title="Tap tempo">
+{tabler_transport_icon("tap")}
+</button>
+</div>
+</div>
+</div>
+<div class="transport-zone transport-zone--commands">
+<h2>TRANSPORT</h2>
+<div class="transport-command-buttons">
+<button id="transport-play" class="transport-command transport-command--play" type="button" aria-label="Démarrer le transport" title="Play">
+{tabler_transport_icon("play")}
+</button>
+<button id="transport-stop" class="transport-command transport-command--stop" type="button" aria-label="Arrêter le transport" title="Stop">
+{tabler_transport_icon("stop")}
+</button>
+</div>
+<span id="transport-state" class="transport-state" aria-live="polite">Connexion…</span>
+</div>
+<div class="transport-zone transport-zone--position">
+<h2>POSITION / MÉTRONOME</h2>
+<div class="position-controls">
+<div class="transport-position" role="group" aria-label="Position musicale">
+<span>BAR</span><strong id="transport-bar">001</strong>
+<span class="position-separator">·</span>
+<span>BEAT</span><strong id="transport-beat">01</strong>
+</div>
 <div class="metronome-controls">
 <button id="metronome-toggle" type="button" aria-label="Activer le métronome" aria-pressed="false" disabled>
-<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 5 21h14L12 3Z"/><path d="m12 8-2 8h4m-2-4 4-4"/></svg>
+<span class="metronome-icon metronome-icon--enabled">{tabler_transport_icon("metronome")}</span>
+<span class="metronome-icon metronome-icon--muted">{tabler_transport_icon("muted")}</span>
 </button>
-<div class="metronome-settings">
+<details class="metronome-settings">
+<summary aria-label="Réglages du métronome" title="Réglages du métronome">
+{tabler_transport_icon("volume")}
+</summary>
+<div class="metronome-settings-panel">
 <select id="metronome-sound" aria-label="Son du métronome" disabled>
 {"".join(f'<option value="{html.escape(sound, quote=True)}" {"selected" if sound == DEFAULT_SOUND else ""}>{html.escape(sound.replace("_", " "))}</option>' for sound in SOUND_KITS)}
 </select>
 <div class="metronome-volume">
-<label for="metronome-volume">Volume</label>
+<label for="metronome-volume">{tabler_transport_icon("volume")}<span>Volume</span></label>
 <input id="metronome-volume" type="range" min="0" max="100" step="1" value="100" aria-label="Volume du métronome" disabled>
 <output id="metronome-volume-value" for="metronome-volume">100%</output>
 </div>
 </div>
+ </details>
 <small id="metronome-status" aria-live="polite">Connexion…</small>
 </div>
-<div><label for="transport-tempo">Tempo (BPM)</label><input id="transport-tempo" type="number" min="0.1" max="300" step="0.1" value="120"></div>
-<div><label for="transport-meter">Signature rythmique</label>{select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}</div>
-</div>
-<p>Mesure <strong id="transport-bar">1</strong> · <span id="transport-state" aria-live="polite">Connexion…</span></p>
 <div id="transport-timeline" class="transport-timeline" role="img" aria-label="Progression de la mesure">
 {"".join('<span class="timeline-cell"></span>' for _ in range(8))}
 </div>
-<small>Les changements de tempo et de signature pendant la lecture s’appliquent à la mesure suivante.</small>
+</div>
 </section>
 <div class="status-strip">
 <section class="xrun-counter" aria-live="polite">

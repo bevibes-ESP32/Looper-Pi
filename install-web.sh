@@ -5,6 +5,18 @@ readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}"
 readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 readonly APP_RELATIVE_DIR=".local/share/looper-pi"
 readonly UNIT_DIR=".config/systemd/user"
+readonly -a TABLER_ICONS=(
+    player-record
+    player-play
+    copy-plus
+    player-stop
+    player-pause
+    refresh
+    metronome
+    music
+    volume-2
+    volume-off
+)
 TEMP_DIR=""
 
 cleanup() {
@@ -123,6 +135,7 @@ main() {
     local unit_dir
     local package
     local host
+    local icon
 
     [[ "$EUID" -ne 0 ]] || fail "Run this installer as the regular Raspberry Pi user, without sudo."
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required."
@@ -159,6 +172,17 @@ main() {
     download "web/web.py" "$TEMP_DIR/web.py"
     download "web/ui.py" "$TEMP_DIR/ui.py"
     download "web/static/app.css" "$TEMP_DIR/app.css"
+    mkdir -p "$TEMP_DIR/tabler-icons"
+    for icon in "${TABLER_ICONS[@]}"; do
+        download \
+            "web/static/icons/tabler/$icon.svg" \
+            "$TEMP_DIR/tabler-icons/$icon.svg"
+        [[ -s "$TEMP_DIR/tabler-icons/$icon.svg" ]] ||
+            fail "Downloaded Tabler icon is empty: $icon.svg"
+    done
+    download "web/static/icons/tabler/LICENSE" "$TEMP_DIR/tabler-icons/LICENSE"
+    [[ -s "$TEMP_DIR/tabler-icons/LICENSE" ]] ||
+        fail "Downloaded Tabler icon license is empty."
     download "audio/audio_settings.py" "$TEMP_DIR/audio_settings.py"
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
@@ -172,10 +196,17 @@ main() {
     python3 -m py_compile "$TEMP_DIR/web.py" "$TEMP_DIR/ui.py" "$TEMP_DIR/metronome.py" ||
         fail "The downloaded web runtime did not pass syntax validation."
     as_root install -d -o "$user" -g "$user_group" -m 0755 \
-        "$app_dir" "$app_dir/web" "$app_dir/web/static" "$app_dir/audio"
+        "$app_dir" "$app_dir/web" "$app_dir/web/static" \
+        "$app_dir/web/static/icons" "$app_dir/web/static/icons/tabler" "$app_dir/audio"
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"
     install -m 0644 "$TEMP_DIR/ui.py" "$app_dir/web/ui.py"
     install -m 0644 "$TEMP_DIR/app.css" "$app_dir/web/static/app.css"
+    for icon in "${TABLER_ICONS[@]}"; do
+        install -m 0644 "$TEMP_DIR/tabler-icons/$icon.svg" \
+            "$app_dir/web/static/icons/tabler/$icon.svg"
+    done
+    install -m 0644 "$TEMP_DIR/tabler-icons/LICENSE" \
+        "$app_dir/web/static/icons/tabler/LICENSE"
     install -m 0644 "$TEMP_DIR/audio_settings.py" "$app_dir/audio/audio_settings.py"
     install -m 0644 "$TEMP_DIR/transport_client.py" "$app_dir/audio/transport_client.py"
     install -m 0644 "$TEMP_DIR/transport_protocol.py" "$app_dir/audio/transport_protocol.py"
