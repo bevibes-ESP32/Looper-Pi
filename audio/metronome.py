@@ -451,6 +451,13 @@ class MetronomePlayer:
                     self._volume_gain = self._volume_ramp_target
             return
 
+        if (
+            self._volume_gain == 1.0
+            and self._volume_ramp_target == 1.0
+            and self._volume_ramp_position >= self._volume_ramp_frames
+        ):
+            return
+
         for index in range(frame_count):
             if self._volume_ramp_position < self._volume_ramp_frames:
                 self._volume_ramp_position += 1

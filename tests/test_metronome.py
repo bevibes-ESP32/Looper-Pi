@@ -1197,7 +1197,7 @@ class MetronomeScheduleTests(unittest.TestCase):
         )
 
         for beat, accented in ((1, True), (2, False)):
-            for volume in (0, 25, 50, 100):
+            for volume in (0, 25, 50, 75, 100):
                 with self.subTest(beat=beat, volume=volume):
                     player, client, api, _regular, _accent = self.make_volume_player(
                         volume, beat
@@ -1215,8 +1215,88 @@ class MetronomeScheduleTests(unittest.TestCase):
                     self.assertEqual(
                         player.status()["diagnostics"]["clicks_written"], 1
                     )
+                    self.assertEqual(player._last_scheduled_beat, (1, beat))
                     self.assertEqual(player.status()["volume"], volume)
                     self.assertTrue(player.enabled)
+
+    def test_stable_unity_gain_does_not_access_audio_buffers(self):
+        player, _client, _api, _regular, _accent = self.make_volume_player(100)
+        player._volume_ramp_position = player._volume_ramp_frames
+        left = NoAccessBuffer()
+        right = NoAccessBuffer()
+
+        player._apply_volume(left, right, 64, has_signal=True)
+
+        self.assertEqual(player._volume_gain, 1.0)
+        self.assertEqual(
+            player._volume_ramp_position, player._volume_ramp_frames
+        )
+
+    def test_transition_to_unity_preserves_ramp_from_zero_and_50_percent(self):
+        ramp_frames = 240
+        block_size = 64
+        sample_frames = 256
+
+        for start_volume in (0, 50):
+            with self.subTest(start_volume=start_volume):
+                player, client, api, _regular, _accent = self.make_volume_player(
+                    start_volume
+                )
+                sample = metronome.StereoSample(
+                    array("f", [0.5] * sample_frames),
+                    array("f", [0.25] * sample_frames),
+                )
+                player._samples = metronome.SoundPair(sample, sample)
+                player.set_volume(100)
+
+                left_output = []
+                right_output = []
+                for block_index in range(sample_frames // block_size):
+                    frame = block_index * block_size
+                    api.query.return_value = (
+                        FakeJack.ROLLING,
+                        make_position(
+                            frame=frame,
+                            tick=round(frame * 1920 / 24000),
+                        ),
+                    )
+                    player.process(block_size)
+                    left_output.extend(
+                        client.ports["metronome_L"].buffer[:block_size]
+                    )
+                    right_output.extend(
+                        client.ports["metronome_R"].buffer[:block_size]
+                    )
+
+                start_gain = start_volume / 100
+                expected_gains = []
+                for frame_index in range(sample_frames):
+                    position = min(frame_index + 1, ramp_frames)
+                    progress = position / ramp_frames
+                    expected_gains.append(
+                        start_gain + (1.0 - start_gain) * progress
+                    )
+                expected_left = [
+                    value * gain
+                    for value, gain in zip(sample.left, expected_gains)
+                ]
+                expected_right = [
+                    value * gain
+                    for value, gain in zip(sample.right, expected_gains)
+                ]
+
+                self.assertEqual(left_output, expected_left)
+                self.assertEqual(right_output, expected_right)
+                self.assertEqual(player._volume_gain, 1.0)
+                self.assertEqual(
+                    player._volume_ramp_position, ramp_frames
+                )
+                self.assertEqual(player._last_scheduled_beat, (1, 1))
+                diagnostics = player.status()["diagnostics"]
+                self.assertEqual(diagnostics["clicks_written"], 1)
+                self.assertEqual(
+                    diagnostics["callbacks_with_click"], sample_frames // block_size
+                )
 
     def test_volume_change_applies_target_after_transition_to_both_channels(self):
         block_size = 128
