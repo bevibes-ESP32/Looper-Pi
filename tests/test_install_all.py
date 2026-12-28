@@ -8,11 +8,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_ALL = ROOT / "install-all.sh"
+INSTALL_WEB = ROOT / "install-web.sh"
 HAS_UNPRIVILEGED_BASH = (
     os.name == "posix"
     and shutil.which("bash") is not None
     and os.geteuid() != 0
 )
+
+
+class WebInstallerRuntimeTests(unittest.TestCase):
+    def test_web_installer_deploys_renderer_and_stylesheet(self):
+        installer = INSTALL_WEB.read_text(encoding="utf-8")
+
+        assets = (
+            (
+                'download "web/ui.py" "$TEMP_DIR/ui.py"',
+                'install -m 0644 "$TEMP_DIR/ui.py" "$app_dir/web/ui.py"',
+            ),
+            (
+                'download "web/static/app.css" "$TEMP_DIR/app.css"',
+                'install -m 0644 "$TEMP_DIR/app.css" "$app_dir/web/static/app.css"',
+            ),
+        )
+        for download_command, install_command in assets:
+            with self.subTest(asset=download_command):
+                self.assertIn(download_command, installer)
+                self.assertIn(install_command, installer)
+        self.assertIn('"$TEMP_DIR/ui.py" "$TEMP_DIR/metronome.py"', installer)
 
 
 @unittest.skipUnless(
