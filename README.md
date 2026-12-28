@@ -159,11 +159,13 @@ l'identifiant technique utilisé par JACK reste interne. L'entrée et la sortie
 sont fixes en stéréo, sans sélection mono ni choix de cartes séparées.
 
 Les fréquences sont sondées via ALSA en stéréo pour la carte sélectionnée. Le
-menu affiche les fréquences usuelles acceptées par la capture et la lecture.
-Cette sonde explicite peut interrompre momentanément JACK et les loops; elle ne couvre
-pas nécessairement les fréquences non standard d'un matériel particulier. La
-source physique ALSA sélectionnée est appliquée à chaud lorsque le pilote le
-permet et est réappliquée au démarrage du service audio.
+menu ne propose que les fréquences vérifiées pour la capture et la lecture;
+sans résultat en cache, seule la fréquence active reste disponible jusqu'à la
+détection. Une détection explicite ou celle requise lors d'un changement de
+carte peut interrompre momentanément JACK et les loops; elle ne couvre pas
+nécessairement les fréquences non standard d'un matériel particulier. La source
+physique ALSA sélectionnée est appliquée à chaud lorsque le pilote le permet et
+est réappliquée au démarrage du service audio.
 
 Les tailles de buffer proposées sont 64, 128, 256, 512, 1024 et 2048 frames;
 16 et 32 frames sont exclus car ils provoquent des artefacts sur l'installation
@@ -173,27 +175,32 @@ La page estime la latence théorique JACK par sens avec
 propres à l'interface, aux convertisseurs ou aux pilotes et n'est pas une
 mesure de latence aller-retour. À l'application, JACK est redémarré et vérifié
 pour confirmer que ses ports stéréo sont disponibles; en cas d'échec, le journal
-du service est affiché. Après une application réussie, la page redirige vers une
-requête GET afin qu'un rafraîchissement ne répète pas le redémarrage de JACK.
-La stabilité reste à tester avec l'interface réelle.
+du service est affiché. La page Settings applique automatiquement les
+modifications : les changements JACK attendent une seconde après la dernière
+modification, sont regroupés, puis appliqués en une seule opération. La page
+affiche séparément les valeurs demandées, l'état de l'opération et la dernière
+configuration confirmée. Les fréquences restent désactivées tant qu'elles
+n'ont pas été détectées pour la carte sélectionnée; lors d'un changement de
+carte, le backend les vérifie avant d'appliquer la configuration.
 
-Le backend accepte également une configuration complète via `POST /audio/settings`
-(mêmes champs que le formulaire, avec son jeton CSRF). Les
-requêtes rapprochées sont regroupées pendant 500 ms. L'état de l'opération,
-dont les erreurs et la confirmation après vérification, est consultable par `GET /audio/settings/status`. Les changements de carte, fréquence, buffer ou
+Le backend reçoit la configuration complète via `POST /audio/settings` (mêmes
+champs que le formulaire, avec son jeton CSRF). Les requêtes rapprochées sont
+regroupées pendant 500 ms. L'état de l'opération, dont les erreurs et la
+confirmation après vérification, est consultable par `GET
+/audio/settings/status`. Les changements de carte, fréquence, buffer ou
 périodes redémarrent JACK de façon transactionnelle; les changements de source
-ALSA et de monitoring direct sont appliqués à chaud lorsqu'ils sont vérifiables.
-Le transport doit être arrêté avant toute application. L'ancien endpoint
-`/apply` reste disponible et conserve son redémarrage explicite.
+ALSA sont appliqués à chaud lorsqu'ils sont vérifiables. Le monitoring direct
+utilise son endpoint à chaud séparé. Le transport doit être arrêté avant toute
+application nécessitant un redémarrage. L'endpoint historique `/apply` reste
+disponible pour les clients existants, mais n'est plus utilisé par l'interface.
 
 La case de monitoring direct contrôle les connexions stéréo JACK. Pour éviter
 un chemin matériel parallèle sans latence, le service maintient à zéro le
 contrôle ALSA `Monitor Playback Volume` lorsqu'il existe et mémorise son niveau
 initial dans la configuration, sans le réactiver automatiquement. Les cartes
 sans ce contrôle restent pilotées par les connexions JACK uniquement.
-Enregistrer et appliquer les réglages redémarre JACK; le bouton
-« Redémarrer JACK » relance la configuration actuellement enregistrée et
-vérifie la disponibilité de ses ports. Ces actions peuvent couper l'audio et
+Le bouton « Redémarrer JACK » relance la configuration actuellement enregistrée
+et vérifie la disponibilité de ses ports. Ces actions peuvent couper l'audio et
 interrompre les loops.
 
 La page affiche le compteur cumulatif des notifications XRUN natives reçues par

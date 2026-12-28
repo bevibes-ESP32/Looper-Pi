@@ -1132,6 +1132,11 @@ class AudioSettingsBatcher:
         self._debounce_seconds = debounce_seconds
         self._timer: threading.Timer | None = None
         self._pending_settings: dict[str, object] | None = None
+        active_settings, settings_error = current_settings()
+        self._active_settings = (
+            dict(active_settings) if settings_error is None else None
+        )
+        self._requested_settings: dict[str, object] | None = None
         self._operation_id = 0
         self._generation = 0
         self._state = "idle"
@@ -1147,6 +1152,7 @@ class AudioSettingsBatcher:
             if self._pending_settings is None:
                 self._operation_id += 1
             self._pending_settings = dict(settings)
+            self._requested_settings = dict(settings)
             self._state = "pending"
             self._error = ""
             self._generation += 1
@@ -1160,7 +1166,7 @@ class AudioSettingsBatcher:
             )
             self._timer.daemon = True
             self._timer.start()
-            return self.status_locked()
+        return self.status()
 
     def apply_now(
         self,
@@ -1172,7 +1178,7 @@ class AudioSettingsBatcher:
                 raise WebConfigurationError(
                     "Une application audio est déjà en cours."
                 )
-            self._begin_locked()
+            self._begin_locked(settings)
             operation_id = self._operation_id
         return self._execute(dict(settings), operation_id, force_restart)
 
@@ -1188,7 +1194,7 @@ class AudioSettingsBatcher:
                 )
             settings = dict(self._pending_settings or base_settings)
             settings.update(patch)
-            self._begin_locked()
+            self._begin_locked(settings)
             operation_id = self._operation_id
         return self._execute(settings, operation_id)
 
@@ -1198,7 +1204,29 @@ class AudioSettingsBatcher:
 
     def status(self) -> dict[str, object]:
         with self._lock:
-            return self.status_locked()
+            result = self.status_locked()
+        settings = result["requested_settings"] or result["active_settings"]
+        if isinstance(settings, dict):
+            cache_entry = SAMPLE_RATE_CACHE.get(
+                sample_rate_cache_key(
+                    str(settings["capture_device"]),
+                    str(settings["playback_device"]),
+                    int(settings["input_channels"]),
+                    int(settings["output_channels"]),
+                )
+            )
+            if (
+                cache_entry is not None
+                and time.monotonic() - cache_entry[0] <= SAMPLE_RATE_CACHE_TTL
+            ):
+                result["available_sample_rates"] = list(
+                    cache_entry[1]["rates"]
+                )
+            else:
+                result["available_sample_rates"] = None
+        else:
+            result["available_sample_rates"] = None
+        return result
 
     def status_locked(self) -> dict[str, object]:
         return {
@@ -1206,14 +1234,26 @@ class AudioSettingsBatcher:
             "state": self._state,
             "error": self._error,
             "restarted": self._restarted,
+            "active_settings": (
+                dict(self._active_settings)
+                if self._active_settings is not None
+                else None
+            ),
+            "requested_settings": (
+                dict(self._pending_settings or self._requested_settings)
+                if self._pending_settings is not None
+                or self._requested_settings is not None
+                else None
+            ),
         }
 
-    def _begin_locked(self) -> None:
+    def _begin_locked(self, settings: dict[str, object]) -> None:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
         self._generation += 1
         self._pending_settings = None
+        self._requested_settings = dict(settings)
         self._operation_id += 1
         self._state = "applying"
         self._error = ""
@@ -1260,6 +1300,15 @@ class AudioSettingsBatcher:
                         "" if completed else "Erreur interne pendant l’application audio."
                     )
                     self._restarted = bool(result.get("restarted", False))
+                    if completed:
+                        self._active_settings = dict(settings)
+                    elif (
+                        not error
+                        or "rollback a échoué" in error.casefold()
+                        or "n’a pas pu être rétabli" in error.casefold()
+                        or "n'a pas pu être rétabli" in error.casefold()
+                    ):
+                        self._active_settings = None
         if error:
             raise WebConfigurationError(error)
         if not completed:
@@ -1303,6 +1352,7 @@ def sample_rate_detection_script(
     audio_cards_by_id: dict[str, dict[str, str]],
     capture_sources_by_card: dict[str, list[dict[str, object]]],
     verified_on_load: bool,
+    initial_settings: dict[str, object],
 ) -> str:
     script = """<script>
 (() => {
@@ -1399,59 +1449,254 @@ def sample_rate_detection_script(
         }
     });
 
-    const form = document.querySelector('form[action="/apply"]');
+    const form = document.getElementById("audio-settings-form");
     const audioCard = form.querySelector('[name="audio_card"]');
     const inputSource = form.querySelector('[name="input_source"]');
     const softwareMonitor = form.querySelector('[name="software_monitor"]');
     const softwareMonitorStatus = document.getElementById("software-monitor-status");
-    let confirmedSoftwareMonitor = softwareMonitor.checked;
     const sampleRate = form.querySelector('[name="sample_rate"]');
     const bufferSize = form.querySelector('[name="buffer_size"]');
     const periods = form.querySelector('[name="periods"]');
-    const status = document.getElementById("sample-rate-status");
+    const rateStatus = document.getElementById("sample-rate-status");
+    const applyStatus = document.getElementById("audio-settings-status");
+    const activeConfig = document.getElementById("active-audio-configuration");
     const detectButton = document.getElementById("detect-sample-rates");
     const latency = document.getElementById("theoretical-latency");
-    const applyButton = form.querySelector('button[type="submit"]');
-    const controls = [audioCard];
     const audioCardsById = __AUDIO_CARDS__;
     const captureSourcesByCard = __CAPTURE_SOURCES__;
     const verifiedOnLoad = __VERIFIED_ON_LOAD__;
+    let activeSettings = __INITIAL_SETTINGS__;
     let verifiedKey = verifiedOnLoad === true ? audioCard.value : "";
-    let requestId = 0;
+    let unverifiedSampleRate = null;
+    let applyTimer = 0;
+    let operationPollTimer = 0;
+    let operationGeneration = 0;
+    let rateRequestId = 0;
+    let controlsLocked = true;
+    let confirmedSoftwareMonitor = softwareMonitor.checked;
 
-    softwareMonitor.addEventListener("change", async () => {
-        const requested = softwareMonitor.checked;
-        softwareMonitor.disabled = true;
-        softwareMonitorStatus.className = "warning";
-        softwareMonitorStatus.textContent = "Application du monitoring direct…";
-        try {
-            const body = new URLSearchParams({
-                csrf_token: csrfToken,
-                enabled: String(requested)
-            });
-            const response = await fetch("/software-monitor", {
-                method: "POST",
-                headers: {"Content-Type": "application/x-www-form-urlencoded"},
-                body
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || "Modification du monitoring direct impossible.");
-            if (result.enabled !== requested) {
-                throw new Error("Le serveur n’a pas confirmé l’état demandé.");
-            }
-            confirmedSoftwareMonitor = result.enabled;
-            softwareMonitorStatus.className = "success";
-            softwareMonitorStatus.textContent = requested
-                ? "Monitoring direct activé sans redémarrage."
-                : "Monitoring direct désactivé sans redémarrage.";
-        } catch (error) {
-            softwareMonitor.checked = confirmedSoftwareMonitor;
-            softwareMonitorStatus.className = "error";
-            softwareMonitorStatus.textContent = error.message;
-        } finally {
-            softwareMonitor.disabled = false;
+    const settingsControls = [
+        audioCard,
+        inputSource,
+        sampleRate,
+        bufferSize,
+        periods,
+        softwareMonitor
+    ];
+
+    function cardIdFor(settings) {
+        if (!settings) return "";
+        return Object.keys(audioCardsById).find(cardId => {
+            const card = audioCardsById[cardId];
+            return card.capture_device === settings.capture_device &&
+                card.playback_device === settings.playback_device;
+        }) || "";
+    }
+
+    function activeFormValues() {
+        if (!activeSettings) return null;
+        const input = activeSettings.input_source_control && activeSettings.input_source
+            ? JSON.stringify([
+                activeSettings.input_source_control,
+                activeSettings.input_source
+            ])
+            : "";
+        return {
+            audio_card: cardIdFor(activeSettings),
+            input_source: input,
+            sample_rate: String(activeSettings.sample_rate),
+            buffer_size: String(activeSettings.buffer_size),
+            periods: String(activeSettings.periods),
+            software_monitor: Boolean(activeSettings.software_monitor)
+        };
+    }
+
+    function candidateValues() {
+        return {
+            audio_card: audioCard.value,
+            input_source: inputSource.value,
+            sample_rate: sampleRate.value || String(unverifiedSampleRate || ""),
+            buffer_size: bufferSize.value,
+            periods: periods.value,
+            software_monitor: softwareMonitor.checked
+        };
+    }
+
+    function hasJackChanges(candidate, settings = activeSettings) {
+        if (!settings) return true;
+        const card = audioCardsById[candidate.audio_card];
+        return !card ||
+            card.capture_device !== settings.capture_device ||
+            card.playback_device !== settings.playback_device ||
+            Number(candidate.sample_rate) !== settings.sample_rate ||
+            Number(candidate.buffer_size) !== settings.buffer_size ||
+            Number(candidate.periods) !== settings.periods;
+    }
+
+    function differsFromActive(candidate) {
+        const active = activeFormValues();
+        return !active ||
+            candidate.audio_card !== active.audio_card ||
+            candidate.input_source !== active.input_source ||
+            candidate.sample_rate !== active.sample_rate ||
+            candidate.buffer_size !== active.buffer_size ||
+            candidate.periods !== active.periods ||
+            candidate.software_monitor !== active.software_monitor;
+    }
+
+    function describeActiveSettings(settings) {
+        if (!settings) {
+            activeConfig.textContent = "Configuration active : non confirmée";
+            return;
         }
-    });
+        if (!settings.capture_device || !settings.playback_device) {
+            activeConfig.textContent = "Configuration active : non configurée";
+            return;
+        }
+        const cardId = cardIdFor(settings);
+        const cardLabel = Array.from(audioCard.options)
+            .find(option => option.value === cardId)?.textContent ||
+            settings.capture_device;
+        const rate = new Intl.NumberFormat("fr-FR").format(settings.sample_rate);
+        const source = settings.input_source || "source par défaut";
+        activeConfig.textContent =
+            `Configuration active : ${cardLabel} · ${rate} Hz · buffer ${
+                settings.buffer_size
+            } · ${settings.periods} périodes · ${source} · monitoring direct ${
+                settings.software_monitor ? "activé" : "désactivé"
+            }`;
+    }
+
+    function applyRateOptions(rates, selectedRate) {
+        if (!Array.isArray(rates) || rates.length === 0) return false;
+        const normalizedRates = rates.filter(rate =>
+            Number.isInteger(rate) && rate > 0
+        );
+        if (normalizedRates.length === 0) return false;
+        sampleRate.replaceChildren();
+        for (const rate of normalizedRates) {
+            const option = document.createElement("option");
+            option.value = String(rate);
+            option.textContent =
+                `${new Intl.NumberFormat("fr-FR").format(rate)} Hz`;
+            sampleRate.append(option);
+        }
+        const preferred = Number(selectedRate);
+        sampleRate.value = normalizedRates.includes(preferred)
+            ? String(preferred)
+            : String(normalizedRates[0]);
+        verifiedKey = audioCard.value;
+        unverifiedSampleRate = null;
+        return true;
+    }
+
+    function updateControlAvailability() {
+        audioCard.disabled = controlsLocked;
+        inputSource.disabled = controlsLocked || inputSource.options.length <= 1;
+        sampleRate.disabled =
+            controlsLocked || verifiedKey !== audioCard.value ||
+            sampleRate.options.length === 0;
+        bufferSize.disabled = controlsLocked;
+        periods.disabled = controlsLocked;
+        softwareMonitor.disabled = controlsLocked;
+        detectButton.disabled = controlsLocked || !audioCard.value;
+    }
+
+    function setApplyStatus(className, text) {
+        applyStatus.className = className;
+        applyStatus.textContent = text;
+    }
+
+    function updateOperationStatus(result) {
+        if (result.active_settings !== undefined) {
+            activeSettings = result.active_settings;
+            if (activeSettings) {
+                confirmedSoftwareMonitor = Boolean(activeSettings.software_monitor);
+            }
+            describeActiveSettings(activeSettings);
+        }
+
+        const requested = result.requested_settings;
+        const requestedCard = cardIdFor(requested);
+        if (
+            Array.isArray(result.available_sample_rates) &&
+            requestedCard &&
+            requestedCard === audioCard.value
+        ) {
+            applyRateOptions(
+                result.available_sample_rates,
+                requested.sample_rate
+            );
+            updateTheoreticalLatency();
+        }
+
+        if (result.state === "pending") {
+            controlsLocked = true;
+            setApplyStatus("warning", "Modification en attente");
+        } else if (result.state === "applying") {
+            controlsLocked = true;
+            setApplyStatus(
+                "warning",
+                hasJackChanges(
+                    candidateValues(),
+                    result.active_settings
+                )
+                    ? "Redémarrage audio en cours"
+                    : "Application en cours"
+            );
+        } else if (result.state === "error") {
+            controlsLocked = false;
+            const error = result.error || "Erreur inconnue";
+            const restored = error.toLocaleLowerCase().includes("restaur");
+            if (result.active_settings === null) {
+                setApplyStatus(
+                    "error",
+                    `Échec de l'application. État audio non confirmé : ${error}`
+                );
+            } else {
+                setApplyStatus(
+                    "error",
+                    `Échec de l'application${
+                        restored ? " · Ancienne configuration restaurée" : ""
+                    } : ${error}`
+                );
+            }
+            softwareMonitor.checked = confirmedSoftwareMonitor;
+            updateControlAvailability();
+
+            const unsupportedRate =
+                error.includes("n’est pas commune") ||
+                error.includes("n'est pas commune");
+            if (
+                unsupportedRate &&
+                Array.isArray(result.available_sample_rates) &&
+                result.available_sample_rates.length > 0 &&
+                requestedCard === audioCard.value &&
+                !result.available_sample_rates.includes(
+                    Number(requested.sample_rate)
+                )
+            ) {
+                applyRateOptions(
+                    result.available_sample_rates,
+                    result.available_sample_rates[0]
+                );
+                setApplyStatus(
+                    "warning",
+                    "Fréquence non supportée; nouvelle fréquence vérifiée sélectionnée."
+                );
+                scheduleApply(250);
+            }
+        } else if (result.state === "complete") {
+            controlsLocked = false;
+            softwareMonitor.checked = confirmedSoftwareMonitor;
+            setApplyStatus("success", "Paramètres appliqués");
+            updateControlAvailability();
+        } else {
+            controlsLocked = false;
+            setApplyStatus("success", "Paramètres appliqués");
+        }
+        updateControlAvailability();
+    }
 
     function updateInputSources() {
         const previousValue = inputSource.value;
@@ -1473,6 +1718,7 @@ def sample_rate_detection_script(
         inputSource.value = options.some(source => source.value === previousValue)
             ? previousValue
             : (options.find(source => source.selected) || options[0]).value;
+        updateControlAvailability();
     }
 
     function currentKey() {
@@ -1500,27 +1746,31 @@ def sample_rate_detection_script(
     }
 
     async function detectSampleRates() {
+        if (controlsLocked) return;
         const key = currentKey();
-        verifiedKey = "";
-        requestId += 1;
-        const currentRequest = requestId;
+        rateRequestId += 1;
+        const currentRequest = rateRequestId;
+        const applyAfterDetection = differsFromActive(candidateValues());
+        let detectionSucceeded = false;
+        window.clearTimeout(applyTimer);
+        applyTimer = 0;
         updateTheoreticalLatency();
 
         const selectedCard = audioCardsById[audioCard.value];
         if (!selectedCard) {
             sampleRate.disabled = true;
-            applyButton.disabled = true;
-            status.className = "warning";
-            status.textContent = "Sélectionnez une carte audio compatible pour détecter ses fréquences.";
+            rateStatus.className = "warning";
+            rateStatus.textContent =
+                "Sélectionnez une carte audio compatible pour détecter ses fréquences.";
             updateTheoreticalLatency();
             return;
         }
 
-        controls.forEach(control => { control.disabled = true; });
-        sampleRate.disabled = true;
-        applyButton.disabled = true;
-        status.className = "warning";
-        status.textContent = "Détection ALSA stéréo en cours; JACK peut être brièvement arrêté puis relancé.";
+        controlsLocked = true;
+        updateControlAvailability();
+        rateStatus.className = "warning";
+        rateStatus.textContent =
+            "Détection ALSA stéréo en cours; JACK peut être brièvement arrêté puis relancé.";
 
         try {
             const body = new URLSearchParams({
@@ -1536,102 +1786,275 @@ def sample_rate_detection_script(
                 body
             });
             const result = await response.json();
-            if (currentRequest !== requestId) return;
+            if (currentRequest !== rateRequestId) return;
             if (!response.ok) throw new Error(result.error || "La détection ALSA a échoué.");
 
-            const previousRate = sampleRate.value;
-            sampleRate.replaceChildren();
-            if (result.rates.length === 0) {
+            if (!applyRateOptions(result.rates, unverifiedSampleRate || sampleRate.value)) {
+                sampleRate.replaceChildren();
                 const option = document.createElement("option");
                 option.value = "";
                 option.textContent = "Aucune fréquence commune";
                 sampleRate.append(option);
-                status.className = "error";
-                status.textContent =
+                rateStatus.className = "error";
+                rateStatus.textContent =
                     `Aucune fréquence commune. Entrée: ${result.capture_rates.join(", ")} Hz. ` +
                     `Sortie: ${result.playback_rates.join(", ")} Hz.`;
                 updateTheoreticalLatency();
                 return;
             }
-
-            for (const rate of result.rates) {
-                const option = document.createElement("option");
-                option.value = String(rate);
-                option.textContent = `${new Intl.NumberFormat("fr-FR").format(rate)} Hz`;
-                sampleRate.append(option);
-            }
-            sampleRate.value = result.rates.includes(Number(previousRate))
-                ? previousRate
-                : String(result.rates[0]);
-            sampleRate.disabled = false;
-            verifiedKey = key;
-            status.className = "success";
-            status.textContent = `Fréquences stéréo détectées: ${result.rates
+            rateStatus.className = "success";
+            rateStatus.textContent = `Fréquences stéréo détectées: ${result.rates
                 .map(rate => `${new Intl.NumberFormat("fr-FR").format(rate)} Hz`)
                 .join(", ")}.`;
             updateTheoreticalLatency();
+            detectionSucceeded = true;
         } catch (error) {
-            if (currentRequest !== requestId) return;
-            status.className = "error";
-            status.textContent = error.message;
+            if (currentRequest !== rateRequestId) return;
+            rateStatus.className = "error";
+            rateStatus.textContent = error.message;
         } finally {
-            if (currentRequest === requestId) {
-                controls.forEach(control => { control.disabled = false; });
-                applyButton.disabled = !verifiedKey || verifiedKey !== currentKey();
+            if (currentRequest === rateRequestId) {
+                controlsLocked = false;
+                if (detectionSucceeded && applyAfterDetection) {
+                    scheduleApply();
+                }
+                updateControlAvailability();
                 updateTheoreticalLatency();
             }
         }
     }
 
-    audioCard.addEventListener("change", () => {
-        verifiedKey = "";
-        updateInputSources();
-        sampleRate.disabled = true;
-        applyButton.disabled = true;
-        status.className = "warning";
-        status.textContent =
-            "Carte audio modifiée. Détectez explicitement les fréquences compatibles.";
-        updateTheoreticalLatency();
-    });
-    sampleRate.addEventListener("change", updateTheoreticalLatency);
-    bufferSize.addEventListener("change", updateTheoreticalLatency);
-    periods.addEventListener("change", updateTheoreticalLatency);
-    form.addEventListener("submit", event => {
-        if (softwareMonitor.disabled) {
-            event.preventDefault();
-            softwareMonitorStatus.className = "warning";
-            softwareMonitorStatus.textContent =
-                "Attendez la confirmation du monitoring direct avant d’appliquer les autres réglages.";
+    function scheduleApply(delay = 1000) {
+        window.clearTimeout(applyTimer);
+        const candidate = candidateValues();
+        if (!candidate.audio_card) {
+            setApplyStatus("warning", "Sélectionnez une carte son.");
             return;
         }
-        if (!verifiedKey || verifiedKey !== currentKey()) {
-            event.preventDefault();
-            status.className = "warning";
-            status.textContent =
-                "Détectez explicitement les fréquences compatibles avant d’appliquer les réglages.";
+        if (!differsFromActive(candidate)) {
+            setApplyStatus("success", "Paramètres appliqués");
+            return;
+        }
+        setApplyStatus("warning", "Modification en attente");
+        applyTimer = window.setTimeout(() => {
+            applyTimer = 0;
+            sendSettings(candidateValues());
+        }, delay);
+    }
+
+    async function watchOperation(targetOperationId) {
+        operationGeneration += 1;
+        const generation = operationGeneration;
+        window.clearTimeout(operationPollTimer);
+        const poll = async () => {
+            if (generation !== operationGeneration) return;
+            try {
+                const response = await fetch("/audio/settings/status", {
+                    cache: "no-store"
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || "État audio indisponible.");
+                if (result.operation_id !== targetOperationId) {
+                    targetOperationId = result.operation_id;
+                }
+                updateOperationStatus(result);
+                if (result.state === "pending" || result.state === "applying") {
+                    operationPollTimer = window.setTimeout(poll, 250);
+                }
+            } catch (error) {
+                if (generation === operationGeneration) {
+                    setApplyStatus("error", error.message);
+                    operationPollTimer = window.setTimeout(poll, 1000);
+                }
+            }
+        };
+        await poll();
+    }
+
+    async function sendSettings(candidate) {
+        if (controlsLocked) return;
+        if (!candidate.audio_card) {
+            setApplyStatus("warning", "Sélectionnez une carte son.");
+            return;
+        }
+        const body = new URLSearchParams({
+            csrf_token: csrfToken,
+            audio_card: candidate.audio_card,
+            input_source: candidate.input_source,
+            sample_rate: candidate.sample_rate,
+            buffer_size: candidate.buffer_size,
+            periods: candidate.periods
+        });
+        if (candidate.software_monitor) body.set("software_monitor", "on");
+        controlsLocked = true;
+        setApplyStatus("warning", "Modification en attente");
+        updateControlAvailability();
+        try {
+            const response = await fetch("/audio/settings", {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || "Application des paramètres impossible.");
+            }
+            await watchOperation(result.operation_id);
+        } catch (error) {
+            controlsLocked = false;
+            try {
+                const response = await fetch("/audio/settings/status", {
+                    cache: "no-store"
+                });
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || "État audio indisponible.");
+                }
+                if (result.active_settings !== undefined) {
+                    activeSettings = result.active_settings;
+                    if (activeSettings) {
+                        confirmedSoftwareMonitor = Boolean(
+                            activeSettings.software_monitor
+                        );
+                    }
+                    describeActiveSettings(activeSettings);
+                }
+                if (result.state === "error") {
+                    updateOperationStatus(result);
+                } else {
+                    setApplyStatus(
+                        "error",
+                        `Échec de l'application : ${error.message}`
+                    );
+                }
+            } catch (statusError) {
+                setApplyStatus(
+                    "error",
+                    `Échec de l'application : ${error.message}. ` +
+                        `État audio indisponible : ${statusError.message}`
+                );
+            }
+            updateControlAvailability();
+        }
+    }
+
+    async function updateSoftwareMonitor() {
+        const requested = softwareMonitor.checked;
+        softwareMonitor.disabled = true;
+        softwareMonitorStatus.className = "warning";
+        softwareMonitorStatus.textContent = "Application du monitoring direct…";
+        try {
+            const body = new URLSearchParams({
+                csrf_token: csrfToken,
+                enabled: String(requested)
+            });
+            const response = await fetch("/software-monitor", {
+                method: "POST",
+                headers: {"Content-Type": "application/x-www-form-urlencoded"},
+                body
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(
+                    result.error || "Modification du monitoring direct impossible."
+                );
+            }
+            if (result.enabled !== requested) {
+                throw new Error("Le serveur n’a pas confirmé l’état demandé.");
+            }
+            confirmedSoftwareMonitor = result.enabled;
+            if (activeSettings) {
+                activeSettings.software_monitor = result.enabled;
+                describeActiveSettings(activeSettings);
+            }
+            softwareMonitorStatus.className = "success";
+            softwareMonitorStatus.textContent = requested
+                ? "Monitoring direct activé sans redémarrage."
+                : "Monitoring direct désactivé sans redémarrage.";
+        } catch (error) {
+            softwareMonitor.checked = confirmedSoftwareMonitor;
+            softwareMonitorStatus.className = "error";
+            softwareMonitorStatus.textContent = error.message;
+        } finally {
+            updateControlAvailability();
+        }
+    }
+
+    audioCard.addEventListener("change", () => {
+        unverifiedSampleRate = sampleRate.value ||
+            (activeSettings ? String(activeSettings.sample_rate) : "");
+        verifiedKey = "";
+        updateInputSources();
+        sampleRate.replaceChildren();
+        if (unverifiedSampleRate) {
+            const option = document.createElement("option");
+            option.value = unverifiedSampleRate;
+            option.textContent = `${
+                new Intl.NumberFormat("fr-FR").format(Number(unverifiedSampleRate))
+            } Hz · à vérifier`;
+            sampleRate.append(option);
+        }
+        rateStatus.className = "warning";
+        rateStatus.textContent =
+            "La fréquence sera vérifiée avec la nouvelle carte avant son application.";
+        updateTheoreticalLatency();
+        scheduleApply();
+    });
+    sampleRate.addEventListener("change", () => {
+        unverifiedSampleRate = null;
+        updateTheoreticalLatency();
+        scheduleApply();
+    });
+    bufferSize.addEventListener("change", () => {
+        updateTheoreticalLatency();
+        scheduleApply();
+    });
+    periods.addEventListener("change", () => {
+        updateTheoreticalLatency();
+        scheduleApply();
+    });
+    inputSource.addEventListener("change", () => {
+        const candidate = candidateValues();
+        if (hasJackChanges(candidate)) {
+            scheduleApply();
+        } else {
+            window.clearTimeout(applyTimer);
+            sendSettings(candidate);
         }
     });
+    softwareMonitor.addEventListener("change", updateSoftwareMonitor);
+    form.addEventListener("submit", event => event.preventDefault());
     detectButton.addEventListener("click", detectSampleRates);
 
     updateInputSources();
+    describeActiveSettings(activeSettings);
     if (verifiedOnLoad === true && audioCard.value && sampleRate.options.length > 0) {
         verifiedKey = currentKey();
-        sampleRate.disabled = false;
-        applyButton.disabled = false;
-        status.className = "success";
-        status.textContent = "Fréquences enregistrées disponibles; aucun nouveau sondage requis.";
+        rateStatus.className = "success";
+        rateStatus.textContent =
+            "Fréquences vérifiées disponibles; aucun nouveau sondage requis.";
     } else if (!audioCard.value) {
-        sampleRate.disabled = true;
-        applyButton.disabled = true;
-        status.className = "warning";
-        status.textContent = "Sélectionnez une carte audio compatible pour détecter ses fréquences.";
+        rateStatus.className = "warning";
+        rateStatus.textContent =
+            "Sélectionnez une carte audio compatible pour détecter ses fréquences.";
     } else {
-        sampleRate.disabled = true;
-        applyButton.disabled = true;
-        status.className = "warning";
-        status.textContent = "Détectez explicitement les fréquences compatibles avant d’appliquer les réglages.";
+        rateStatus.className = "warning";
+        rateStatus.textContent =
+            "La fréquence active est conservée; détectez les autres fréquences disponibles.";
     }
+    updateControlAvailability();
     updateTheoreticalLatency();
+
+    fetch("/audio/settings/status", {cache: "no-store"})
+        .then(response => response.json().then(result => ({response, result})))
+        .then(({response, result}) => {
+            if (!response.ok) throw new Error(result.error || "État audio indisponible.");
+            updateOperationStatus(result);
+            if (result.state === "pending" || result.state === "applying") {
+                watchOperation(result.operation_id);
+            }
+        })
+        .catch(error => setApplyStatus("error", error.message));
 })();
 </script>"""
     audio_cards_json = json.dumps(audio_cards_by_id).replace("<", "\\u003c")
@@ -1642,6 +2065,9 @@ def sample_rate_detection_script(
         "__CAPTURE_SOURCES__", source_json
     ).replace(
         "__VERIFIED_ON_LOAD__", json.dumps(verified_on_load)
+    ).replace(
+        "__INITIAL_SETTINGS__",
+        json.dumps(initial_settings).replace("<", "\\u003c")
     ).replace(
         "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
     )
@@ -2038,7 +2464,11 @@ def render_page(
     sample_rates = (
         available_sample_rates
         if available_sample_rates is not None
-        else tuple(sorted(SUPPORTED_SAMPLE_RATES))
+        else (
+            (int(settings["sample_rate"]),)
+            if selected_audio_card
+            else ()
+        )
     )
     initial_latency = theoretical_latency_ms(
         int(settings["sample_rate"]),
@@ -2161,8 +2591,10 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <button id="jack-restart" type="button">Redémarrer JACK</button>
 <p id="jack-action-status" aria-live="polite"></p>
 {message_html}{error_html}{no_device}
-<p class="warning">La détection des fréquences arrête brièvement JACK et peut interrompre l’audio ou les loops; appliquer les réglages redémarre aussi JACK.</p>
-<form method="post" action="/apply">
+<p class="warning">Les changements de carte, fréquence, buffer ou périodes redémarrent JACK et peuvent interrompre l’audio ou les loops. Les modifications rapprochées sont regroupées automatiquement.</p>
+<p id="audio-settings-status" class="warning" aria-live="polite">Lecture de l’état des paramètres…</p>
+<p id="active-audio-configuration" aria-live="polite">Configuration active : lecture en cours…</p>
+<form id="audio-settings-form" autocomplete="off">
 <input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">
 <fieldset><legend>Carte et entrée</legend>
 <label for="audio_card">Carte son</label>
@@ -2187,7 +2619,6 @@ Activer le monitoring direct.</label>
 <small id="software-monitor-status" aria-live="polite">État enregistré; les changements s’appliquent immédiatement.</small>
 <small>Cette case active ou retire les connexions stéréo JACK (avec la latence du buffer). Pour éviter un chemin parallèle sans latence, le service maintient « Monitor Playback Volume » à zéro si la carte l’expose; son niveau initial est conservé dans la configuration, sans être réactivé automatiquement.</small>
 </fieldset>
-<button type="submit">Enregistrer et appliquer maintenant</button>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
 {sample_rate_detection_script(
@@ -2195,6 +2626,7 @@ Activer le monitoring direct.</label>
     audio_cards_by_id,
     capture_sources_by_card,
     available_sample_rates is not None,
+    settings,
 )}
 {transport_control_script(csrf_token)}
 </body></html>"""
@@ -2392,6 +2824,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             self.send_json(200, result)
             return
         if path == "/audio/settings":
+            apply_immediately = False
             try:
                 form = self.read_secure_form()
                 expected_fields = AUDIO_FORM_FIELDS | {"csrf_token"}
@@ -2419,11 +2852,21 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                         devices,
                         previous_settings["hardware_monitor_volumes"],
                     )
-                    status = AUDIO_SETTINGS_BATCHER.submit(candidate)
+                    apply_immediately = not any(
+                        candidate[field] != previous_settings[field]
+                        for field in JACK_RESTART_FIELDS
+                    )
+                    if apply_immediately:
+                        AUDIO_SETTINGS_BATCHER.apply_now(
+                            candidate
+                        )
+                        status = AUDIO_SETTINGS_BATCHER.status()
+                    else:
+                        status = AUDIO_SETTINGS_BATCHER.submit(candidate)
             except (UnicodeDecodeError, ValueError, AudioSettingsError, WebConfigurationError) as exc:
-                self.send_json(400, {"error": str(exc)})
+                self.send_json(503 if apply_immediately else 400, {"error": str(exc)})
                 return
-            self.send_json(202, status)
+            self.send_json(200 if apply_immediately else 202, status)
             return
         if path == "/software-monitor":
             try:

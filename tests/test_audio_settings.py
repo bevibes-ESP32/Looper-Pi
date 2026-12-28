@@ -830,10 +830,7 @@ class AudioSettingsTests(unittest.TestCase):
         self.assertIn('fetch("/software-monitor"', page)
         self.assertIn("Application du monitoring direct…", page)
         self.assertIn("softwareMonitor.checked = confirmedSoftwareMonitor;", page)
-        self.assertIn(
-            "Attendez la confirmation du monitoring direct avant d’appliquer les autres réglages.",
-            page,
-        )
+        self.assertIn("Monitoring direct activé sans redémarrage.", page)
 
     def test_probe_alsa_sample_rates_uses_channels_and_supported_hardware_rates(self):
         class FakeFunction:
@@ -1071,6 +1068,63 @@ class WebConfigurationTests(unittest.TestCase):
                 "hardware_monitor_volumes": {},
             },
         )
+
+    def test_hot_capture_source_is_applied_immediately_without_jack_restart(self):
+        base_url = self.start_web_server()
+        previous = dict(
+            valid_settings(),
+            input_source_control="PCM Capture Source",
+            input_source="Microphone",
+        )
+        devices = {
+            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "capture_sources": {
+                "USB": [
+                    {
+                        "control": "PCM Capture Source",
+                        "items": [
+                            {"index": 0, "label": "Microphone"},
+                            {"index": 1, "label": "Line"},
+                        ],
+                        "current": 0,
+                    }
+                ]
+            },
+        }
+        fields = {
+            "csrf_token": "valid-token",
+            "audio_card": "USB",
+            "input_source": json.dumps(["PCM Capture Source", "Line"]),
+            "sample_rate": "48000",
+            "buffer_size": "256",
+            "periods": "3",
+        }
+        with mock.patch.object(web, "current_settings", return_value=(previous, None)):
+            batcher = web.AudioSettingsBatcher(debounce_seconds=60)
+        with (
+            mock.patch.object(web, "AUDIO_SETTINGS_BATCHER", batcher),
+            mock.patch.object(web, "discover_audio", return_value=devices),
+            mock.patch.object(web, "current_settings", return_value=(previous, None)),
+            mock.patch.object(
+                web,
+                "apply_audio_configuration",
+                return_value={"status": "applied", "restarted": False},
+            ) as apply_audio,
+        ):
+            with urlopen(
+                self.secure_post(base_url, "/audio/settings", fields), timeout=2
+            ) as response:
+                self.assertEqual(response.status, 200)
+                status = json.load(response)
+
+        self.assertEqual(status["state"], "complete")
+        self.assertFalse(status["restarted"])
+        self.assertIsNone(batcher._timer)
+        applied = apply_audio.call_args.args[0]
+        self.assertEqual(applied["input_source"], "Line")
+        self.assertEqual(applied["sample_rate"], previous["sample_rate"])
+        self.assertEqual(applied["buffer_size"], previous["buffer_size"])
 
     def test_audio_settings_batcher_combines_changes_into_one_application(self):
         batcher = web.AudioSettingsBatcher(debounce_seconds=0.03)
@@ -1384,7 +1438,7 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertIn("JACK remains down", str(raised.exception))
         self.assertEqual(persisted[0], previous)
 
-    def test_unverified_page_starts_with_detection_required(self):
+    def test_unverified_page_keeps_frequency_selection_disabled_until_detection(self):
         devices = {
             "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
             "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
@@ -1404,9 +1458,12 @@ class WebConfigurationTests(unittest.TestCase):
             "if (verifiedOnLoad === true && audioCard.value && sampleRate.options.length > 0)",
             page,
         )
-        self.assertIn("sampleRate.disabled = true;\n        applyButton.disabled = true;", page)
+        self.assertIn(
+            "sampleRate.disabled =\n            controlsLocked || verifiedKey !== audioCard.value ||",
+            page,
+        )
 
-    def test_validated_cache_enables_initial_frequency_selection_and_apply(self):
+    def test_validated_cache_enables_initial_frequency_selection(self):
         devices = {
             "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
             "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
@@ -1421,11 +1478,11 @@ class WebConfigurationTests(unittest.TestCase):
 
         self.assertIn("const verifiedOnLoad = true;", page)
         self.assertIn(
-            "verifiedKey = currentKey();\n        sampleRate.disabled = false;\n        applyButton.disabled = false;",
+            "verifiedKey = currentKey();\n        rateStatus.className = \"success\";",
             page,
         )
 
-    def test_changing_audio_card_disables_apply_until_explicit_detection(self):
+    def test_changing_audio_card_queues_automatic_application_and_frequency_check(self):
         devices = {
             "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
             "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
@@ -1442,9 +1499,42 @@ class WebConfigurationTests(unittest.TestCase):
             "});", 1
         )[0]
         self.assertIn('verifiedKey = "";', change_handler)
-        self.assertIn("sampleRate.disabled = true;", change_handler)
-        self.assertIn("applyButton.disabled = true;", change_handler)
+        self.assertIn("La fréquence sera vérifiée avec la nouvelle carte", change_handler)
+        self.assertIn("scheduleApply();", change_handler)
         self.assertNotIn("detectSampleRates()", change_handler)
+
+    def test_audio_settings_page_automatically_applies_changes_without_general_button(self):
+        page = web.render_page(
+            {
+                "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+                "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+                "capture_sources": {},
+            },
+            valid_settings(),
+            "csrf-token",
+        )
+
+        self.assertIn('id="audio-settings-form"', page)
+        self.assertIn('id="audio-settings-status"', page)
+        self.assertIn('id="active-audio-configuration"', page)
+        self.assertNotIn("Enregistrer et appliquer maintenant", page)
+        self.assertNotIn('<form method="post" action="/apply">', page)
+        self.assertNotIn('fetch("/apply"', page)
+        self.assertNotIn('<button type="submit">', page)
+        self.assertIn("function scheduleApply(delay = 1000)", page)
+        self.assertIn("window.setTimeout(() => {", page)
+        self.assertIn('fetch("/audio/settings"', page)
+        self.assertIn('fetch("/audio/settings/status"', page)
+        self.assertIn('fetch("/software-monitor"', page)
+        self.assertIn("Échec de l'application", page)
+        self.assertIn("Ancienne configuration restaurée", page)
+        self.assertIn("result.active_settings", page)
+        self.assertIn('form.addEventListener("submit", event => event.preventDefault());', page)
+        self.assertIn('inputSource.addEventListener("change"', page)
+        self.assertIn("sendSettings(candidate);", page)
+        self.assertIn('bufferSize.addEventListener("change"', page)
+        self.assertIn('periods.addEventListener("change"', page)
+        self.assertIn('sampleRate.addEventListener("change"', page)
 
     def test_apply_automatically_probes_sample_rates_when_cache_is_missing(self):
         devices = {
