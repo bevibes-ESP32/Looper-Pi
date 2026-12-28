@@ -12,6 +12,7 @@ readonly -a TABLER_ICONS=(
     player-stop
     player-pause
     refresh
+    hand-click
     metronome
     music
     volume-2

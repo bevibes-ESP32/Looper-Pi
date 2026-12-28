@@ -639,6 +639,7 @@ class TransportWebTests(unittest.TestCase):
             "player-stop",
             "player-pause",
             "refresh",
+            "hand-click",
             "metronome",
             "music",
             "volume-2",
@@ -649,9 +650,44 @@ class TransportWebTests(unittest.TestCase):
                 icon_path = icon_directory / f"{name}.svg"
                 root = ElementTree.parse(icon_path).getroot()
                 self.assertEqual(root.tag.rsplit("}", 1)[-1], "svg")
-        for name in ("player-play", "player-stop", "metronome", "music", "volume-off"):
+        for name in (
+            "player-play",
+            "player-stop",
+            "hand-click",
+            "metronome",
+            "volume-off",
+        ):
             self.assertIn(f"icon-tabler-{name}", page)
+        self.assertNotIn("icon-tabler-music", page)
+        metronome_button = page.split('id="metronome-toggle"', 1)[1].split(
+            "</button>", 1
+        )[0]
+        self.assertIn("icon-tabler-metronome", metronome_button)
+        self.assertNotIn("icon-tabler-volume-off", metronome_button)
         self.assertNotIn("cdn.jsdelivr.net", page)
+
+    def test_looper_track_commands_use_local_accessible_tabler_icons(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+
+        self.assertEqual(page.count('class="track-row '), 4)
+        self.assertEqual(
+            page.count('class="track-command track-command--primary"'), 4
+        )
+        self.assertEqual(page.count('class="track-command"'), 4)
+        self.assertEqual(page.count('class="track-sync"'), 4)
+        for name in ("player-record", "copy-plus", "refresh"):
+            with self.subTest(icon=name):
+                self.assertEqual(page.count(f"icon-tabler-{name}"), 4)
+        self.assertEqual(
+            page.count('aria-label="REC / PLAY / OVERDUB indisponibles"'), 4
+        )
+        self.assertEqual(page.count('aria-label="STOP / MUTE indisponibles"'), 4)
+        self.assertNotIn(">REC / PLAY / OVERDUB</button>", page)
+        self.assertNotIn(">STOP / MUTE</button>", page)
 
     def test_shared_shell_separates_pages_and_keeps_audio_settings_in_setup(self):
         page = web.render_page(

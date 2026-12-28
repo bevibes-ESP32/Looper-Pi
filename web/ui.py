@@ -20,6 +20,37 @@ PAGE_LABELS = {
     "songs": "SONGS",
     "setup": "SETUP",
 }
+TABLER_ICON_FILES = {
+    "play": "player-play.svg",
+    "stop": "player-stop.svg",
+    "tap": "hand-click.svg",
+    "metronome": "metronome.svg",
+    "muted": "volume-off.svg",
+    "volume": "volume-2.svg",
+    "record": "player-record.svg",
+    "overdub": "copy-plus.svg",
+    "sync": "refresh.svg",
+}
+
+
+def tabler_icon(name: str) -> str:
+    filename = TABLER_ICON_FILES.get(name)
+    if filename is None:
+        raise ValueError(f"Unknown Tabler icon: {name}")
+    icon_path = (
+        Path(__file__).resolve().parent
+        / "static"
+        / "icons"
+        / "tabler"
+        / filename
+    )
+    try:
+        svg = icon_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise RuntimeError(f"Unable to load Tabler icon {filename}: {exc}") from exc
+    if not svg.startswith("<svg") or "</svg>" not in svg:
+        raise RuntimeError(f"Tabler icon {filename} is not a valid SVG document.")
+    return f'<span class="transport-icon" aria-hidden="true">{svg}</span>'
 
 
 def _page_navigation(initial_page: str) -> str:
@@ -57,12 +88,16 @@ def _page_placeholders() -> str:
 </div>
 <div class="track-controls" role="group" aria-label="Commandes">
 <div class="track-primary-actions">
-<button class="track-command track-command--primary" type="button" disabled>REC / PLAY / OVERDUB</button>
-<button class="track-command" type="button" disabled>STOP / MUTE</button>
+<button class="track-command track-command--primary" type="button" disabled aria-label="REC / PLAY / OVERDUB indisponibles">
+<span class="track-command-icons" aria-hidden="true">{tabler_icon("record")}{tabler_icon("play")}{tabler_icon("overdub")}</span>
+</button>
+<button class="track-command" type="button" disabled aria-label="STOP / MUTE indisponibles">
+<span class="track-command-icons" aria-hidden="true">{tabler_icon("stop")}{tabler_icon("muted")}</span>
+</button>
 </div>
 <div class="track-secondary-actions">
 <span class="track-led" role="img" aria-label="État de piste indisponible"></span>
-<button class="track-sync" type="button" disabled aria-label="SYNC indisponible">SYNC</button>
+<button class="track-sync" type="button" disabled aria-label="SYNC indisponible">{tabler_icon("sync")}</button>
 </div>
 </div>
 <div class="track-timeline-block" aria-label="Progression et longueur indisponibles">

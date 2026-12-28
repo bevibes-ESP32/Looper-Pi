@@ -47,7 +47,7 @@ from transport_protocol import (
     validate_tempo,
 )
 from metronome import DEFAULT_SOUND, SOUND_KITS
-from ui import render_app_shell
+from ui import render_app_shell, tabler_icon
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 80
@@ -90,36 +90,6 @@ JACK_RESTART_FIELDS = (
 AUDIO_FORM_FIELDS = frozenset(
     ("audio_card", "input_source", "sample_rate", "buffer_size", "periods")
 )
-TABLER_TRANSPORT_ICONS = {
-    "play": "player-play.svg",
-    "stop": "player-stop.svg",
-    "tap": "metronome.svg",
-    "metronome": "music.svg",
-    "muted": "volume-off.svg",
-    "volume": "volume-2.svg",
-}
-
-
-def tabler_transport_icon(name: str) -> str:
-    filename = TABLER_TRANSPORT_ICONS.get(name)
-    if filename is None:
-        raise ValueError(f"Unknown Tabler transport icon: {name}")
-    icon_path = (
-        Path(__file__).resolve().parent
-        / "static"
-        / "icons"
-        / "tabler"
-        / filename
-    )
-    try:
-        svg = icon_path.read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise RuntimeError(f"Unable to load Tabler icon {filename}: {exc}") from exc
-    if not svg.startswith("<svg") or "</svg>" not in svg:
-        raise RuntimeError(f"Tabler icon {filename} is not a valid SVG document.")
-    return f'<span class="transport-icon" aria-hidden="true">{svg}</span>'
-
-
 class WebConfigurationError(RuntimeError):
     """Raised when a requested audio setting cannot be applied."""
 
@@ -2781,7 +2751,7 @@ def render_page(
 <label class="visually-hidden" for="transport-meter">Signature rythmique</label>
 {select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}
 <button id="transport-tap-tempo" class="transport-tap-button" type="button" aria-label="Tap tempo" title="Tap tempo">
-{tabler_transport_icon("tap")}
+{tabler_icon("tap")}
 </button>
 </div>
 </div>
@@ -2790,10 +2760,10 @@ def render_page(
 <h2>TRANSPORT</h2>
 <div class="transport-command-buttons">
 <button id="transport-play" class="transport-command transport-command--play" type="button" aria-label="Démarrer le transport" title="Play">
-{tabler_transport_icon("play")}
+{tabler_icon("play")}
 </button>
 <button id="transport-stop" class="transport-command transport-command--stop" type="button" aria-label="Arrêter le transport" title="Stop">
-{tabler_transport_icon("stop")}
+{tabler_icon("stop")}
 </button>
 </div>
 <span id="transport-state" class="transport-state" aria-live="polite">Connexion…</span>
@@ -2808,19 +2778,18 @@ def render_page(
 </div>
 <div class="metronome-controls">
 <button id="metronome-toggle" type="button" aria-label="Activer le métronome" aria-pressed="false" disabled>
-<span class="metronome-icon metronome-icon--enabled">{tabler_transport_icon("metronome")}</span>
-<span class="metronome-icon metronome-icon--muted">{tabler_transport_icon("muted")}</span>
+<span class="metronome-icon">{tabler_icon("metronome")}</span>
 </button>
 <details class="metronome-settings">
 <summary aria-label="Réglages du métronome" title="Réglages du métronome">
-{tabler_transport_icon("volume")}
+{tabler_icon("volume")}
 </summary>
 <div class="metronome-settings-panel">
 <select id="metronome-sound" aria-label="Son du métronome" disabled>
 {"".join(f'<option value="{html.escape(sound, quote=True)}" {"selected" if sound == DEFAULT_SOUND else ""}>{html.escape(sound.replace("_", " "))}</option>' for sound in SOUND_KITS)}
 </select>
 <div class="metronome-volume">
-<label for="metronome-volume">{tabler_transport_icon("volume")}<span>Volume</span></label>
+<label for="metronome-volume">{tabler_icon("volume")}<span>Volume</span></label>
 <input id="metronome-volume" type="range" min="0" max="100" step="1" value="100" aria-label="Volume du métronome" disabled>
 <output id="metronome-volume-value" for="metronome-volume">100%</output>
 </div>
