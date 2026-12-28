@@ -160,9 +160,10 @@ sont fixes en stéréo, sans sélection mono ni choix de cartes séparées.
 
 Les fréquences sont sondées via ALSA en stéréo pour la carte sélectionnée. Le
 menu affiche les fréquences usuelles acceptées par la capture et la lecture.
-Cette sonde peut interrompre momentanément JACK et les loops; elle ne couvre
+Cette sonde explicite peut interrompre momentanément JACK et les loops; elle ne couvre
 pas nécessairement les fréquences non standard d'un matériel particulier. La
-source physique ALSA sélectionnée est réappliquée au démarrage du service audio.
+source physique ALSA sélectionnée est appliquée à chaud lorsque le pilote le
+permet et est réappliquée au démarrage du service audio.
 
 Les tailles de buffer proposées sont 64, 128, 256, 512, 1024 et 2048 frames;
 16 et 32 frames sont exclus car ils provoquent des artefacts sur l'installation
@@ -175,6 +176,15 @@ pour confirmer que ses ports stéréo sont disponibles; en cas d'échec, le jour
 du service est affiché. Après une application réussie, la page redirige vers une
 requête GET afin qu'un rafraîchissement ne répète pas le redémarrage de JACK.
 La stabilité reste à tester avec l'interface réelle.
+
+Le backend accepte également une configuration complète via `POST /audio/settings`
+(mêmes champs que le formulaire, avec son jeton CSRF). Les
+requêtes rapprochées sont regroupées pendant 500 ms. L'état de l'opération,
+dont les erreurs et la confirmation après vérification, est consultable par `GET /audio/settings/status`. Les changements de carte, fréquence, buffer ou
+périodes redémarrent JACK de façon transactionnelle; les changements de source
+ALSA et de monitoring direct sont appliqués à chaud lorsqu'ils sont vérifiables.
+Le transport doit être arrêté avant toute application. L'ancien endpoint
+`/apply` reste disponible et conserve son redémarrage explicite.
 
 La case de monitoring direct contrôle les connexions stéréo JACK. Pour éviter
 un chemin matériel parallèle sans latence, le service maintient à zéro le

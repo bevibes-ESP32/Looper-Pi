@@ -88,6 +88,24 @@ class AudioSettingsTests(unittest.TestCase):
             ["amixer", "-c", "PODStudioUX1", "cset", "numid=5", "2"],
         )
 
+    def test_get_capture_source_reads_the_current_enum_item(self):
+        with mock.patch.object(
+            audio_settings.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                ["amixer"], 0, stdout=self.CAPTURE_SOURCE_CONTENTS, stderr=""
+            ),
+        ) as run:
+            source = audio_settings.get_capture_source(
+                "PODStudioUX1", "PCM Capture Source"
+            )
+
+        self.assertEqual(source, "Microphone")
+        self.assertEqual(
+            run.call_args.args[0],
+            ["amixer", "-c", "PODStudioUX1", "contents"],
+        )
+
     def test_parse_monitor_playback_volume_extracts_scalar_level_and_range(self):
         control = audio_settings.parse_monitor_playback_volume(
             self.MONITOR_VOLUME_CONTENTS
@@ -361,6 +379,9 @@ class AudioSettingsTests(unittest.TestCase):
             mock.patch.object(web, "run_command", side_effect=run_jack_command),
             mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
             mock.patch.object(web, "current_settings", side_effect=load_settings),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=True),
+            mock.patch.object(web, "require_transport_stopped"),
             mock.patch.object(web, "save_settings", side_effect=save) as save_settings,
             mock.patch.object(web, "restart_audio_service") as restart,
         ):
@@ -441,6 +462,9 @@ class AudioSettingsTests(unittest.TestCase):
                     mock.patch.object(web, "run_command", side_effect=run_jack_command),
                     mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
                     mock.patch.object(web, "current_settings", return_value=(settings, None)),
+                    mock.patch.object(web, "verify_candidate_devices"),
+                    mock.patch.object(web, "audio_service_is_active", return_value=True),
+                    mock.patch.object(web, "require_transport_stopped"),
                     mock.patch.object(web, "save_settings") as save,
                     mock.patch.object(web, "restart_audio_service") as restart,
                 ):
@@ -495,6 +519,9 @@ class AudioSettingsTests(unittest.TestCase):
             mock.patch.object(web, "run_command", side_effect=run_jack_command),
             mock.patch.object(web, "jack_connections", side_effect=read_graph),
             mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=True),
+            mock.patch.object(web, "require_transport_stopped"),
             mock.patch.object(web, "save_settings") as save,
             mock.patch.object(web, "restart_audio_service") as restart,
         ):
@@ -548,6 +575,9 @@ class AudioSettingsTests(unittest.TestCase):
             mock.patch.object(web, "run_command", side_effect=run_jack_command),
             mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
             mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=True),
+            mock.patch.object(web, "require_transport_stopped"),
             mock.patch.object(web, "save_settings") as save,
         ):
             with self.assertRaises(HTTPError) as raised:
@@ -590,6 +620,9 @@ class AudioSettingsTests(unittest.TestCase):
             mock.patch.object(web, "run_command", side_effect=run_jack_command),
             mock.patch.object(web, "jack_connections", side_effect=lambda: set(state)),
             mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=True),
+            mock.patch.object(web, "require_transport_stopped"),
             mock.patch.object(
                 web, "save_settings", side_effect=audio_settings.AudioSettingsError("disk full")
             ),
@@ -608,7 +641,7 @@ class AudioSettingsTests(unittest.TestCase):
         error = json.loads(raised.exception.read())["error"]
         self.assertEqual(raised.exception.code, 503)
         self.assertIn("disk full", error)
-        self.assertIn("connexions JACK initiales ont été restaurées", error)
+        self.assertIn("états matériels précédents ont été restaurés", error)
         self.assertEqual(state, set())
         self.assertFalse(settings["software_monitor"])
         self.assertFalse(any(command[0] == "systemctl" for command in commands))
@@ -621,6 +654,9 @@ class AudioSettingsTests(unittest.TestCase):
             mock.patch.object(web, "run_command") as run_command,
             mock.patch.object(web, "jack_connections") as jack_connections,
             mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=False),
+            mock.patch.object(web, "require_transport_stopped"),
             mock.patch.object(web, "save_settings") as save,
         ):
             for fields, token in (
@@ -728,6 +764,10 @@ class AudioSettingsTests(unittest.TestCase):
         with (
             mock.patch.object(web, "discover_audio", return_value=devices),
             mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=True),
+            mock.patch.object(web, "require_transport_stopped"),
+            mock.patch.object(web, "verify_runtime_configuration"),
             mock.patch.object(
                 web,
                 "cached_sample_rates",
@@ -738,6 +778,7 @@ class AudioSettingsTests(unittest.TestCase):
                 },
             ),
             mock.patch.object(web, "save_settings", side_effect=save),
+            mock.patch.object(web, "stop_audio_service"),
             mock.patch.object(web, "apply_capture_source"),
             mock.patch.object(web, "restart_audio_service") as restart,
             mock.patch.object(web, "run_command", side_effect=run_jack_command),
@@ -947,6 +988,402 @@ class AudioSettingsTests(unittest.TestCase):
 
 
 class WebConfigurationTests(unittest.TestCase):
+    def start_web_server(self):
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def secure_post(self, base_url, path, fields, token="valid-token"):
+        return Request(
+            f"{base_url}{path}",
+            data=urlencode(fields).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": f"looper_pi_csrf={token}",
+            },
+        )
+
+    def test_automatic_settings_endpoint_requires_csrf_and_batches_full_candidate(self):
+        base_url = self.start_web_server()
+        devices = {
+            "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
+            "capture_sources": {},
+        }
+        batcher = web.AudioSettingsBatcher(debounce_seconds=60)
+        self.addCleanup(
+            lambda: batcher._timer.cancel() if batcher._timer is not None else None
+        )
+        fields = {
+            "csrf_token": "valid-token",
+            "audio_card": "USB",
+            "input_source": "",
+            "sample_rate": "48000",
+            "buffer_size": "512",
+            "periods": "3",
+            "software_monitor": "on",
+        }
+
+        with (
+            mock.patch.object(web, "AUDIO_SETTINGS_BATCHER", batcher),
+            mock.patch.object(web, "discover_audio", return_value=devices),
+            mock.patch.object(web, "current_settings", return_value=(valid_settings(), None)),
+        ):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.secure_post(
+                        base_url, "/audio/settings", fields, token="wrong-token"
+                    ),
+                    timeout=2,
+                )
+            self.assertEqual(raised.exception.code, 400)
+
+            invalid_monitor_fields = dict(fields, software_monitor="yes")
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    self.secure_post(
+                        base_url, "/audio/settings", invalid_monitor_fields
+                    ),
+                    timeout=2,
+                )
+            self.assertEqual(raised.exception.code, 400)
+
+            with urlopen(
+                self.secure_post(base_url, "/audio/settings", fields), timeout=2
+            ) as response:
+                self.assertEqual(response.status, 202)
+                status = json.load(response)
+            self.assertEqual(status["state"], "pending")
+
+            with urlopen(f"{base_url}/audio/settings/status", timeout=2) as response:
+                self.assertEqual(json.load(response), status)
+
+        self.assertEqual(
+            batcher._pending_settings,
+            {
+                **valid_settings(),
+                "buffer_size": 512,
+                "software_monitor": True,
+                "hardware_monitor_volumes": {},
+            },
+        )
+
+    def test_audio_settings_batcher_combines_changes_into_one_application(self):
+        batcher = web.AudioSettingsBatcher(debounce_seconds=0.03)
+        first = valid_settings()
+        latest = dict(first, sample_rate=96000, buffer_size=512, periods=2)
+        applied = []
+
+        with mock.patch.object(
+            web,
+            "apply_audio_configuration",
+            side_effect=lambda settings, force_restart=False: (
+                applied.append((settings, force_restart))
+                or {"status": "applied", "restarted": True}
+            ),
+        ):
+            batcher.submit(first)
+            batcher.submit(latest)
+            deadline = threading.Event()
+            for _ in range(100):
+                if batcher.status()["state"] != "pending":
+                    break
+                deadline.wait(0.01)
+
+        self.assertEqual(batcher.status()["state"], "complete")
+        self.assertEqual(len(applied), 1)
+        self.assertEqual(applied[0], (latest, False))
+        self.assertTrue(batcher.status()["restarted"])
+
+    def test_transaction_restarts_once_and_commits_only_after_runtime_verification(self):
+        previous = valid_settings()
+        candidate = dict(previous, sample_rate=96000, buffer_size=512, periods=2)
+        persisted = [dict(previous)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.json"
+            path.touch()
+
+            def save(settings):
+                persisted[0] = dict(settings)
+                return path
+
+            with (
+                mock.patch.object(web, "settings_path", return_value=path),
+                mock.patch.object(
+                    web, "current_settings", side_effect=lambda: (dict(persisted[0]), None)
+                ),
+                mock.patch.object(web, "save_settings", side_effect=save),
+                mock.patch.object(web, "verify_candidate_devices"),
+                mock.patch.object(web, "audio_service_is_active", return_value=True),
+                mock.patch.object(web, "require_transport_stopped"),
+                mock.patch.object(
+                    web,
+                    "cached_sample_rates",
+                    return_value={
+                        "capture_rates": [96000],
+                        "playback_rates": [96000],
+                        "rates": [96000],
+                    },
+                ),
+                mock.patch.object(web, "stop_audio_service") as stop,
+                mock.patch.object(web, "restart_audio_service") as restart,
+                mock.patch.object(web, "verify_runtime_configuration") as verify,
+            ):
+                result = web.apply_audio_configuration(candidate)
+
+        self.assertEqual(result, {"status": "applied", "restarted": True})
+        self.assertEqual(persisted[0], candidate)
+        stop.assert_called_once_with()
+        restart.assert_called_once_with()
+        verify.assert_called_once_with(candidate)
+
+    def test_transaction_rolls_back_old_configuration_after_jack_failure(self):
+        previous = valid_settings()
+        candidate = dict(previous, buffer_size=512)
+        persisted = [dict(previous)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.json"
+            path.touch()
+
+            def save(settings):
+                persisted[0] = dict(settings)
+                return path
+
+            with (
+                mock.patch.object(web, "settings_path", return_value=path),
+                mock.patch.object(
+                    web, "current_settings", side_effect=lambda: (dict(persisted[0]), None)
+                ),
+                mock.patch.object(web, "save_settings", side_effect=save),
+                mock.patch.object(web, "verify_candidate_devices"),
+                mock.patch.object(web, "audio_service_is_active", return_value=True),
+                mock.patch.object(web, "require_transport_stopped"),
+                mock.patch.object(
+                    web,
+                    "cached_sample_rates",
+                    return_value={
+                        "capture_rates": [48000],
+                        "playback_rates": [48000],
+                        "rates": [48000],
+                    },
+                ),
+                mock.patch.object(web, "stop_audio_service"),
+                mock.patch.object(
+                    web,
+                    "restart_audio_service",
+                    side_effect=[
+                        web.WebConfigurationError("candidate JACK failed"),
+                        None,
+                    ],
+                ) as restart,
+                mock.patch.object(web, "verify_runtime_configuration") as verify,
+            ):
+                with self.assertRaises(web.WebConfigurationError) as raised:
+                    web.apply_audio_configuration(candidate)
+
+        self.assertIn("configuration précédente", str(raised.exception))
+        self.assertEqual(persisted[0], previous)
+        self.assertEqual(restart.call_count, 2)
+        verify.assert_called_once_with(previous)
+
+    def test_transport_verification_failure_restores_previous_audio_configuration(self):
+        previous = valid_settings()
+        candidate = dict(previous, buffer_size=512)
+        persisted = [dict(previous)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.json"
+            path.touch()
+
+            def save(settings):
+                persisted[0] = dict(settings)
+                return path
+
+            with (
+                mock.patch.object(web, "settings_path", return_value=path),
+                mock.patch.object(
+                    web, "current_settings", side_effect=lambda: (dict(persisted[0]), None)
+                ),
+                mock.patch.object(web, "save_settings", side_effect=save),
+                mock.patch.object(web, "verify_candidate_devices"),
+                mock.patch.object(web, "audio_service_is_active", return_value=True),
+                mock.patch.object(web, "require_transport_stopped"),
+                mock.patch.object(
+                    web,
+                    "cached_sample_rates",
+                    return_value={
+                        "capture_rates": [48000],
+                        "playback_rates": [48000],
+                        "rates": [48000],
+                    },
+                ),
+                mock.patch.object(web, "stop_audio_service"),
+                mock.patch.object(web, "restart_audio_service") as restart,
+                mock.patch.object(
+                    web,
+                    "verify_runtime_configuration",
+                    side_effect=[
+                        web.WebConfigurationError("transport did not start"),
+                        None,
+                    ],
+                ) as verify,
+            ):
+                with self.assertRaisesRegex(
+                    web.WebConfigurationError, "transport did not start"
+                ):
+                    web.apply_audio_configuration(candidate)
+
+        self.assertEqual(persisted[0], previous)
+        self.assertEqual(restart.call_count, 2)
+        self.assertEqual(verify.call_args_list, [mock.call(candidate), mock.call(previous)])
+
+    def test_transport_active_blocks_audio_transaction_before_mutation(self):
+        previous = valid_settings()
+        candidate = dict(previous, buffer_size=512)
+        with (
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=True),
+            mock.patch.object(
+                web,
+                "require_transport_stopped",
+                side_effect=web.WebConfigurationError("transport running"),
+            ),
+            mock.patch.object(web, "save_settings") as save,
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            with self.assertRaisesRegex(web.WebConfigurationError, "transport running"):
+                web.apply_audio_configuration(candidate)
+
+        save.assert_not_called()
+        restart.assert_not_called()
+
+    def test_candidate_validation_fails_before_service_or_persistence_changes(self):
+        candidate = dict(valid_settings(), buffer_size=16)
+        with (
+            mock.patch.object(web, "current_settings", return_value=(valid_settings(), None)),
+            mock.patch.object(web, "verify_candidate_devices") as verify_devices,
+            mock.patch.object(web, "audio_service_is_active") as audio_status,
+            mock.patch.object(web, "save_settings") as save,
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            with self.assertRaises(web.WebConfigurationError):
+                web.apply_audio_configuration(candidate)
+
+        verify_devices.assert_not_called()
+        audio_status.assert_not_called()
+        save.assert_not_called()
+        restart.assert_not_called()
+
+    def test_hot_capture_source_is_verified_and_saved_without_restart(self):
+        previous = valid_settings()
+        candidate = dict(
+            previous,
+            input_source_control="Capture Source",
+            input_source="Line",
+        )
+        selected_source = ["Microphone"]
+        persisted = []
+
+        def set_source(_card_id, _control, source):
+            selected_source[0] = source
+
+        with (
+            mock.patch.object(web, "current_settings", return_value=(previous, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=True),
+            mock.patch.object(web, "require_transport_stopped"),
+            mock.patch.object(
+                web, "get_capture_source", side_effect=lambda *_args: selected_source[0]
+            ),
+            mock.patch.object(web, "set_capture_source", side_effect=set_source),
+            mock.patch.object(
+                web, "save_settings", side_effect=lambda settings: persisted.append(dict(settings))
+            ),
+            mock.patch.object(web, "set_direct_monitor_routes") as monitor_routes,
+            mock.patch.object(web, "restart_audio_service") as restart,
+        ):
+            result = web.apply_audio_configuration(candidate)
+
+        self.assertEqual(result, {"status": "applied", "restarted": False})
+        self.assertEqual(selected_source, ["Line"])
+        self.assertEqual(persisted, [candidate])
+        monitor_routes.assert_not_called()
+        restart.assert_not_called()
+
+    def test_hot_settings_are_rejected_when_jack_is_inactive(self):
+        previous = valid_settings()
+        candidate = dict(
+            previous,
+            input_source_control="Capture Source",
+            input_source="Line",
+        )
+        with (
+            mock.patch.object(web, "current_settings", return_value=(previous, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=False),
+            mock.patch.object(web, "require_transport_stopped"),
+            mock.patch.object(web, "set_capture_source") as set_source,
+            mock.patch.object(web, "save_settings") as save,
+        ):
+            with self.assertRaisesRegex(
+                web.WebConfigurationError, "service audio JACK est inactif"
+            ):
+                web.apply_audio_configuration(candidate)
+
+        set_source.assert_not_called()
+        save.assert_not_called()
+
+    def test_rollback_failure_reports_audio_system_not_restored(self):
+        previous = valid_settings()
+        candidate = dict(previous, buffer_size=512)
+        persisted = [dict(previous)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.json"
+            path.touch()
+
+            def save(settings):
+                persisted[0] = dict(settings)
+                return path
+
+            with (
+                mock.patch.object(web, "settings_path", return_value=path),
+                mock.patch.object(
+                    web, "current_settings", side_effect=lambda: (dict(persisted[0]), None)
+                ),
+                mock.patch.object(web, "save_settings", side_effect=save),
+                mock.patch.object(web, "verify_candidate_devices"),
+                mock.patch.object(web, "audio_service_is_active", return_value=True),
+                mock.patch.object(web, "require_transport_stopped"),
+                mock.patch.object(
+                    web,
+                    "cached_sample_rates",
+                    return_value={
+                        "capture_rates": [48000],
+                        "playback_rates": [48000],
+                        "rates": [48000],
+                    },
+                ),
+                mock.patch.object(web, "stop_audio_service"),
+                mock.patch.object(
+                    web,
+                    "restart_audio_service",
+                    side_effect=web.WebConfigurationError("JACK remains down"),
+                ),
+            ):
+                with self.assertRaises(web.WebConfigurationError) as raised:
+                    web.apply_audio_configuration(candidate)
+
+        self.assertIn("système audio n’a pas pu être rétabli", str(raised.exception))
+        self.assertIn("JACK remains down", str(raised.exception))
+        self.assertEqual(persisted[0], previous)
+
     def test_unverified_page_starts_with_detection_required(self):
         devices = {
             "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
@@ -1009,7 +1446,7 @@ class WebConfigurationTests(unittest.TestCase):
         self.assertIn("applyButton.disabled = true;", change_handler)
         self.assertNotIn("detectSampleRates()", change_handler)
 
-    def test_expired_cache_refuses_apply_without_automatic_probe(self):
+    def test_apply_automatically_probes_sample_rates_when_cache_is_missing(self):
         devices = {
             "capture_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
             "playback_devices": [{"alsa_name": "hw:CARD=USB,DEV=0", "card_id": "USB"}],
@@ -1042,15 +1479,28 @@ class WebConfigurationTests(unittest.TestCase):
             mock.patch.object(web, "discover_audio", return_value=devices),
             mock.patch.object(web, "current_settings", return_value=(valid_settings(), None)),
             mock.patch.object(web, "cached_sample_rates", return_value=None),
-            mock.patch.object(web, "detect_common_sample_rates") as probe,
+            mock.patch.object(
+                web,
+                "probe_common_sample_rates",
+                return_value={
+                    "capture_rates": [48000],
+                    "playback_rates": [48000],
+                    "rates": [48000],
+                    "cached": False,
+                },
+            ) as probe,
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=False),
+            mock.patch.object(web, "require_transport_stopped"),
+            mock.patch.object(web, "verify_runtime_configuration"),
+            mock.patch.object(web, "restart_audio_service"),
             mock.patch.object(web, "save_settings") as save,
         ):
-            with self.assertRaises(HTTPError) as raised:
-                urlopen(request, timeout=2)
+            with urlopen(request, timeout=2) as response:
+                self.assertEqual(response.status, 200)
 
-        self.assertEqual(raised.exception.code, 400)
-        probe.assert_not_called()
-        save.assert_not_called()
+        probe.assert_called_once_with("hw:CARD=USB,DEV=0", "hw:CARD=USB,DEV=0", 2, 2)
+        self.assertEqual(save.call_count, 2)
 
     def test_probe_error_still_attempts_to_restore_jack(self):
         with (
@@ -1065,6 +1515,11 @@ class WebConfigurationTests(unittest.TestCase):
                 web,
                 "probe_alsa_sample_rates",
                 side_effect=audio_settings.AudioSettingsError("ALSA probe failed"),
+            ),
+            mock.patch.object(
+                web,
+                "request_transport",
+                return_value={"state": "stopped", "running": False},
             ),
             mock.patch.object(web, "restart_audio_service") as restart,
         ):
@@ -1119,12 +1574,15 @@ class WebConfigurationTests(unittest.TestCase):
                 "cached_sample_rates",
                 return_value={"capture_rates": [48000], "playback_rates": [48000], "rates": [48000]},
             ),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=False),
+            mock.patch.object(web, "require_transport_stopped"),
             mock.patch.object(web, "save_settings", side_effect=web.WebConfigurationError("disk full")),
         ):
             with self.assertRaises(HTTPError) as raised:
                 urlopen(request, timeout=2)
 
-        self.assertEqual(raised.exception.code, 400)
+        self.assertEqual(raised.exception.code, 503)
         acquired = False
         for _ in range(20):
             acquired = web.AUDIO_OPERATION_LOCK.acquire(blocking=False)
@@ -1135,7 +1593,7 @@ class WebConfigurationTests(unittest.TestCase):
         if acquired:
             web.AUDIO_OPERATION_LOCK.release()
 
-    def test_transport_play_is_not_blocked_by_the_audio_lock(self):
+    def test_transport_play_waits_for_the_audio_lock(self):
         server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.AudioWebHandler)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -1152,12 +1610,38 @@ class WebConfigurationTests(unittest.TestCase):
             },
         )
 
-        with (
-            web.AUDIO_OPERATION_LOCK,
-            mock.patch.object(web, "request_transport", return_value={"status": "playing"}),
-        ):
-            with urlopen(request, timeout=2) as response:
-                self.assertEqual(json.load(response), {"status": "playing"})
+        response_result = {}
+        transport_call = threading.Event()
+
+        def request_transport(*_args, **_kwargs):
+            transport_call.set()
+            return {"status": "playing"}
+
+        def send_request():
+            try:
+                with urlopen(request, timeout=2) as response:
+                    response_result["body"] = json.load(response)
+            except Exception as exc:
+                response_result["error"] = exc
+
+        transport_patcher = mock.patch.object(
+            web, "request_transport", side_effect=request_transport
+        )
+        transport_patcher.start()
+        try:
+            with web.AUDIO_OPERATION_LOCK:
+                thread = threading.Thread(target=send_request)
+                thread.start()
+                threading.Event().wait(0.05)
+                self.assertFalse(transport_call.is_set())
+            thread.join(2)
+        finally:
+            transport_patcher.stop()
+
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", response_result)
+        self.assertEqual(response_result["body"], {"status": "playing"})
+        self.assertTrue(transport_call.is_set())
 
     def test_concurrent_audio_probe_waits_for_the_audio_lock(self):
         entered = threading.Event()
@@ -1188,6 +1672,11 @@ class WebConfigurationTests(unittest.TestCase):
                 return_value=subprocess.CompletedProcess(["systemctl"], 3, stdout="", stderr=""),
             ),
             mock.patch.object(web, "probe_alsa_sample_rates", side_effect=probe),
+            mock.patch.object(
+                web,
+                "request_transport",
+                return_value={"state": "stopped", "running": False},
+            ),
         ):
             with web.AUDIO_OPERATION_LOCK:
                 thread = threading.Thread(target=worker)
@@ -1221,6 +1710,11 @@ class WebConfigurationTests(unittest.TestCase):
                 "probe_alsa_sample_rates",
                 side_effect=[[44100, 48000, 96000], [44100, 88200, 96000]],
             ) as probe,
+            mock.patch.object(
+                web,
+                "request_transport",
+                return_value={"state": "stopped", "running": False},
+            ),
             mock.patch.object(web.subprocess, "run", side_effect=subprocess_results),
         ):
             result = web.detect_common_sample_rates(
@@ -1341,6 +1835,10 @@ class WebConfigurationTests(unittest.TestCase):
         with (
             mock.patch.object(web, "discover_audio", return_value=devices),
             mock.patch.object(web, "current_settings", return_value=(settings, None)),
+            mock.patch.object(web, "verify_candidate_devices"),
+            mock.patch.object(web, "audio_service_is_active", return_value=False),
+            mock.patch.object(web, "require_transport_stopped"),
+            mock.patch.object(web, "verify_runtime_configuration"),
             mock.patch.object(
                 web,
                 "cached_sample_rates",

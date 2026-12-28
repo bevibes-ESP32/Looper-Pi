@@ -157,6 +157,46 @@ def set_monitor_playback_volume(card_id: str, numid: int, value: int) -> None:
         raise AudioSettingsError(f"Could not set ALSA hardware monitoring volume: {detail}")
 
 
+def get_capture_source(card_id: str, control: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", card_id):
+        raise AudioSettingsError(f"Unsupported ALSA card ID: {card_id!r}")
+    if not isinstance(control, str) or not control or "\x00" in control:
+        raise AudioSettingsError("Invalid ALSA capture source control.")
+    try:
+        contents = subprocess.run(
+            ["amixer", "-c", card_id, "contents"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AudioSettingsError(f"Could not inspect ALSA capture sources: {exc}") from exc
+    if contents.returncode != 0:
+        detail = contents.stderr.strip() or contents.stdout.strip() or contents.returncode
+        raise AudioSettingsError(f"Could not inspect ALSA capture sources: {detail}")
+
+    match = next(
+        (
+            item
+            for item in parse_capture_source_controls(contents.stdout)
+            if item["control"] == control
+        ),
+        None,
+    )
+    if match is None:
+        raise AudioSettingsError(f"ALSA capture source control is unavailable: {control}")
+    selected = next(
+        (item for item in match["items"] if item["index"] == match["current"]),
+        None,
+    )
+    if selected is None:
+        raise AudioSettingsError(
+            f"Current ALSA capture source is unavailable on control {control!r}."
+        )
+    return str(selected["label"])
+
+
 def set_capture_source(card_id: str, control: str, source: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", card_id):
         raise AudioSettingsError(f"Unsupported ALSA card ID: {card_id!r}")

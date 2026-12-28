@@ -27,6 +27,7 @@ from audio_settings import (
     SUPPORTED_SAMPLE_RATES,
     alsa_card_id,
     friendly_alsa_label,
+    get_capture_source,
     parse_capture_source_controls,
     parse_alsa_devices,
     parse_udev_properties,
@@ -52,6 +53,7 @@ WEB_PORT = 80
 JACK_READY_TIMEOUT = 15.0
 JACK_READY_POLL_INTERVAL = 0.25
 SAMPLE_RATE_CACHE_TTL = 300.0
+AUDIO_APPLY_DEBOUNCE_SECONDS = 0.5
 AUDIO_OPERATION_LOCK = threading.RLock()
 SAMPLE_RATE_CACHE: dict[
     tuple[str, str, int, int],
@@ -74,6 +76,18 @@ DEFAULT_SETTINGS = {
 DIRECT_MONITOR_ROUTES = (
     ("system:capture_1", "system:playback_1"),
     ("system:capture_2", "system:playback_2"),
+)
+JACK_RESTART_FIELDS = (
+    "capture_device",
+    "playback_device",
+    "input_channels",
+    "output_channels",
+    "sample_rate",
+    "buffer_size",
+    "periods",
+)
+AUDIO_FORM_FIELDS = frozenset(
+    ("audio_card", "input_source", "sample_rate", "buffer_size", "periods")
 )
 
 
@@ -626,6 +640,41 @@ def restart_audio_service() -> None:
         time.sleep(JACK_READY_POLL_INTERVAL)
 
 
+def audio_service_is_active() -> bool:
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "looper-pi-audio.service"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WebConfigurationError(f"Impossible de vérifier JACK : {exc}") from exc
+    if result.returncode == 0:
+        return True
+    if result.returncode == 3:
+        return False
+    detail = result.stderr.strip() or result.stdout.strip() or result.returncode
+    raise WebConfigurationError(f"État du service audio indéterminé : {detail}")
+
+
+def require_transport_stopped(audio_active: bool) -> None:
+    try:
+        status = request_transport("status")
+    except TransportClientError as exc:
+        if not audio_active:
+            return
+        raise WebConfigurationError(
+            "Impossible de confirmer que le transport JACK est arrêté; "
+            f"aucun réglage audio n’a été appliqué. {exc}"
+        ) from exc
+    if status.get("state") != "stopped" or status.get("running") is not False:
+        raise WebConfigurationError(
+            "Arrêtez le transport JACK avant d’appliquer une configuration audio."
+        )
+
+
 def sample_rate_cache_key(
     capture_device: str,
     playback_device: str,
@@ -655,6 +704,39 @@ def cached_sample_rates(
         return {name: list(rates) for name, rates in stored_rates.items()}
 
 
+def probe_common_sample_rates(
+    capture_device: str,
+    playback_device: str,
+    input_channels: int,
+    output_channels: int,
+) -> SampleRateResult:
+    capture_rates = probe_alsa_sample_rates(
+        capture_device, "capture", input_channels
+    )
+    playback_rates = probe_alsa_sample_rates(
+        playback_device, "playback", output_channels
+    )
+    result = SampleRateResult(
+        capture_rates=capture_rates,
+        playback_rates=playback_rates,
+        rates=sorted(set(capture_rates).intersection(playback_rates)),
+        cached=False,
+    )
+    SAMPLE_RATE_CACHE[
+        sample_rate_cache_key(
+            capture_device, playback_device, input_channels, output_channels
+        )
+    ] = (
+        time.monotonic(),
+        {
+            name: tuple(values)
+            for name, values in result.items()
+            if name != "cached"
+        },
+    )
+    return result
+
+
 def detect_common_sample_rates(
     capture_device: str,
     playback_device: str,
@@ -677,35 +759,18 @@ def detect_common_sample_rates(
                 )
             del SAMPLE_RATE_CACHE[key]
 
-        try:
-            active = subprocess.run(
-                ["systemctl", "--user", "is-active", "--quiet", "looper-pi-audio.service"],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise WebConfigurationError(f"Could not check JACK before ALSA probing: {exc}") from exc
-        if active.returncode not in (0, 3):
-            raise WebConfigurationError(
-                f"Could not determine whether JACK is running: "
-                f"{active.stderr.strip() or active.stdout.strip() or active.returncode}"
-            )
-
-        jack_was_active = active.returncode == 0
+        jack_was_active = audio_service_is_active()
         if jack_was_active:
+            require_transport_stopped(jack_was_active)
             run_command(["systemctl", "--user", "stop", "looper-pi-audio.service"], timeout=20)
 
         probe_error: AudioSettingsError | None = None
-        capture_rates: list[int] = []
-        playback_rates: list[int] = []
         try:
-            capture_rates = probe_alsa_sample_rates(
-                capture_device, "capture", input_channels
-            )
-            playback_rates = probe_alsa_sample_rates(
-                playback_device, "playback", output_channels
+            result = probe_common_sample_rates(
+                capture_device,
+                playback_device,
+                input_channels,
+                output_channels,
             )
         except AudioSettingsError as exc:
             probe_error = exc
@@ -724,22 +789,6 @@ def detect_common_sample_rates(
             raise WebConfigurationError(message) from probe_error
         if restore_error:
             raise restore_error
-
-        rates = sorted(set(capture_rates).intersection(playback_rates))
-        result = SampleRateResult(
-            capture_rates=capture_rates,
-            playback_rates=playback_rates,
-            rates=rates,
-            cached=False,
-        )
-        SAMPLE_RATE_CACHE[key] = (
-            time.monotonic(),
-            {
-                name: tuple(values)
-                for name, values in result.items()
-                if name != "cached"
-            },
-        )
         return result
 
 
@@ -753,6 +802,474 @@ def current_settings() -> tuple[dict[str, object], str | None]:
         return validate_saved_settings(loaded), None
     except (OSError, json.JSONDecodeError, AudioSettingsError) as exc:
         return DEFAULT_SETTINGS.copy(), f"Saved audio settings could not be loaded: {exc}"
+
+
+def stop_audio_service() -> None:
+    run_command(
+        ["systemctl", "--user", "stop", "looper-pi-audio.service"],
+        timeout=20,
+    )
+
+
+def verify_candidate_devices(settings: dict[str, object]) -> None:
+    devices = discover_audio()
+    capture_device = str(settings["capture_device"])
+    playback_device = str(settings["playback_device"])
+    if not any(
+        card["capture_device"] == capture_device
+        and card["playback_device"] == playback_device
+        for card in shared_audio_cards(
+            devices["capture_devices"], devices["playback_devices"]
+        )
+    ):
+        raise WebConfigurationError(
+            "Les périphériques capture/playback demandés ne sont plus disponibles "
+            "comme paire stéréo."
+        )
+    if settings["input_source_control"]:
+        card_id = alsa_card_id(capture_device)
+        sources = devices.get("capture_sources", {}).get(card_id, [])
+        if not any(
+            source["control"] == settings["input_source_control"]
+            and any(
+                option["label"] == settings["input_source"]
+                for option in source["items"]
+            )
+            for source in sources
+        ):
+            raise WebConfigurationError(
+                "La source ALSA demandée n’est plus disponible sur cette carte."
+            )
+
+
+def verify_transport_ready(sample_rate: int) -> None:
+    deadline = time.monotonic() + JACK_READY_TIMEOUT
+    last_error = "Le coordinateur de transport ne répond pas encore."
+    while True:
+        try:
+            status = request_transport("status")
+        except TransportClientError as exc:
+            last_error = str(exc)
+        else:
+            metronome = status.get("metronome")
+            if (
+                status.get("state") == "stopped"
+                and status.get("running") is False
+                and isinstance(status.get("bar"), int)
+                and isinstance(status.get("beat"), int)
+                and isinstance(status.get("tick"), int)
+                and isinstance(metronome, dict)
+                and metronome.get("sample_rate") == sample_rate
+            ):
+                return
+            last_error = (
+                "Le statut du transport ou la fréquence JACK ne correspond "
+                "pas à la configuration demandée."
+            )
+        if time.monotonic() >= deadline:
+            raise WebConfigurationError(
+                f"Le transport JACK n’est pas opérationnel après le démarrage : {last_error}"
+            )
+        time.sleep(JACK_READY_POLL_INTERVAL)
+
+
+def verify_runtime_configuration(settings: dict[str, object]) -> None:
+    verify_transport_ready(int(settings["sample_rate"]))
+    try:
+        connections = jack_connections()
+    except (OSError, RuntimeError) as exc:
+        raise WebConfigurationError(
+            f"Impossible de vérifier le graphe JACK après démarrage : {exc}"
+        ) from exc
+    for route in DIRECT_MONITOR_ROUTES:
+        if (route in connections) != bool(settings["software_monitor"]):
+            raise WebConfigurationError(
+                "Le graphe JACK ne correspond pas au réglage de monitoring logiciel."
+            )
+    if settings["input_source_control"] and settings["input_source"]:
+        try:
+            actual_source = get_capture_source(
+                alsa_card_id(str(settings["capture_device"])),
+                str(settings["input_source_control"]),
+            )
+        except AudioSettingsError as exc:
+            raise WebConfigurationError(str(exc)) from exc
+        if actual_source != settings["input_source"]:
+            raise WebConfigurationError(
+                "La source physique ALSA active ne correspond pas au réglage demandé."
+            )
+
+
+def _restore_audio_settings(
+    previous: dict[str, object], previous_file_existed: bool
+) -> None:
+    path = settings_path()
+    if previous_file_existed:
+        save_settings(previous)
+    else:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _restore_capture_source(card_id: str, control: str, source: str) -> None:
+    try:
+        set_capture_source(card_id, control, source)
+        actual_source = get_capture_source(card_id, control)
+    except AudioSettingsError as exc:
+        raise WebConfigurationError(
+            f"Impossible de restaurer la source ALSA précédente : {exc}"
+        ) from exc
+    if actual_source != source:
+        raise WebConfigurationError(
+            "La source ALSA précédente n’a pas été restaurée."
+        )
+
+
+def _apply_hot_audio_settings(
+    previous: dict[str, object],
+    candidate: dict[str, object],
+    source_restore: tuple[str, str, str] | None,
+) -> dict[str, object]:
+    previous_routes: set[tuple[str, str]] | None = None
+    source_change_attempted = False
+    try:
+        if source_restore is not None:
+            card_id, control, previous_source = source_restore
+            source_change_attempted = True
+            set_capture_source(
+                card_id, control, str(candidate["input_source"])
+            )
+            actual_source = get_capture_source(card_id, control)
+            if actual_source != candidate["input_source"]:
+                raise WebConfigurationError(
+                    "La source physique ALSA n’a pas pris la valeur demandée."
+                )
+        if previous["software_monitor"] != candidate["software_monitor"]:
+            previous_routes = set_direct_monitor_routes(
+                bool(candidate["software_monitor"])
+            )
+        save_settings(candidate)
+    except (AudioSettingsError, OSError, WebConfigurationError) as exc:
+        rollback_errors = []
+        if previous_routes is not None:
+            try:
+                restore_direct_monitor_connections(previous_routes)
+            except WebConfigurationError as rollback_error:
+                rollback_errors.append(str(rollback_error))
+        if source_change_attempted and source_restore is not None:
+            try:
+                _restore_capture_source(*source_restore)
+            except WebConfigurationError as rollback_error:
+                rollback_errors.append(str(rollback_error))
+        if rollback_errors:
+            raise WebConfigurationError(
+                f"Application à chaud échouée : {exc}. "
+                f"Le rollback a échoué : {'; '.join(rollback_errors)}"
+            ) from exc
+        raise WebConfigurationError(
+            f"Application à chaud échouée : {exc}. "
+            "La configuration et les états matériels précédents ont été restaurés."
+        ) from exc
+    return {"status": "applied", "restarted": False}
+
+
+def apply_audio_configuration(
+    requested_settings: dict[str, object],
+    force_restart: bool = False,
+) -> dict[str, object]:
+    try:
+        candidate = validate_saved_settings(dict(requested_settings))
+    except AudioSettingsError as exc:
+        raise WebConfigurationError(str(exc)) from exc
+
+    previous_settings, settings_error = current_settings()
+    if settings_error:
+        raise WebConfigurationError(settings_error)
+    previous = dict(previous_settings)
+    path = settings_path()
+    previous_file_existed = path.is_file()
+    if candidate == previous and not force_restart:
+        return {"status": "unchanged", "restarted": False}
+
+    verify_candidate_devices(candidate)
+    audio_active = audio_service_is_active()
+    require_transport_stopped(audio_active)
+    restart_required = force_restart or any(
+        candidate[field] != previous[field] for field in JACK_RESTART_FIELDS
+    )
+    if not restart_required and not audio_active:
+        raise WebConfigurationError(
+            "Les réglages à chaud ne peuvent pas être confirmés : "
+            "le service audio JACK est inactif."
+        )
+
+    source_restore: tuple[str, str, str] | None = None
+    if candidate["input_source_control"] and candidate["input_source"]:
+        card_id = alsa_card_id(str(candidate["capture_device"]))
+        control = str(candidate["input_source_control"])
+        try:
+            previous_source = get_capture_source(card_id, control)
+        except AudioSettingsError as exc:
+            raise WebConfigurationError(str(exc)) from exc
+        if previous_source != candidate["input_source"]:
+            source_restore = (card_id, control, previous_source)
+
+    if not restart_required:
+        return _apply_hot_audio_settings(previous, candidate, source_restore)
+
+    service_may_be_stopped = False
+    source_change_attempted = False
+    candidate_saved = False
+    restart_attempted = False
+    try:
+        rate_result = cached_sample_rates(
+            str(candidate["capture_device"]),
+            str(candidate["playback_device"]),
+            int(candidate["input_channels"]),
+            int(candidate["output_channels"]),
+        )
+        if rate_result is None:
+            if audio_active:
+                service_may_be_stopped = True
+                stop_audio_service()
+            rate_result = probe_common_sample_rates(
+                str(candidate["capture_device"]),
+                str(candidate["playback_device"]),
+                int(candidate["input_channels"]),
+                int(candidate["output_channels"]),
+            )
+        if int(candidate["sample_rate"]) not in rate_result["rates"]:
+            raise WebConfigurationError(
+                f"La fréquence {candidate['sample_rate']} Hz n’est pas commune "
+                "aux périphériques capture et playback."
+            )
+
+        if audio_active and not service_may_be_stopped:
+            service_may_be_stopped = True
+            stop_audio_service()
+        if source_restore is not None:
+            source_change_attempted = True
+            apply_capture_source(candidate)
+        save_settings(candidate)
+        candidate_saved = True
+        restart_attempted = True
+        restart_audio_service()
+        verify_runtime_configuration(candidate)
+
+        persisted_settings, persisted_error = current_settings()
+        if persisted_error:
+            raise WebConfigurationError(persisted_error)
+        committed_fields = (
+            *JACK_RESTART_FIELDS,
+            "input_source_control",
+            "input_source",
+            "software_monitor",
+        )
+        if any(
+            persisted_settings[field] != candidate[field]
+            for field in committed_fields
+        ):
+            raise WebConfigurationError(
+                "La configuration persistée a changé pendant le démarrage JACK."
+            )
+        candidate["hardware_monitor_volumes"] = persisted_settings[
+            "hardware_monitor_volumes"
+        ]
+        save_settings(candidate)
+        return {"status": "applied", "restarted": True}
+    except (AudioSettingsError, OSError, WebConfigurationError) as exc:
+        rollback_errors = []
+        if candidate_saved:
+            try:
+                _restore_audio_settings(previous, previous_file_existed)
+            except (AudioSettingsError, OSError, WebConfigurationError) as rollback_error:
+                rollback_errors.append(
+                    f"restauration de audio.json impossible : {rollback_error}"
+                )
+        if source_change_attempted and source_restore is not None:
+            try:
+                _restore_capture_source(*source_restore)
+            except WebConfigurationError as rollback_error:
+                rollback_errors.append(str(rollback_error))
+        if service_may_be_stopped or restart_attempted:
+            if audio_active:
+                try:
+                    restart_audio_service()
+                    verify_runtime_configuration(previous)
+                except WebConfigurationError as rollback_error:
+                    rollback_errors.append(
+                        f"redémarrage/vérification de l’ancienne configuration : "
+                        f"{rollback_error}"
+                    )
+            else:
+                try:
+                    stop_audio_service()
+                    if audio_service_is_active():
+                        raise WebConfigurationError(
+                            "Le service audio est resté actif après le rollback."
+                        )
+                except WebConfigurationError as rollback_error:
+                    rollback_errors.append(
+                        f"restauration de l’état audio arrêté : {rollback_error}"
+                    )
+        if rollback_errors:
+            raise WebConfigurationError(
+                f"Application audio échouée : {exc}. "
+                "Le système audio n’a pas pu être rétabli : "
+                f"{'; '.join(rollback_errors)}"
+            ) from exc
+        raise WebConfigurationError(
+            f"Application audio échouée : {exc}. "
+            "La configuration précédente et son état opérationnel ont été restaurés."
+        ) from exc
+
+
+class AudioSettingsBatcher:
+    def __init__(self, debounce_seconds: float = AUDIO_APPLY_DEBOUNCE_SECONDS) -> None:
+        self._lock = threading.Lock()
+        self._debounce_seconds = debounce_seconds
+        self._timer: threading.Timer | None = None
+        self._pending_settings: dict[str, object] | None = None
+        self._operation_id = 0
+        self._generation = 0
+        self._state = "idle"
+        self._error = ""
+        self._restarted = False
+
+    def submit(self, settings: dict[str, object]) -> dict[str, object]:
+        with self._lock:
+            if self._state == "applying":
+                raise WebConfigurationError(
+                    "Une application audio est déjà en cours; réessayez après son résultat."
+                )
+            if self._pending_settings is None:
+                self._operation_id += 1
+            self._pending_settings = dict(settings)
+            self._state = "pending"
+            self._error = ""
+            self._generation += 1
+            generation = self._generation
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(
+                self._debounce_seconds,
+                self._apply_pending,
+                args=(generation,),
+            )
+            self._timer.daemon = True
+            self._timer.start()
+            return self.status_locked()
+
+    def apply_now(
+        self,
+        settings: dict[str, object],
+        force_restart: bool = False,
+    ) -> dict[str, object]:
+        with self._lock:
+            if self._state == "applying":
+                raise WebConfigurationError(
+                    "Une application audio est déjà en cours."
+                )
+            self._begin_locked()
+            operation_id = self._operation_id
+        return self._execute(dict(settings), operation_id, force_restart)
+
+    def apply_patch_now(
+        self,
+        base_settings: dict[str, object],
+        patch: dict[str, object],
+    ) -> dict[str, object]:
+        with self._lock:
+            if self._state == "applying":
+                raise WebConfigurationError(
+                    "Une application audio est déjà en cours."
+                )
+            settings = dict(self._pending_settings or base_settings)
+            settings.update(patch)
+            self._begin_locked()
+            operation_id = self._operation_id
+        return self._execute(settings, operation_id)
+
+    def busy(self) -> bool:
+        with self._lock:
+            return self._state in {"pending", "applying"}
+
+    def status(self) -> dict[str, object]:
+        with self._lock:
+            return self.status_locked()
+
+    def status_locked(self) -> dict[str, object]:
+        return {
+            "operation_id": self._operation_id,
+            "state": self._state,
+            "error": self._error,
+            "restarted": self._restarted,
+        }
+
+    def _begin_locked(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._generation += 1
+        self._pending_settings = None
+        self._operation_id += 1
+        self._state = "applying"
+        self._error = ""
+        self._restarted = False
+
+    def _apply_pending(self, generation: int) -> None:
+        with self._lock:
+            if (
+                generation != self._generation
+                or self._state != "pending"
+                or self._pending_settings is None
+            ):
+                return
+            settings = self._pending_settings
+            operation_id = self._operation_id
+            self._timer = None
+            self._pending_settings = None
+            self._state = "applying"
+        try:
+            self._execute(settings, operation_id)
+        except WebConfigurationError:
+            return
+
+    def _execute(
+        self,
+        settings: dict[str, object],
+        operation_id: int,
+        force_restart: bool = False,
+    ) -> dict[str, object]:
+        error = ""
+        result: dict[str, object] = {}
+        completed = False
+        try:
+            with AUDIO_OPERATION_LOCK:
+                result = apply_audio_configuration(settings, force_restart)
+            completed = True
+        except WebConfigurationError as exc:
+            error = str(exc)
+        finally:
+            with self._lock:
+                if self._operation_id == operation_id:
+                    self._state = "complete" if completed else "error"
+                    self._error = error or (
+                        "" if completed else "Erreur interne pendant l’application audio."
+                    )
+                    self._restarted = bool(result.get("restarted", False))
+        if error:
+            raise WebConfigurationError(error)
+        if not completed:
+            raise WebConfigurationError(
+                "Erreur interne pendant l’application audio."
+            )
+        return result
+
+
+AUDIO_SETTINGS_BATCHER = AudioSettingsBatcher()
 
 
 def select_html(
@@ -1752,6 +2269,9 @@ class AudioWebHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         request_url = urlsplit(self.path)
         path = request_url.path
+        if path == "/audio/settings/status":
+            self.send_json(200, AUDIO_SETTINGS_BATCHER.status())
+            return
         if path == "/transport/status":
             try:
                 self.send_json(200, request_transport("status"))
@@ -1836,9 +2356,10 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 if path == "/transport/settings":
                     tempo = validate_tempo(field(form, "tempo"))
                     meter = validate_meter(field(form, "meter"))
-                    result = request_transport(
-                        "set_settings", tempo=tempo, meter=meter
-                    )
+                    with AUDIO_OPERATION_LOCK:
+                        result = request_transport(
+                            "set_settings", tempo=tempo, meter=meter
+                        )
                 elif path == "/transport/metronome":
                     enabled_value = field(form, "enabled")
                     if enabled_value not in {"true", "false"}:
@@ -1851,15 +2372,17 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                             "Le type de son du métronome est invalide."
                         )
                     volume = validate_metronome_volume(field(form, "volume"))
-                    result = request_transport(
-                        "set_metronome",
-                        enabled=enabled_value == "true",
-                        sound=sound,
-                        volume=volume,
-                    )
+                    with AUDIO_OPERATION_LOCK:
+                        result = request_transport(
+                            "set_metronome",
+                            enabled=enabled_value == "true",
+                            sound=sound,
+                            volume=volume,
+                        )
                 else:
                     command = "play" if path == "/transport/play" else "stop"
-                    result = request_transport(command)
+                    with AUDIO_OPERATION_LOCK:
+                        result = request_transport(command)
             except (TransportValidationError, WebConfigurationError) as exc:
                 self.send_json(400, {"error": str(exc)})
                 return
@@ -1867,6 +2390,40 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
                 return
             self.send_json(200, result)
+            return
+        if path == "/audio/settings":
+            try:
+                form = self.read_secure_form()
+                expected_fields = AUDIO_FORM_FIELDS | {"csrf_token"}
+                if frozenset(form) not in {
+                    frozenset(expected_fields),
+                    frozenset(expected_fields | {"software_monitor"}),
+                }:
+                    raise WebConfigurationError(
+                        "La configuration audio contient des champs manquants ou inattendus."
+                    )
+                if (
+                    "software_monitor" in form
+                    and field(form, "software_monitor") != "on"
+                ):
+                    raise WebConfigurationError(
+                        "La valeur du monitoring logiciel est invalide."
+                    )
+                with AUDIO_OPERATION_LOCK:
+                    devices = discover_audio()
+                    previous_settings, settings_error = current_settings()
+                    if settings_error:
+                        raise WebConfigurationError(settings_error)
+                    candidate = parse_form(
+                        form,
+                        devices,
+                        previous_settings["hardware_monitor_volumes"],
+                    )
+                    status = AUDIO_SETTINGS_BATCHER.submit(candidate)
+            except (UnicodeDecodeError, ValueError, AudioSettingsError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            self.send_json(202, status)
             return
         if path == "/software-monitor":
             try:
@@ -1885,9 +2442,8 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 return
 
             enabled = enabled_value == "true"
-            operation_error: str | None = None
-            with AUDIO_OPERATION_LOCK:
-                try:
+            try:
+                with AUDIO_OPERATION_LOCK:
                     settings, settings_error = current_settings()
                     if settings_error:
                         raise WebConfigurationError(settings_error)
@@ -1896,30 +2452,11 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                             "Configurez d’abord les périphériques audio avant de modifier "
                             "le monitoring direct."
                         )
-
-                    previous_connections = set_direct_monitor_routes(enabled)
-                    updated_settings = dict(settings)
-                    updated_settings["software_monitor"] = enabled
-                    try:
-                        save_settings(updated_settings)
-                    except (AudioSettingsError, OSError, WebConfigurationError) as exc:
-                        try:
-                            restore_direct_monitor_connections(previous_connections)
-                        except WebConfigurationError as rollback_error:
-                            raise WebConfigurationError(
-                                f"Échec de sauvegarde de la configuration : {exc} "
-                                "Le rollback JACK a également échoué : "
-                                f"{rollback_error}"
-                            ) from exc
-                        raise WebConfigurationError(
-                            f"Échec de sauvegarde de la configuration : {exc} "
-                            "Les connexions JACK initiales ont été restaurées."
-                        ) from exc
-                except (AudioSettingsError, OSError, WebConfigurationError) as exc:
-                    operation_error = str(exc)
-
-            if operation_error is not None:
-                self.send_json(503, {"error": operation_error})
+                    AUDIO_SETTINGS_BATCHER.apply_patch_now(
+                        settings, {"software_monitor": enabled}
+                    )
+            except (AudioSettingsError, OSError, WebConfigurationError) as exc:
+                self.send_json(503, {"error": str(exc)})
                 return
             self.send_json(200, {"enabled": enabled})
             return
@@ -1930,6 +2467,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": str(exc)})
                 return
             with AUDIO_OPERATION_LOCK:
+                if AUDIO_SETTINGS_BATCHER.busy():
+                    self.send_json(
+                        409,
+                        {"error": "Une application automatique des réglages audio est en cours."},
+                    )
+                    return
                 try:
                     restart_audio_service()
                 except WebConfigurationError as exc:
@@ -1968,66 +2511,61 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         with AUDIO_OPERATION_LOCK:
-            available_sample_rates = None
-            try:
-                form = self.read_secure_form()
-                devices = discover_audio()
-                previous_settings, _ = current_settings()
-                settings = parse_form(
-                    form,
-                    devices,
-                    previous_settings["hardware_monitor_volumes"],
-                )
-                rate_result = cached_sample_rates(
-                    str(settings["capture_device"]),
-                    str(settings["playback_device"]),
-                    int(settings["input_channels"]),
-                    int(settings["output_channels"]),
-                )
-                if rate_result is None:
-                    raise WebConfigurationError(
-                        "Les fréquences n’ont pas été vérifiées ou la vérification est expirée. "
-                        "Lancez une détection explicite avant d’appliquer les réglages."
-                    )
-                available_sample_rates = rate_result["rates"]
-                if settings["sample_rate"] not in available_sample_rates:
-                    capture_rates = ", ".join(str(rate) for rate in rate_result["capture_rates"])
-                    playback_rates = ", ".join(str(rate) for rate in rate_result["playback_rates"])
-                    raise WebConfigurationError(
-                        f"La fréquence {settings['sample_rate']} Hz n’est pas commune aux deux périphériques. "
-                        f"Entrée: {capture_rates or 'aucune'} Hz; sortie: {playback_rates or 'aucune'} Hz."
-                    )
-                saved_path = save_settings(settings)
-                print(f"Saved audio settings to {saved_path}.", flush=True)
-            except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
-                try:
-                    devices, current, settings_error = self.load_page_data()
-                    page = render_page(
-                        devices,
-                        current,
-                        secrets.token_urlsafe(24),
-                        error=f"{exc}\n{settings_error or ''}".strip(),
-                        available_sample_rates=available_sample_rates,
-                    )
-                    self.send_html(400, page, page_token(page))
-                except WebConfigurationError as discovery_error:
-                    self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Erreur audio</h1><pre>{html.escape(str(discovery_error))}</pre>")
-                return
+            self.do_audio_apply()
 
+    def do_audio_apply(self) -> None:
+        available_sample_rates = None
+        try:
+            form = self.read_secure_form()
+            devices = discover_audio()
+            previous_settings, settings_error = current_settings()
+            if settings_error:
+                raise WebConfigurationError(settings_error)
+            settings = parse_form(
+                form,
+                devices,
+                previous_settings["hardware_monitor_volumes"],
+            )
+            rate_result = cached_sample_rates(
+                str(settings["capture_device"]),
+                str(settings["playback_device"]),
+                int(settings["input_channels"]),
+                int(settings["output_channels"]),
+            )
+            if rate_result is not None:
+                available_sample_rates = rate_result["rates"]
+        except (UnicodeDecodeError, ValueError, WebConfigurationError, AudioSettingsError) as exc:
             try:
-                apply_capture_source(settings)
-                restart_audio_service()
-            except WebConfigurationError as exc:
-                token = secrets.token_urlsafe(24)
+                devices, current, settings_error = self.load_page_data()
                 page = render_page(
                     devices,
-                    settings,
-                    token,
-                    error=f"Réglages enregistrés dans {saved_path}, mais leur application a échoué:\n{exc}",
+                    current,
+                    secrets.token_urlsafe(24),
+                    error=f"{exc}\n{settings_error or ''}".strip(),
                     available_sample_rates=available_sample_rates,
                 )
-                self.send_html(503, page, token)
-                return
+                self.send_html(400, page, page_token(page))
+            except WebConfigurationError as discovery_error:
+                self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Erreur audio</h1><pre>{html.escape(str(discovery_error))}</pre>")
+            return
+
+        try:
+            AUDIO_SETTINGS_BATCHER.apply_now(settings, force_restart=True)
+            print(f"Applied and verified audio settings from {settings_path()}.", flush=True)
+        except WebConfigurationError as exc:
+            try:
+                devices, current, settings_error = self.load_page_data()
+                page = render_page(
+                    devices,
+                    current,
+                    secrets.token_urlsafe(24),
+                    error=f"{exc}\n{settings_error or ''}".strip(),
+                    available_sample_rates=available_sample_rates,
+                )
+                self.send_html(503, page, page_token(page))
+            except WebConfigurationError as discovery_error:
+                self.send_html(503, f"<!doctype html><meta charset=utf-8><h1>Erreur audio</h1><pre>{html.escape(str(discovery_error))}</pre>")
+            return
 
         self.send_response(303)
         self.send_header("Location", "/?applied=1")
@@ -2037,6 +2575,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_sample_rate_probe(self) -> None:
         with AUDIO_OPERATION_LOCK:
+            if AUDIO_SETTINGS_BATCHER.busy():
+                self.send_json(
+                    409,
+                    {"error": "Une application audio est en attente ou en cours."},
+                )
+                return
             try:
                 form = self.read_secure_form()
                 capture_device = field(form, "capture_device")
