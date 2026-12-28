@@ -23,12 +23,12 @@
     --hardware-green: #1bd473;
     --hardware-green-soft: #73cc67;
     --hardware-yellow: #d9e851;
-    --track-violet: #7133cd;
-    --track-blue: #1b76aa;
-    --track-green: #49aa4e;
-    --track-orange: #b55b1b;
-    --track-turquoise: #3feff8;
-    --track-yellow: #d9e851;
+    --track-violet: #81718f;
+    --track-blue: #657f8d;
+    --track-green: #78876c;
+    --track-orange: #a4745c;
+    --track-turquoise: #688688;
+    --track-yellow: #9c895e;
     --hardware-radius: .8rem;
     --hardware-control-radius: .55rem;
 }
@@ -615,17 +615,8 @@ a {
     overflow: hidden;
     border: 1px solid #293443;
     border-radius: 999px;
-    background:
-        linear-gradient(
-            90deg,
-            #6f4cf8 0%,
-            #4ea9fa 24%,
-            #3feff8 43%,
-            #48f8ca 59%,
-            #80f38b 77%,
-            #d9e851 100%
-        );
-    box-shadow: inset 0 1px 2px #0008, 0 0 8px #4ea9fa22;
+    background: linear-gradient(90deg, #393449, #303a45 52%, #303b33);
+    box-shadow: inset 0 1px 2px #0008;
 }
 
 .timeline-cell {
@@ -733,7 +724,7 @@ a {
 .looper-board {
     display: grid;
     grid-template-columns: 3.1rem minmax(0, 1fr);
-    grid-template-rows: repeat(4, minmax(7.2rem, auto));
+    grid-template-rows: repeat(4, minmax(6.6rem, auto));
     gap: .1rem .45rem;
     padding: .35rem;
     border: 1px solid var(--hardware-edge);
@@ -775,7 +766,7 @@ a {
     grid-column: 2;
     display: grid;
     min-width: 0;
-    grid-template-columns: 2.4rem minmax(13rem, 1.05fr) minmax(10rem, 1.75fr) 2.35rem 3.35rem 2.5rem;
+    grid-template-columns: 2.4rem 12rem minmax(10rem, 1fr) 2.35rem 3.35rem 2.5rem;
     align-items: center;
     gap: .45rem;
     padding: .25rem .45rem;
@@ -828,13 +819,13 @@ a {
 
 .track-command {
     min-width: 0;
-    min-height: 2.75rem;
-    padding: .28rem .35rem;
-    border: 1px solid #465365;
-    border-radius: .45rem;
+    min-height: 2.55rem;
+    padding: .12rem .35rem;
+    border: 1px solid var(--hardware-edge);
+    border-radius: var(--hardware-control-radius);
     background: linear-gradient(160deg, #202a38, #111820);
     color: var(--hardware-ink);
-    box-shadow: inset 0 1px 0 #ffffff18, inset 0 -2px 0 #0008;
+    box-shadow: inset 0 1px 0 #ffffff20, inset 0 -2px 0 #0008, 0 1px 2px #0007;
 }
 
 .track-command--primary {
@@ -845,12 +836,12 @@ a {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: .45rem;
+    gap: .4rem;
 }
 
 .track-command-icons .transport-icon {
-    width: 1.3rem;
-    height: 1.3rem;
+    width: 1.65rem;
+    height: 1.65rem;
 }
 
 .track-command--primary .track-command-icons .transport-icon:first-child {
@@ -889,16 +880,16 @@ a {
     height: 2.75rem;
     place-items: center;
     padding: .3rem;
-    border: 1px solid #465365;
+    border: 1px solid var(--hardware-edge);
     border-radius: var(--hardware-control-radius);
     background: linear-gradient(160deg, #202a38, #111820);
     color: var(--hardware-ink);
-    box-shadow: inset 0 1px 0 #ffffff18, inset 0 -2px 0 #0008;
+    box-shadow: inset 0 1px 0 #ffffff20, inset 0 -2px 0 #0008, 0 1px 2px #0007;
 }
 
 .track-sync .transport-icon {
-    width: 1.2rem;
-    height: 1.2rem;
+    width: 1.45rem;
+    height: 1.45rem;
 }
 
 .track-timeline-block {
@@ -910,11 +901,11 @@ a {
 }
 
 .track-timeline {
-    height: .68rem;
+    height: .9rem;
     overflow: hidden;
     border: 1px solid #465365;
     border-radius: 999px;
-    background: var(--hardware-deep);
+    background: linear-gradient(180deg, #111820, #0b1119);
     box-shadow: inset 0 1px 3px #000b;
 }
 
