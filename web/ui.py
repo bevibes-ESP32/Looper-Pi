@@ -2,9 +2,18 @@ from __future__ import annotations
 
 from html import escape
 from pathlib import Path
+from random import sample
 
 
 PAGES = ("looper", "drummer", "songs", "setup")
+TRACK_COLOR_CLASSES = (
+    "track-tone--petrol",
+    "track-tone--sage",
+    "track-tone--ochre",
+    "track-tone--coral",
+    "track-tone--violet",
+    "track-tone--turquoise",
+)
 PAGE_LABELS = {
     "looper": "LOOPER",
     "drummer": "DRUMMER",
@@ -27,10 +36,6 @@ def _page_navigation(initial_page: str) -> str:
 
 def _page_placeholders() -> str:
     content = {
-        "looper": (
-            "Pistes de boucle",
-            "L’interface de contrôle SooperLooper n’est pas encore disponible.",
-        ),
         "drummer": (
             "Batterie par sections",
             "Le module Drummer sera ajouté après validation de l’interface MIDI d’Hydrogen.",
@@ -42,6 +47,64 @@ def _page_placeholders() -> str:
     }
     sections = []
     for page in PAGES[:-1]:
+        if page == "looper":
+            track_rows = []
+            for number, color_class in enumerate(sample(TRACK_COLOR_CLASSES, 4), 1):
+                title_id = f"looper-track-{number}-title"
+                track_rows.append(
+                    f"""<article class="track-row {color_class}" aria-labelledby="{title_id}">
+<div class="track-identity">
+<span class="track-number" aria-hidden="true">{number:02d}</span>
+<h2 id="{title_id}">Piste {number}</h2>
+</div>
+<div class="track-controls" role="group" aria-label="Commandes de la piste {number}">
+<div class="track-primary-actions">
+<button class="track-command track-command--primary" type="button" disabled title="Commande non connectée">REC / PLAY / OVERDUB</button>
+<button class="track-command" type="button" disabled title="Commande non connectée">STOP / MUTE</button>
+</div>
+<div class="track-secondary-actions">
+<div class="track-state">
+<span class="track-led" role="img" aria-label="État de piste indisponible"></span>
+<span>Indisponible</span>
+</div>
+<button class="track-sync" type="button" disabled title="Commande non connectée">SYNC</button>
+</div>
+</div>
+<div class="track-timeline-block">
+<div class="track-timeline-heading">
+<span>Progression</span>
+<span class="track-length">
+<span>Longueur</span>
+<output aria-label="Longueur de boucle indisponible">—</output>
+<small>mesures en synchro · min:s en libre</small>
+</span>
+</div>
+<div class="track-timeline" role="img" aria-label="Progression de lecture indisponible">
+<span class="track-timeline-fill" aria-hidden="true"></span>
+</div>
+</div>
+<div class="track-vu" role="img" aria-label="Niveau audio indisponible">
+<span class="track-vu-label">VU</span>
+<span class="track-vu-scale" aria-hidden="true"></span>
+<span class="track-vu-value">N/D</span>
+</div>
+</article>"""
+                )
+            sections.append(
+                f'<section class="page-view page-view--looper" data-page-view="looper">'
+                '<article class="module-card module-card--looper">'
+                '<p class="module-eyebrow">LOOPER</p>'
+                "<h1>Pistes de boucle</h1>"
+                '<p class="looper-notice">Commandes et données SooperLooper non connectées.</p>'
+                '<div class="looper-board" aria-label="Présentation de quatre pistes">'
+                '<button class="single-multi" type="button" disabled '
+                'aria-label="Mode SINGLE / MULTI indisponible">'
+                '<span>SINGLE / MULTI</span></button>'
+                f'{"".join(track_rows)}'
+                "</div></article></section>"
+            )
+            continue
+
         heading, description = content[page]
         sections.append(
             f'<section class="page-view page-view--{page}" '
