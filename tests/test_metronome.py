@@ -1,3 +1,4 @@
+import struct
 import sys
 import tempfile
 import unittest
@@ -137,6 +138,135 @@ def make_position(**overrides):
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+class MetronomeWavTests(unittest.TestCase):
+    @staticmethod
+    def write_pcm16_wav(path, frames):
+        channels = len(frames[0])
+        block_align = channels * 2
+        format_data = struct.pack(
+            "<HHIIHH",
+            1,
+            channels,
+            48000,
+            48000 * block_align,
+            block_align,
+            16,
+        )
+        data = b"".join(
+            struct.pack(f"<{channels}h", *frame) for frame in frames
+        )
+        format_chunk = b"fmt " + struct.pack("<I", len(format_data)) + format_data
+        data_chunk = b"data" + struct.pack("<I", len(data)) + data
+        riff_data = b"WAVE" + format_chunk + data_chunk
+        path.write_bytes(b"RIFF" + struct.pack("<I", len(riff_data)) + riff_data)
+        return path
+
+    def test_read_wav_trims_stereo_tail_and_preserves_last_samples(self):
+        frames = [
+            (0, 0),
+            (16384, -8192),
+            (0, 0),
+            (-8192, 16384),
+            (0, 0),
+            (0, 0),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_pcm16_wav(Path(directory) / "stereo.wav", frames)
+
+            sample = metronome._read_wav(path, 48000)
+
+        self.assertEqual(list(sample.left), [0.0, 0.5, 0.0, -0.25])
+        self.assertEqual(list(sample.right), [0.0, -0.25, 0.0, 0.5])
+        self.assertEqual((sample.left[-1], sample.right[-1]), (-0.25, 0.5))
+
+    def test_read_wav_trims_mono_tail_and_duplicates_both_channels(self):
+        frames = [(8192,), (0,), (-4096,), (0,), (0,)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_pcm16_wav(Path(directory) / "mono.wav", frames)
+
+            sample = metronome._read_wav(path, 48000)
+
+        self.assertEqual(list(sample.left), [0.25, 0.0, -0.125])
+        self.assertEqual(list(sample.right), [0.25, 0.0, -0.125])
+
+    def test_read_wav_keeps_one_frame_for_an_entirely_silent_file(self):
+        frames = [(0, 0), (0, 0), (0, 0)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_pcm16_wav(Path(directory) / "silent.wav", frames)
+
+            sample = metronome._read_wav(path, 48000)
+
+        self.assertEqual(list(sample.left), [0.0])
+        self.assertEqual(list(sample.right), [0.0])
+
+    def test_read_wav_preserves_a_nonzero_final_frame_and_internal_silence(self):
+        frames = [(1024, -1024), (0, 0), (32767, -16384)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_pcm16_wav(Path(directory) / "no-tail.wav", frames)
+
+            sample = metronome._read_wav(path, 48000)
+
+        self.assertEqual(list(sample.left), [0.03125, 0.0, 32767 / 32768])
+        self.assertEqual(list(sample.right), [-0.03125, 0.0, -0.5])
+
+    def test_trimmed_sample_ends_voice_without_changing_click_schedule(self):
+        audible_frames = [
+            (16384, -8192),
+            (-16384, 8192),
+            (0, 0),
+            (8192, 16384),
+        ]
+        frames = audible_frames + [(0, 0)] * 124
+
+        with tempfile.TemporaryDirectory() as directory:
+            sample_directory = Path(directory)
+            for name in ("Ableton_Metronome", "Ableton_MetronomeUp"):
+                self.write_pcm16_wav(
+                    sample_directory / f"{name}_48000Hz.wav", frames
+                )
+
+            client = FakeClient()
+            api = SimpleNamespace(
+                query=mock.Mock(
+                    side_effect=[
+                        (FakeJack.ROLLING, make_position(frame=0, tick=0)),
+                        (FakeJack.ROLLING, make_position(frame=64, tick=5)),
+                    ]
+                )
+            )
+            player = metronome.MetronomePlayer(
+                client, api, FakeJack, directory=sample_directory
+            )
+            self.assertTrue(player.connect_outputs())
+            player.set_enabled(True)
+
+            player.process(64)
+            first_left = client.ports["metronome_L"].buffer[:64]
+            first_right = client.ports["metronome_R"].buffer[:64]
+            self.assertEqual(len(player._voices), 0)
+
+            player.process(64)
+            second_left = client.ports["metronome_L"].buffer[:64]
+            second_right = client.ports["metronome_R"].buffer[:64]
+
+        self.assertEqual(
+            first_left,
+            [0.5, -0.5, 0.0, 0.25] + [0.0] * 60,
+        )
+        self.assertEqual(
+            first_right,
+            [-0.25, 0.25, 0.0, 0.5] + [0.0] * 60,
+        )
+        self.assertEqual(second_left, [0.0] * 64)
+        self.assertEqual(second_right, [0.0] * 64)
+        self.assertEqual(player._last_scheduled_beat, (1, 1))
+        self.assertIsNone(player._pending_click)
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["clicks_written"], 1)
+        self.assertEqual(diagnostics["callbacks_with_click"], 1)
+        self.assertEqual(api.query.call_count, 2)
 
 
 class MetronomeScheduleTests(unittest.TestCase):

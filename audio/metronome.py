@@ -130,6 +130,7 @@ def _read_wav(path: Path, expected_rate: int) -> StereoSample:
     left = array("f")
     right = array("f")
     divisor = float(1 << (bits_per_sample - 1))
+    last_nonzero_frame: int | None = None
     for frame_start in range(0, len(samples), block_align):
         frame_values = []
         for channel in range(channels):
@@ -145,11 +146,19 @@ def _read_wav(path: Path, expected_rate: int) -> StereoSample:
                     signed=True,
                 ) / divisor
             frame_values.append(float(value))
+        right_value = frame_values[1] if channels == 2 else frame_values[0]
+        if frame_values[0] != 0.0 or right_value != 0.0:
+            last_nonzero_frame = len(left)
         left.append(frame_values[0])
-        right.append(frame_values[1] if channels == 2 else frame_values[0])
+        right.append(right_value)
 
     if not left:
         raise ValueError(f"Le son du métronome est vide: {path.name}.")
+    retained_frames = (
+        last_nonzero_frame + 1 if last_nonzero_frame is not None else 1
+    )
+    del left[retained_frames:]
+    del right[retained_frames:]
     return StereoSample(left, right)
 
 
