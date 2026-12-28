@@ -34,6 +34,14 @@ class FakeBuffer(list):
         super().__setitem__(index, value)
 
 
+class NoAccessBuffer:
+    def __getitem__(self, _index):
+        raise AssertionError("Silent volume application read an audio buffer")
+
+    def __setitem__(self, _index, _value):
+        raise AssertionError("Silent volume application wrote an audio buffer")
+
+
 class FakeClient:
     def __init__(self, samplerate=48000):
         self.samplerate = samplerate
@@ -1072,14 +1080,8 @@ class MetronomeScheduleTests(unittest.TestCase):
                     gain = volume / 100
                     expected_left = [value * gain for value in sample.left]
                     expected_right = [value * gain for value in sample.right]
-                    if volume in (0, 100):
-                        self.assertEqual(left, expected_left)
-                        self.assertEqual(right, expected_right)
-                    else:
-                        for actual, expected in zip(left, expected_left):
-                            self.assertAlmostEqual(actual, expected)
-                        for actual, expected in zip(right, expected_right):
-                            self.assertAlmostEqual(actual, expected)
+                    self.assertEqual(left, expected_left)
+                    self.assertEqual(right, expected_right)
                     self.assertEqual(
                         player.status()["diagnostics"]["clicks_written"], 1
                     )
@@ -1130,6 +1132,158 @@ class MetronomeScheduleTests(unittest.TestCase):
         self.assertEqual(player.status()["diagnostics"]["clicks_written"], 1)
         self.assertFalse(any(client.ports["metronome_L"].buffer[64:]))
         self.assertEqual(api.query.call_count, 2)
+
+    def test_silent_callbacks_advance_volume_ramp_without_buffer_access(self):
+        ramp_frames = 240
+        block_sizes = (64, 64, 64, 64)
+
+        for volume in (0, 25, 50, 100):
+            with self.subTest(volume=volume):
+                api = SimpleNamespace(
+                    query=mock.Mock(
+                        return_value=(FakeJack.STOPPED, make_position())
+                    )
+                )
+                player = metronome.MetronomePlayer(
+                    FakeClient(),
+                    api,
+                    FakeJack,
+                    directory=SAMPLE_DIRECTORY,
+                    volume_percent=100,
+                )
+                player.set_volume(volume)
+                player._buffers = mock.Mock(
+                    return_value=(NoAccessBuffer(), NoAccessBuffer())
+                )
+
+                elapsed_frames = 0
+                target_gain = volume / 100
+                for block_size in block_sizes:
+                    player.process(block_size)
+                    elapsed_frames += block_size
+                    expected_position = min(elapsed_frames, ramp_frames)
+                    progress = expected_position / ramp_frames
+                    expected_gain = (
+                        1.0 + (target_gain - 1.0) * progress
+                        if expected_position < ramp_frames
+                        else target_gain
+                    )
+                    self.assertEqual(
+                        player._volume_ramp_position, expected_position
+                    )
+                    self.assertEqual(player._volume_gain, expected_gain)
+
+                diagnostics = player.status()["diagnostics"]
+                self.assertEqual(diagnostics["callbacks_with_click"], 0)
+                self.assertEqual(diagnostics["clicks_written"], 0)
+                self.assertIsNone(player._last_scheduled_beat)
+                self.assertIsNone(player._pending_click)
+                self.assertEqual(api.query.call_count, len(block_sizes))
+
+    def test_sound_appearing_during_silent_ramp_uses_elapsed_gain(self):
+        client = FakeClient()
+        api = SimpleNamespace(
+            query=mock.Mock(
+                return_value=(FakeJack.STOPPED, make_position())
+            )
+        )
+        player = metronome.MetronomePlayer(
+            client, api, FakeJack, directory=SAMPLE_DIRECTORY
+        )
+        player.connect_outputs()
+        sample = metronome.StereoSample(
+            array("f", [0.5] * 64), array("f", [0.25] * 64)
+        )
+        player._samples = metronome.SoundPair(sample, sample)
+        player.set_volume(0)
+
+        player.process(64)
+        player.process(64)
+        self.assertEqual(player._volume_ramp_position, 128)
+
+        api.query.return_value = (
+            FakeJack.ROLLING,
+            make_position(frame=0, tick=0),
+        )
+        player.set_enabled(True)
+        player.process(64)
+
+        expected_gains = [
+            1.0 - (129 + index) / player._volume_ramp_frames
+            for index in range(64)
+        ]
+        self.assertEqual(
+            client.ports["metronome_L"].buffer[:64],
+            [value * gain for value, gain in zip(sample.left, expected_gains)],
+        )
+        self.assertEqual(
+            client.ports["metronome_R"].buffer[:64],
+            [value * gain for value, gain in zip(sample.right, expected_gains)],
+        )
+        self.assertEqual(player._volume_ramp_position, 192)
+        self.assertEqual(player._last_scheduled_beat, (1, 1))
+        self.assertEqual(player.status()["diagnostics"]["clicks_written"], 1)
+        self.assertEqual(
+            player.status()["diagnostics"]["callbacks_with_click"], 1
+        )
+
+    def test_silent_block_after_voice_ends_continues_ramp(self):
+        client = FakeClient()
+        api = SimpleNamespace(
+            query=mock.Mock(
+                return_value=(
+                    FakeJack.ROLLING,
+                    make_position(frame=0, tick=0),
+                )
+            )
+        )
+        player = metronome.MetronomePlayer(
+            client, api, FakeJack, directory=SAMPLE_DIRECTORY
+        )
+        player.connect_outputs()
+        sample = metronome.StereoSample(
+            array("f", [0.4] * 128), array("f", [0.2] * 128)
+        )
+        player._samples = metronome.SoundPair(sample, sample)
+        player.set_enabled(True)
+        player.process(64)
+        self.assertEqual(player._last_scheduled_beat, (1, 1))
+
+        player.set_volume(0)
+        api.query.return_value = (
+            FakeJack.ROLLING,
+            make_position(frame=64, tick=5),
+        )
+        player.process(64)
+        expected_gains = [
+            1.0 - (index + 1) / player._volume_ramp_frames
+            for index in range(64)
+        ]
+        self.assertEqual(
+            client.ports["metronome_L"].buffer[:64],
+            [value * gain for value, gain in zip(sample.left[64:], expected_gains)],
+        )
+        self.assertEqual(
+            client.ports["metronome_R"].buffer[:64],
+            [value * gain for value, gain in zip(sample.right[64:], expected_gains)],
+        )
+        self.assertEqual(player._volume_ramp_position, 64)
+
+        api.query.return_value = (
+            FakeJack.ROLLING,
+            make_position(frame=128, tick=10),
+        )
+        player._buffers = mock.Mock(
+            return_value=(NoAccessBuffer(), NoAccessBuffer())
+        )
+        player.process(64)
+
+        self.assertEqual(player._volume_ramp_position, 128)
+        self.assertEqual(player._last_scheduled_beat, (1, 1))
+        self.assertIsNone(player._pending_click)
+        diagnostics = player.status()["diagnostics"]
+        self.assertEqual(diagnostics["clicks_written"], 1)
+        self.assertEqual(diagnostics["callbacks_with_click"], 2)
 
     def test_volume_rejects_non_integer_and_out_of_range_values(self):
         player, _client, _api, _regular, _accent = self.make_volume_player(100)

@@ -415,13 +415,32 @@ class MetronomePlayer:
             right[index] = 0.0
         return left, right
 
-    def _apply_volume(self, left: Any, right: Any, frame_count: int) -> None:
+    def _apply_volume(
+        self, left: Any, right: Any, frame_count: int, has_signal: bool
+    ) -> None:
         command = self._volume_command
         if command is not self._active_volume_command:
             self._active_volume_command = command
             self._volume_ramp_start = self._volume_gain
             self._volume_ramp_target = command[1]
             self._volume_ramp_position = 0
+
+        if not has_signal:
+            if frame_count > 0:
+                self._volume_ramp_position = min(
+                    self._volume_ramp_position + frame_count,
+                    self._volume_ramp_frames,
+                )
+                if self._volume_ramp_position < self._volume_ramp_frames:
+                    progress = (
+                        self._volume_ramp_position / self._volume_ramp_frames
+                    )
+                    self._volume_gain = self._volume_ramp_start + (
+                        self._volume_ramp_target - self._volume_ramp_start
+                    ) * progress
+                else:
+                    self._volume_gain = self._volume_ramp_target
+            return
 
         for index in range(frame_count):
             if self._volume_ramp_position < self._volume_ramp_frames:
@@ -523,7 +542,7 @@ class MetronomePlayer:
                     self._voices.clear()
             else:
                 self._voices.clear()
-            self._apply_volume(left, right, frame_count)
+            self._apply_volume(left, right, frame_count, callback_has_click)
             if callback_has_click:
                 self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
                 self._clip_buffers(left, right, frame_count)
@@ -582,7 +601,7 @@ class MetronomePlayer:
                     self._voices.append((sample, count))
                 self._last_scheduled_beat = absolute_beat
 
-        self._apply_volume(left, right, frame_count)
+        self._apply_volume(left, right, frame_count, callback_has_click)
         if callback_has_click:
             self._callback_stats[_STAT_CALLBACKS_WITH_CLICK] += 1
             self._clip_buffers(left, right, frame_count)
