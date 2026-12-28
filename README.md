@@ -6,8 +6,11 @@ Hydrogen, MIDI Python et un configurateur audio web sur le réseau local.
 
 ## État actuel
 
-Les installateurs, la page de configuration audio et les commandes de base du
-transport JACK sont implémentés. La page ne contient plus de contrôles SooperLooper.
+Les installateurs, les commandes de base du transport JACK et le configurateur
+audio sont implémentés. L'interface web présente une coquille commune avec les
+pages LOOPER, DRUMMER, SONGS et SETUP; les réglages audio restent accessibles
+dans SETUP. LOOPER, DRUMMER et SONGS sont actuellement des emplacements visuels
+sans commandes moteur. Aucun contrôle SooperLooper n'est déployé.
 Les paquets disponibles sont vérifiés après installation et les scripts peuvent
 être relancés. **L'ensemble n'a pas encore été validé sur le Raspberry Pi ni
 avec l'interface audio réelle.** Le Drummer, ses services et mappings restent

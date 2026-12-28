@@ -47,6 +47,7 @@ from transport_protocol import (
     validate_tempo,
 )
 from metronome import DEFAULT_SOUND, SOUND_KITS
+from ui import render_app_shell
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
 WEB_PORT = 80
@@ -2482,6 +2483,7 @@ def render_page(
     message: str = "",
     error: str = "",
     available_sample_rates: list[int] | None = None,
+    initial_page: str = "looper",
 ) -> str:
     audio_cards = shared_audio_cards(
         devices["capture_devices"], devices["playback_devices"]
@@ -2616,46 +2618,7 @@ def render_page(
     else:
         no_device = ""
 
-    return f"""<!doctype html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Looper Pi — Audio</title>
-<style>
-body{{font:16px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;background:#111827;color:#f3f4f6}}
-fieldset{{border:1px solid #4b5563;border-radius:10px;margin:1rem 0;padding:1rem}}
-label{{display:block;margin:.8rem 0 .25rem}}select,input{{box-sizing:border-box;width:100%;padding:.55rem;border-radius:6px;border:1px solid #6b7280}}
-input[type=range],input[type=checkbox]{{width:auto}}button{{padding:.8rem 1.2rem;background:#16a34a;color:white;border:0;border-radius:7px;font-weight:700}}
-.transport-panel{{border:1px solid #4b5563;border-radius:10px;padding:1rem;margin:1rem 0}}
-.transport-controls{{display:grid;grid-template-columns:auto auto auto minmax(100px,1fr) minmax(120px,1fr);gap:.65rem;align-items:end}}
-.transport-controls label{{margin:0}}.transport-controls button{{min-width:5rem}}
-#transport-stop{{background:#374151}}
-.metronome-controls{{display:flex;align-items:center;gap:.65rem}}
-.metronome-settings{{display:flex;flex-direction:column;gap:.25rem;width:9rem;max-width:100%}}
-.metronome-settings select{{box-sizing:border-box;width:100%;max-width:none;padding:.45rem}}
-.metronome-volume{{display:grid;grid-template-columns:1fr auto;align-items:center;gap:.1rem .4rem}}
-.metronome-volume label{{margin:0;font-size:.8rem}}
-.metronome-volume input{{grid-column:1/-1;width:100%;margin:0;padding:0}}
-.metronome-volume output{{font-size:.8rem}}
-#metronome-toggle{{min-width:2.8rem;width:2.8rem;height:2.8rem;padding:.45rem;background:#374151}}
-#metronome-toggle svg{{width:1.4rem;height:1.4rem;vertical-align:middle}}
-#metronome-toggle.active{{background:#166534;box-shadow:0 0 0 2px #4ade80}}
-#metronome-status{{font-size:.75rem}}
-.transport-timeline{{display:grid;grid-template-columns:repeat(var(--subdivision-count,8),minmax(0,1fr));gap:.3rem;margin:.75rem 0}}
-.timeline-cell{{height:1rem;border-radius:3px;background:#374151}}
-.timeline-cell.done{{background:#16a34a}}
-.timeline-cell.current{{background:linear-gradient(to right,#f59e0b 0 var(--cell-fill,0%),#374151 var(--cell-fill,0%) 100%)}}
-.xrun-counter{{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.65rem .8rem;border:1px solid #4b5563;border-radius:8px}}
-.xrun-counter button{{padding:.45rem .75rem;background:#374151}}
-.warning{{color:#fbbf24}}.success{{color:#86efac}}.error{{color:#fecaca;white-space:pre-wrap}}
-small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}}
-@media(max-width:600px){{.row{{grid-template-columns:1fr}}.transport-controls{{grid-template-columns:1fr 1fr}}.transport-controls button{{width:100%}}.metronome-controls{{grid-column:1/-1}}}}
-</style>
-</head>
-<body>
-<h1>Looper Pi — configuration audio</h1>
-<section class="transport-panel" aria-labelledby="transport-heading">
+    shared_markup = f"""<section class="transport-panel" aria-labelledby="transport-heading">
 <h2 id="transport-heading">Transport JACK</h2>
 <div class="transport-controls">
 <button id="transport-play" type="button">Play</button>
@@ -2683,21 +2646,22 @@ small{{color:#cbd5e1}}.row{{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 <div id="transport-timeline" class="transport-timeline" role="img" aria-label="Progression de la mesure">
 {"".join('<span class="timeline-cell"></span>' for _ in range(8))}
 </div>
-<p id="transport-message" aria-live="polite"></p>
 <small>Les changements de tempo et de signature pendant la lecture s’appliquent à la mesure suivante.</small>
 </section>
+<div class="status-strip">
 <section class="xrun-counter" aria-live="polite">
 <strong>XRuns JACK : <span id="xrun-count">—</span></strong>
 <span id="xrun-status" class="warning">Compteur en démarrage</span>
 <button id="xrun-reset" type="button" disabled>Réinitialiser</button>
 <small>Journal audio : <span id="xrun-journal-count">—</span> mention(s) XRUN (diagnostic uniquement, non additionné au compteur natif).</small>
 </section>
-<p>État du moteur JACK : <strong id="jack-status">{html.escape(service_status)}</strong></p>
+<section class="jack-status-card" aria-label="État du moteur audio">
+<span>Service audio : <strong id="jack-status">{html.escape(service_status)}</strong></span>
 <button id="jack-restart" type="button">Redémarrer JACK</button>
-<p id="jack-action-status" aria-live="polite"></p>
-{message_html}{error_html}{no_device}
-<p class="warning">Les changements de carte, fréquence, buffer ou périodes redémarrent JACK et peuvent interrompre l’audio ou les loops. Les modifications rapprochées sont regroupées automatiquement.</p>
-<p id="audio-settings-status" class="warning" aria-live="polite">Lecture de l’état des paramètres…</p>
+ </section>
+</div>"""
+    setup_markup = f"""<div class="setup-feedback">{message_html}{error_html}{no_device}</div>
+<p class="warning setup-warning">Les changements de carte, fréquence, buffer ou périodes redémarrent JACK et peuvent interrompre l’audio ou les loops. Les modifications rapprochées sont regroupées automatiquement.</p>
 <p id="active-audio-configuration" aria-live="polite">Configuration active : lecture en cours…</p>
 <form id="audio-settings-form" autocomplete="off">
 <input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">
@@ -2726,15 +2690,21 @@ Activer le monitoring direct.</label>
 </fieldset>
 </form>
 <p><small>Accès prévu au réseau local uniquement. Ne configurez pas de redirection du port 80 vers Internet.</small></p>
-{sample_rate_detection_script(
-    csrf_token,
-    audio_cards_by_id,
-    capture_sources_by_card,
-    available_sample_rates is not None,
-    settings,
-)}
-{transport_control_script(csrf_token)}
-</body></html>"""
+"""
+    scripts = sample_rate_detection_script(
+        csrf_token,
+        audio_cards_by_id,
+        capture_sources_by_card,
+        available_sample_rates is not None,
+        settings,
+    ) + transport_control_script(csrf_token)
+    return render_app_shell(
+        csrf_token=csrf_token,
+        initial_page=initial_page,
+        shared_markup=shared_markup,
+        setup_markup=setup_markup,
+        scripts=scripts,
+    )
 
 
 class AudioWebHandler(BaseHTTPRequestHandler):
@@ -2873,6 +2843,11 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             message=message,
             error=settings_error or "",
             available_sample_rates=sample_rates,
+            initial_page=(
+                "setup"
+                if message or settings_error
+                else "looper"
+            ),
         )
         self.send_html(200, page, token)
 
@@ -3091,6 +3066,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                     secrets.token_urlsafe(24),
                     error=f"{exc}\n{settings_error or ''}".strip(),
                     available_sample_rates=available_sample_rates,
+                    initial_page="setup",
                 )
                 self.send_html(400, page, page_token(page))
             except WebConfigurationError as discovery_error:
@@ -3109,6 +3085,7 @@ class AudioWebHandler(BaseHTTPRequestHandler):
                     secrets.token_urlsafe(24),
                     error=f"{exc}\n{settings_error or ''}".strip(),
                     available_sample_rates=available_sample_rates,
+                    initial_page="setup",
                 )
                 self.send_html(503, page, page_token(page))
             except WebConfigurationError as discovery_error:

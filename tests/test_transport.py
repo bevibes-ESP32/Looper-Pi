@@ -600,11 +600,11 @@ class TransportWebTests(unittest.TestCase):
         self.assertLess(settings_group, sound_menu)
         self.assertLess(sound_menu, volume_control)
         self.assertIn(
-            ".metronome-settings select{box-sizing:border-box;width:100%;max-width:none;",
+            ".metronome-settings select {\n    width: 100%;",
             page,
         )
         self.assertIn(
-            ".metronome-volume input{grid-column:1/-1;width:100%;",
+            ".metronome-volume input {\n    grid-column: 1 / -1;",
             page,
         )
         self.assertIn("}, 300);", page)
@@ -614,6 +614,42 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn("Le service transport n'a pas publié l'état du métronome.", page)
         self.assertIn('fetch("/transport/status"', page)
         self.assertIn('<script nonce="token">', page)
+
+    def test_shared_shell_separates_pages_and_keeps_audio_settings_in_setup(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+
+        for page_name in ("looper", "drummer", "songs", "setup"):
+            self.assertIn(f'href="#{page_name}"', page)
+            self.assertIn(f'data-page-view="{page_name}"', page)
+        setup = page.split('data-page-view="setup"', 1)[1].split("</section>", 1)[0]
+        self.assertIn('id="audio-settings-form"', setup)
+        self.assertIn('id="software-monitor"', setup)
+        self.assertIn('id="transport-play"', page)
+        self.assertIn('id="xrun-count"', page)
+        self.assertIn('id="jack-status"', page)
+        self.assertIn('aria-label="Notifications"', page)
+        self.assertIn("n’est pas encore disponible", page)
+        self.assertEqual(page.count('id="transport-play"'), 1)
+        self.assertEqual(page.count('id="transport-timeline"'), 1)
+
+    def test_page_navigation_does_not_add_network_polling(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+        navigation_script = page.split("const pageNames = new Set", 1)[1].split(
+            "</script>", 1
+        )[0]
+
+        self.assertNotIn("fetch(", navigation_script)
+        self.assertNotIn("XMLHttpRequest", navigation_script)
+        self.assertEqual(page.count('fetch("/transport/status"'), 1)
+        self.assertEqual(page.count("requestAnimationFrame("), 1)
 
     def test_timeline_interpolates_one_anchor_without_polling_per_frame(self):
         page = web.render_page(
