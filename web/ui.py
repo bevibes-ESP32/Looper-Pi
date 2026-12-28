@@ -155,6 +155,8 @@ def render_app_shell(
     csrf_token: str,
     initial_page: str,
     shared_markup: str,
+    xrun_markup: str,
+    status_markup: str,
     setup_markup: str,
     scripts: str,
 ) -> str:
@@ -218,16 +220,18 @@ def render_app_shell(
 <div class="app-shell">
 <header class="app-header">
 <div class="app-topbar">
+<div class="brand-cluster">
 <a class="brand" href="#looper" aria-label="Looper Pi — accueil">
-<span class="brand-mark" aria-hidden="true">LP</span>
-<span><strong>Looper Pi</strong><small>Performance workstation</small></span>
+<span class="brand-mark" aria-hidden="true"><span class="brand-waveform"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+<span><strong>Looper-Pi</strong><small>Loop. Create. Perform.</small></span>
 </a>
+{xrun_markup}
+</div>
 {navigation}
 </div>
 {shared_markup}
 <section class="notification-zone" aria-label="Notifications">
 <p id="transport-message" aria-live="polite"></p>
-<p id="jack-action-status" aria-live="polite"></p>
 <p id="audio-settings-status" class="warning" aria-live="polite">Lecture de l’état des paramètres…</p>
 </section>
 </header>
@@ -235,7 +239,10 @@ def render_app_shell(
 {placeholders}
 {setup_page}
 </main>
-<footer class="app-footer">Looper Pi · Accès prévu au réseau local uniquement.</footer>
+<footer class="app-footer">
+{status_markup}
+<small>Looper Pi · Accès prévu au réseau local uniquement.</small>
+</footer>
 </div>
 {page_script}
 {scripts}

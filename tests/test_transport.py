@@ -586,11 +586,17 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('id="transport-play"', page)
         self.assertIn('id="transport-stop"', page)
         self.assertIn('id="transport-tap-tempo"', page)
+        tap_button = page.split('id="transport-tap-tempo"', 1)[1].split(
+            "</button>", 1
+        )[0]
+        self.assertIn(">TAP", tap_button)
+        self.assertNotIn("icon-tabler-", tap_button)
         self.assertIn('id="transport-beat"', page)
         self.assertIn('value="120"', page)
         self.assertIn('<option value="4/4" selected>4/4</option>', page)
         self.assertIn('id="transport-timeline"', page)
         self.assertIn('id="metronome-toggle"', page)
+        self.assertIn('id="metronome-status" class="visually-hidden"', page)
         self.assertIn('id="metronome-sound"', page)
         self.assertIn(
             'id="metronome-volume" type="range" min="0" max="100" step="1" value="100"',
@@ -621,6 +627,15 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('fetch("/transport/status"', page)
         self.assertEqual(page.count('fetch("/transport/status"'), 1)
         self.assertIn('<script nonce="token">', page)
+        self.assertIn('class="brand-waveform"', page)
+        self.assertIn("Loop. Create. Perform.", page)
+        self.assertIn('id="xrun-count"', page)
+        self.assertIn('id="xrun-reset"', page)
+        footer_position = page.index('<footer class="app-footer">')
+        self.assertGreater(page.index('id="jack-status"'), footer_position)
+        self.assertGreater(page.index('id="transport-state"'), footer_position)
+        self.assertGreater(page.index('id="xrun-status"'), footer_position)
+        self.assertGreater(page.index('id="jack-action-status"'), footer_position)
 
     def test_transport_icons_are_local_tabler_svgs(self):
         page = web.render_page(
@@ -653,17 +668,21 @@ class TransportWebTests(unittest.TestCase):
         for name in (
             "player-play",
             "player-stop",
-            "hand-click",
             "metronome",
             "volume-off",
         ):
             self.assertIn(f"icon-tabler-{name}", page)
+        self.assertNotIn("icon-tabler-hand-click", page)
         self.assertNotIn("icon-tabler-music", page)
         metronome_button = page.split('id="metronome-toggle"', 1)[1].split(
             "</button>", 1
         )[0]
         self.assertIn("icon-tabler-metronome", metronome_button)
         self.assertNotIn("icon-tabler-volume-off", metronome_button)
+        tap_button = page.split('id="transport-tap-tempo"', 1)[1].split(
+            "</button>", 1
+        )[0]
+        self.assertNotIn("icon-tabler-", tap_button)
         self.assertNotIn("cdn.jsdelivr.net", page)
 
     def test_looper_track_commands_use_local_accessible_tabler_icons(self):
@@ -681,7 +700,10 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(page.count('class="track-sync"'), 4)
         for name in ("player-record", "copy-plus", "refresh"):
             with self.subTest(icon=name):
-                self.assertEqual(page.count(f"icon-tabler-{name}"), 4)
+                expected_count = 5 if name == "refresh" else 4
+                self.assertEqual(
+                    page.count(f"icon-tabler-{name}"), expected_count
+                )
         self.assertEqual(
             page.count('aria-label="REC / PLAY / OVERDUB indisponibles"'), 4
         )

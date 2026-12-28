@@ -2750,8 +2750,7 @@ def render_page(
 <div class="tempo-secondary">
 <label class="visually-hidden" for="transport-meter">Signature rythmique</label>
 {select_html("transport-meter", [(meter, meter) for meter in SUPPORTED_METERS], "4/4")}
-<button id="transport-tap-tempo" class="transport-tap-button" type="button" aria-label="Tap tempo" title="Tap tempo">
-{tabler_icon("tap")}
+<button id="transport-tap-tempo" class="transport-tap-button" type="button" aria-label="Tap tempo" title="Tap tempo">TAP
 </button>
 </div>
 </div>
@@ -2766,7 +2765,6 @@ def render_page(
 {tabler_icon("stop")}
 </button>
 </div>
-<span id="transport-state" class="transport-state" aria-live="polite">Connexion…</span>
 </div>
 <div class="transport-zone transport-zone--position">
 <h2>POSITION / MÉTRONOME</h2>
@@ -2795,25 +2793,32 @@ def render_page(
 </div>
 </div>
  </details>
-<small id="metronome-status" aria-live="polite">Connexion…</small>
+<small id="metronome-status" class="visually-hidden" aria-live="polite">Connexion…</small>
 </div>
 <div id="transport-timeline" class="transport-timeline" role="img" aria-label="Progression de la mesure">
 {"".join('<span class="timeline-cell"></span>' for _ in range(8))}
 </div>
 </div>
+    </section>"""
+    xrun_markup = f"""<section class="xrun-counter" aria-label="Compteur XRUN JACK" aria-live="polite">
+<strong>XRUNs : <span id="xrun-count">--</span></strong>
+    <button id="xrun-reset" type="button" disabled aria-label="R\u00e9initialiser le compteur XRUN" title="R\u00e9initialiser le compteur XRUN">
+{tabler_icon("sync")}
+</button>
 </section>
-<div class="status-strip">
-<section class="xrun-counter" aria-live="polite">
-<strong>XRuns JACK : <span id="xrun-count">—</span></strong>
-<span id="xrun-status" class="warning">Compteur en démarrage</span>
-<button id="xrun-reset" type="button" disabled>Réinitialiser</button>
-<small>Journal audio : <span id="xrun-journal-count">—</span> mention(s) XRUN (diagnostic uniquement, non additionné au compteur natif).</small>
+"""
+    status_markup = f"""<div class="status-strip" aria-label="\u00c9tat des services">
+<section class="jack-status-card" aria-label="\u00c9tat du moteur audio">
+<span class="service-status">Audio : <strong id="jack-status">{html.escape(service_status)}</strong></span>
+<span class="transport-status">JACK : <strong id="transport-state" class="transport-state" aria-live="polite">Connecting...</strong></span>
+<button id="jack-restart" type="button">Red\u00e9marrer JACK</button>
 </section>
-<section class="jack-status-card" aria-label="État du moteur audio">
-<span>Service audio : <strong id="jack-status">{html.escape(service_status)}</strong></span>
-<button id="jack-restart" type="button">Redémarrer JACK</button>
- </section>
-</div>"""
+<section class="xrun-details" aria-label="Notifications XRUN" aria-live="polite">
+<span id="xrun-status" class="warning">Compteur en d\u00e9marrage</span>
+<small>Journal audio (diagnostic) : <span id="xrun-journal-count">--</span> XRUN</small>
+</section>
+</div>
+<p id="jack-action-status" aria-live="polite"></p>"""
     setup_markup = f"""<div class="setup-feedback">{message_html}{error_html}{no_device}</div>
 <p class="warning setup-warning">Les changements de carte, fréquence, buffer ou périodes redémarrent JACK et peuvent interrompre l’audio ou les loops. Les modifications rapprochées sont regroupées automatiquement.</p>
 <p id="active-audio-configuration" aria-live="polite">Configuration active : lecture en cours…</p>
@@ -2856,6 +2861,8 @@ Activer le monitoring direct.</label>
         csrf_token=csrf_token,
         initial_page=initial_page,
         shared_markup=shared_markup,
+        xrun_markup=xrun_markup,
+        status_markup=status_markup,
         setup_markup=setup_markup,
         scripts=scripts,
     )
