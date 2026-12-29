@@ -240,7 +240,26 @@ class SooperLooperClient:
                 continue
             if path != reply_path:
                 continue
-            if (
+            if len(arguments) == 3 and arguments[1] == "sync_source":
+                if (
+                    type(arguments[0]) is not int
+                    or arguments[0] != -2
+                    or isinstance(arguments[2], bool)
+                    or not isinstance(arguments[2], (int, float))
+                    or not math.isfinite(float(arguments[2]))
+                ):
+                    raise SooperLooperError(
+                        "Réponse OSC globale sync_source invalide; "
+                        "instance -2 et valeur numérique finie requises."
+                    )
+                global_pending.clear()
+                values[("sync_source",)] = float(arguments[2])
+            elif len(arguments) == 2 and arguments[0] == "sync_source":
+                raise SooperLooperError(
+                    "Réponse OSC globale sync_source invalide; "
+                    "le format SooperLooper à trois arguments est requis."
+                )
+            elif (
                 len(arguments) == 3
                 and isinstance(arguments[0], int)
                 and isinstance(arguments[1], str)
@@ -250,15 +269,6 @@ class SooperLooperClient:
                 if key in pending and math.isfinite(float(arguments[2])):
                     pending.remove(key)
                     values[key] = float(arguments[2])
-            elif (
-                len(arguments) == 2
-                and isinstance(arguments[0], str)
-                and isinstance(arguments[1], (int, float))
-                and arguments[0] == "sync_source"
-                and math.isfinite(float(arguments[1]))
-            ):
-                global_pending.clear()
-                values[("sync_source",)] = float(arguments[1])
 
         if pending or global_pending:
             missing = sorted(f"{index}:{control}" for index, control in pending)

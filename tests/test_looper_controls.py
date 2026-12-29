@@ -34,6 +34,9 @@ class FakeSooperLooper:
         self.version = version
         self.loop_count = loop_count
         self.sync_source = -1.0
+        self.sync_source_reply = None
+        self.omit_sync_source = False
+        self.last_sync_source_reply = None
         self.controls = [
             {
                 "state": 0.0,
@@ -89,7 +92,14 @@ class FakeSooperLooper:
             return
         if path == "/get":
             control, return_url, return_path = arguments
-            self._reply(return_url, return_path, (control, self.sync_source))
+            if control == "sync_source" and not self.omit_sync_source:
+                reply = (
+                    self.sync_source_reply
+                    if self.sync_source_reply is not None
+                    else (-2, control, self.sync_source)
+                )
+                self.last_sync_source_reply = reply
+                self._reply(return_url, return_path, reply)
             return
         if path.startswith("/sl/") and path.endswith("/get"):
             loop_index = int(path.split("/")[2])
@@ -155,13 +165,14 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.engine = FakeSooperLooper()
         self.addCleanup(self.engine.close)
 
-    def test_status_queries_real_controls_for_four_tracks(self):
+    def test_status_parses_native_global_sync_source_reply(self):
         self.engine.controls[0].update(
             state=4.0,
             next_state=4.0,
             loop_len=3.5,
             loop_pos=1.25,
         )
+        self.engine.sync_source = 1.0
         client = SooperLooperClient(
             host=self.engine.address[0],
             port=self.engine.address[1],
@@ -172,13 +183,43 @@ class SooperLooperOSCClientTests(unittest.TestCase):
 
         self.assertEqual(result.version, "1.7.8")
         self.assertEqual(result.loop_count, 4)
-        self.assertEqual(result.sync_source, -1.0)
+        self.assertEqual(
+            self.engine.last_sync_source_reply,
+            (-2, "sync_source", 1.0),
+        )
+        self.assertEqual(result.sync_source, 1.0)
         self.assertEqual(len(result.loops), 4)
         self.assertEqual(result.loops[0].state, 4)
         self.assertEqual(result.loops[0].loop_len, 3.5)
         self.assertEqual(result.loops[0].loop_pos, 1.25)
         self.assertTrue(result.loops[0].sync)
         self.assertTrue(result.loops[0].mute_quantized)
+
+    def test_status_errors_when_no_valid_global_sync_source_reply_arrives(self):
+        self.engine.omit_sync_source = True
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.2,
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError, "État OSC SooperLooper incomplet : sync_source"
+        ):
+            client.status()
+
+    def test_status_rejects_incoherent_two_argument_global_reply(self):
+        self.engine.sync_source_reply = ("sync_source", 1.0)
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError, "format SooperLooper à trois arguments"
+        ):
+            client.status()
 
     def test_status_rejects_an_unverified_engine_version(self):
         client = SooperLooperClient(
