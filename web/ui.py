@@ -28,7 +28,7 @@ TABLER_ICON_FILES = {
     "muted": "volume-off.svg",
     "volume": "volume-2.svg",
     "record": "player-record.svg",
-    "overdub": "copy-plus.svg",
+    "overdub": "stack-plus.svg",
     "sync": "refresh.svg",
 }
 
@@ -51,6 +51,17 @@ def tabler_icon(name: str) -> str:
     if not svg.startswith("<svg") or "</svg>" not in svg:
         raise RuntimeError(f"Tabler icon {filename} is not a valid SVG document.")
     return f'<span class="transport-icon" aria-hidden="true">{svg}</span>'
+
+
+def logo_waveform() -> str:
+    logo_path = Path(__file__).resolve().parent / "static" / "logo-waveform.svg"
+    try:
+        svg = logo_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise RuntimeError("Unable to load logo-waveform.svg") from exc
+    if not svg.startswith("<svg") or "</svg>" not in svg:
+        raise RuntimeError("logo-waveform.svg is not a valid SVG document.")
+    return svg
 
 
 def _page_navigation(initial_page: str) -> str:
@@ -224,7 +235,7 @@ def render_app_shell(
 <div class="app-topbar">
 <div class="brand-cluster">
 <a class="brand" href="#looper" aria-label="Looper Pi — accueil">
-<span class="brand-mark" aria-hidden="true"><span class="brand-waveform"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+<span class="brand-mark" aria-hidden="true">{logo_waveform()}</span>
 <span><strong>Looper-Pi</strong><small>Loop. Create. Perform.</small></span>
 </a>
 </div>

@@ -627,7 +627,9 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('fetch("/transport/status"', page)
         self.assertEqual(page.count('fetch("/transport/status"'), 1)
         self.assertIn('<script nonce="token">', page)
-        self.assertIn('class="brand-waveform"', page)
+        self.assertIn('class="brand-mark"', page)
+        self.assertIn('icon-tabler-stack-plus', page)
+        self.assertIn('aria-label="Looper-Pi waveform"', page)
         self.assertIn("Loop. Create. Perform.", page)
         self.assertIn('id="xrun-count"', page)
         self.assertIn('id="xrun-reset"', page)
@@ -666,7 +668,7 @@ class TransportWebTests(unittest.TestCase):
         icon_names = (
             "player-record",
             "player-play",
-            "copy-plus",
+            "stack-plus",
             "player-stop",
             "player-pause",
             "refresh",
@@ -701,6 +703,18 @@ class TransportWebTests(unittest.TestCase):
         self.assertNotIn("icon-tabler-", tap_button)
         self.assertNotIn("cdn.jsdelivr.net", page)
 
+    def test_custom_waveform_logo_is_local_and_reduced_motion_aware(self):
+        logo_path = (
+            Path(web.__file__).resolve().parent / "static" / "logo-waveform.svg"
+        )
+        root = ElementTree.parse(logo_path).getroot()
+
+        self.assertEqual(root.attrib.get("viewBox"), "0 0 72 48")
+        logo = logo_path.read_text(encoding="utf-8")
+        self.assertIn("looper-wave", logo)
+        self.assertIn("prefers-reduced-motion", logo)
+        self.assertIn("animation-delay", logo)
+
     def test_looper_track_commands_use_local_accessible_tabler_icons(self):
         page = web.render_page(
             {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
@@ -714,7 +728,7 @@ class TransportWebTests(unittest.TestCase):
         )
         self.assertEqual(page.count('class="track-command"'), 4)
         self.assertEqual(page.count('class="track-sync"'), 4)
-        for name in ("player-record", "copy-plus", "refresh"):
+        for name in ("player-record", "stack-plus", "refresh"):
             with self.subTest(icon=name):
                 expected_count = 5 if name == "refresh" else 4
                 self.assertEqual(

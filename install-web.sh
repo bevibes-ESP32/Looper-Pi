@@ -8,7 +8,7 @@ readonly UNIT_DIR=".config/systemd/user"
 readonly -a TABLER_ICONS=(
     player-record
     player-play
-    copy-plus
+    stack-plus
     player-stop
     player-pause
     refresh

@@ -658,6 +658,25 @@ def audio_service_is_active() -> bool:
     raise WebConfigurationError(f"État du service audio indéterminé : {detail}")
 
 
+def jack_server_is_connected() -> bool:
+    try:
+        if not audio_service_is_active():
+            return False
+        result = subprocess.run(
+            ["jack_lsp"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired, WebConfigurationError):
+        return False
+    if result.returncode != 0:
+        return False
+    ports = set(result.stdout.splitlines())
+    return REQUIRED_JACK_STEREO_PORTS.issubset(ports)
+
+
 def require_transport_stopped(audio_active: bool) -> None:
     try:
         status = request_transport("status")
@@ -1360,6 +1379,7 @@ def sample_rate_detection_script(
     const xrunJournalCount = document.getElementById("xrun-journal-count");
     const xrunReset = document.getElementById("xrun-reset");
     const jackStatus = document.getElementById("jack-status");
+    const jackServerStatus = document.getElementById("jack-server-status");
     const jackActionStatus = document.getElementById("jack-action-status");
     const jackRestart = document.getElementById("jack-restart");
     const csrfToken = __CSRF_TOKEN__;
@@ -1436,11 +1456,13 @@ def sample_rate_detection_script(
             });
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "Le redémarrage de JACK a échoué.");
-            jackStatus.textContent = "active";
+            jackStatus.textContent = "actif";
+            jackServerStatus.textContent = "Connecté";
             jackActionStatus.className = "success";
             jackActionStatus.textContent = "JACK a redémarré et ses ports audio sont disponibles.";
         } catch (error) {
-            jackStatus.textContent = "erreur";
+            jackStatus.textContent = "indisponible";
+            jackServerStatus.textContent = "Indisponible";
             jackActionStatus.className = "error";
             jackActionStatus.textContent = error.message;
         } finally {
@@ -2722,11 +2744,11 @@ def render_page(
             text=True,
             timeout=5,
         )
-        service_status = status_result.stdout.strip() or "indisponible"
-        if status_result.returncode not in (0, 3):
-            service_status = status_result.stderr.strip() or service_status
+        service_status = "actif" if status_result.returncode == 0 else "indisponible"
     except (OSError, subprocess.TimeoutExpired) as exc:
-        service_status = f"indisponible: {exc}"
+        service_status = "indisponible"
+
+    jack_server_status = "Connecté" if jack_server_is_connected() else "Indisponible"
 
     message_html = f'<p class="success">{html.escape(message)}</p>' if message else ""
     error_html = f'<pre class="error">{html.escape(error)}</pre>' if error else ""
@@ -2810,7 +2832,8 @@ def render_page(
     status_markup = f"""<div class="status-strip" aria-label="\u00c9tat des services">
 <section class="jack-status-card" aria-label="\u00c9tat du moteur audio">
 <span class="service-status">Audio : <strong id="jack-status">{html.escape(service_status)}</strong></span>
-<span class="transport-status">JACK : <strong id="transport-state" class="transport-state" aria-live="polite">Connecting...</strong></span>
+<span class="transport-status">Transport : <strong id="transport-state" class="transport-state" aria-live="polite">Connexion…</strong></span>
+<span class="jack-server-status">JACK : <strong id="jack-server-status">{html.escape(jack_server_status)}</strong></span>
 <button id="jack-restart" type="button">Red\u00e9marrer JACK</button>
 </section>
 <section class="xrun-details" aria-label="Notifications XRUN" aria-live="polite">

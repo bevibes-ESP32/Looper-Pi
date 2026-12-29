@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 48" role="img" aria-label="Looper-Pi waveform">
+  <defs>
+    <linearGradient id="wave" x1="0" y1="0" x2="72" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a828f3"/>
+      <stop offset=".38" stop-color="#d53cff"/>
+      <stop offset=".68" stop-color="#4ea9fa"/>
+      <stop offset="1" stop-color="#3feff8"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#wave)" filter="drop-shadow(0 0 3px rgba(168,40,243,.65))">
+    <rect class="bar bar-1" x="8" y="21" width="3" height="6" rx="1.5"/>
+    <rect class="bar bar-2" x="13" y="14" width="3" height="20" rx="1.5"/>
+    <rect class="bar bar-3" x="18" y="7" width="3" height="34" rx="1.5"/>
+    <rect class="bar bar-4" x="23" y="16" width="3" height="16" rx="1.5"/>
+    <rect class="bar bar-5" x="28" y="3" width="3" height="42" rx="1.5"/>
+    <rect class="bar bar-6" x="33" y="12" width="3" height="24" rx="1.5"/>
+    <rect class="bar bar-7" x="38" y="18" width="3" height="12" rx="1.5"/>
+    <rect class="bar bar-8" x="43" y="10" width="3" height="28" rx="1.5"/>
+    <rect class="bar bar-9" x="48" y="18" width="3" height="12" rx="1.5"/>
+  </g>
+  <g fill="#d77af0">
+    <circle cx="3" cy="24" r="1.2"/>
+    <circle cx="57" cy="24" r="1.1"/>
+  </g>
+  <g stroke="#65e7ff" stroke-width="1.4" stroke-linecap="round" opacity=".85">
+    <path d="M62 20v8"/>
+    <path d="M66 23v2"/>
+  </g>
+  <style>
+    .bar { transform-box: fill-box; transform-origin: center; animation: looper-wave 1.45s ease-in-out infinite alternate; }
+    .bar-1 { animation-duration: 1.12s; animation-delay: -.31s; }
+    .bar-2 { animation-duration: 1.63s; animation-delay: -.74s; }
+    .bar-3 { animation-duration: 1.27s; animation-delay: -.18s; }
+    .bar-4 { animation-duration: 1.82s; animation-delay: -.96s; }
+    .bar-5 { animation-duration: 1.36s; animation-delay: -.52s; }
+    .bar-6 { animation-duration: 1.71s; animation-delay: -.11s; }
+    .bar-7 { animation-duration: 1.09s; animation-delay: -.67s; }
+    .bar-8 { animation-duration: 1.55s; animation-delay: -.83s; }
+    .bar-9 { animation-duration: 1.24s; animation-delay: -.43s; }
+    @keyframes looper-wave {
+      from { transform: scaleY(.72); }
+      to { transform: scaleY(1.18); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bar { animation: none; }
+    }
+  </style>
+</svg>
