@@ -5,7 +5,7 @@ from pathlib import Path
 from random import sample
 
 
-PAGES = ("looper", "drummer", "songs", "setup")
+PAGES = ("looper", "drummer", "setup")
 TRACK_COLOR_CLASSES = (
     "track-tone--petrol",
     "track-tone--sage",
@@ -17,7 +17,6 @@ TRACK_COLOR_CLASSES = (
 PAGE_LABELS = {
     "looper": "LOOPER",
     "drummer": "DRUMMER",
-    "songs": "SONGS",
     "setup": "SETUP",
 }
 TABLER_ICON_FILES = {
@@ -29,7 +28,8 @@ TABLER_ICON_FILES = {
     "volume": "volume-2.svg",
     "record": "player-record.svg",
     "overdub": "stack-plus.svg",
-    "sync": "refresh.svg",
+    "sync": "arrows-left-right-bars.svg",
+    "refresh": "refresh.svg",
 }
 
 
@@ -81,10 +81,6 @@ def _page_placeholders() -> str:
         "drummer": (
             "Batterie par sections",
             "Le module Drummer sera ajouté après validation de l’interface MIDI d’Hydrogen.",
-        ),
-        "songs": (
-            "Morceaux et structures",
-            "L’éditeur de morceaux et de structures n’est pas encore disponible.",
         ),
     }
     sections = []
@@ -142,7 +138,9 @@ def _page_placeholders() -> str:
                 '<div class="looper-board" aria-label="Présentation de quatre pistes">'
                 '<button class="single-multi" type="button" disabled '
                 'aria-label="Mode SINGLE / MULTI indisponible">'
-                '<span>SINGLE / MULTI</span></button>'
+                '<span class="single-multi-label"><span>SINGLE</span>'
+                '<span class="single-multi-divider" aria-hidden="true"></span>'
+                '<span>MULTI</span></span></button>'
                 f'{"".join(track_rows)}'
                 "</div></article></section>"
             )

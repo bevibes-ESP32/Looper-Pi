@@ -594,6 +594,8 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('id="transport-beat"', page)
         self.assertIn('value="120"', page)
         self.assertIn('<option value="4/4" selected>4/4</option>', page)
+        self.assertNotIn("<h2>TEMPO</h2>", page)
+        self.assertNotIn("<h2>POSITION / MÉTRONOME</h2>", page)
         self.assertIn('id="transport-timeline"', page)
         self.assertIn('id="metronome-toggle"', page)
         self.assertIn('id="metronome-status" class="visually-hidden"', page)
@@ -603,7 +605,18 @@ class TransportWebTests(unittest.TestCase):
             page,
         )
         self.assertIn('id="metronome-volume-value"', page)
+        control_stack = page.index('<div class="metronome-control-stack">')
+        metronome_toggle = page.index('id="metronome-toggle"', control_stack)
         settings_group = page.index('<details class="metronome-settings">')
+        self.assertLess(control_stack, metronome_toggle)
+        self.assertLess(metronome_toggle, settings_group)
+        settings_summary = page.split(
+            '<summary aria-label="Réglages du métronome"', 1
+        )[1].split("</summary>", 1)[0]
+        self.assertEqual(settings_summary.count("<i></i>"), 3)
+        self.assertNotIn("icon-tabler-", settings_summary)
+        for meter in web.SUPPORTED_METERS:
+            self.assertIn(f'<option value="{meter}"', page)
         sound_menu = page.index('<select id="metronome-sound"')
         volume_control = page.index('<div class="metronome-volume">')
         self.assertLess(settings_group, sound_menu)
@@ -672,6 +685,7 @@ class TransportWebTests(unittest.TestCase):
             "player-stop",
             "player-pause",
             "refresh",
+            "arrows-left-right-bars",
             "hand-click",
             "metronome",
             "music",
@@ -688,6 +702,8 @@ class TransportWebTests(unittest.TestCase):
             "player-stop",
             "metronome",
             "volume-off",
+            "refresh",
+            "arrows-left-right-bars",
         ):
             self.assertIn(f"icon-tabler-{name}", page)
         self.assertNotIn("icon-tabler-hand-click", page)
@@ -728,12 +744,14 @@ class TransportWebTests(unittest.TestCase):
         )
         self.assertEqual(page.count('class="track-command"'), 4)
         self.assertEqual(page.count('class="track-sync"'), 4)
-        for name in ("player-record", "stack-plus", "refresh"):
+        self.assertIn('aria-label="Mode SINGLE / MULTI indisponible"', page)
+        self.assertIn('class="single-multi-divider"', page)
+        for name in ("player-record", "stack-plus", "arrows-left-right-bars"):
             with self.subTest(icon=name):
-                expected_count = 5 if name == "refresh" else 4
                 self.assertEqual(
-                    page.count(f"icon-tabler-{name}"), expected_count
+                    page.count(f"icon-tabler-{name}"), 4
                 )
+        self.assertEqual(page.count("icon-tabler-refresh"), 1)
         self.assertEqual(
             page.count('aria-label="REC / PLAY / OVERDUB indisponibles"'), 4
         )
@@ -748,9 +766,12 @@ class TransportWebTests(unittest.TestCase):
             "token",
         )
 
-        for page_name in ("looper", "drummer", "songs", "setup"):
+        for page_name in ("looper", "drummer", "setup"):
             self.assertIn(f'href="#{page_name}"', page)
             self.assertIn(f'data-page-view="{page_name}"', page)
+        self.assertNotIn("SONGS", page)
+        self.assertNotIn('href="#songs"', page)
+        self.assertNotIn('data-page-view="songs"', page)
         setup = page.split('data-page-view="setup"', 1)[1].split("</section>", 1)[0]
         self.assertIn('id="audio-settings-form"', setup)
         self.assertIn('id="audio-settings-status"', setup)
@@ -763,7 +784,7 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('id="xrun-count"', page)
         self.assertIn('id="jack-status"', page)
         self.assertIn('aria-label="Notifications"', page)
-        self.assertIn("n’est pas encore disponible", page)
+        self.assertIn("Le module Drummer sera ajouté", page)
         self.assertEqual(page.count('id="transport-play"'), 1)
         self.assertEqual(page.count('id="transport-timeline"'), 1)
 

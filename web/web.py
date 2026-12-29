@@ -2762,7 +2762,6 @@ def render_page(
 
     shared_markup = f"""<section class="transport-panel" aria-label="Bandeau de transport JACK">
 <div class="transport-zone transport-zone--tempo">
-<h2>TEMPO</h2>
 <div class="tempo-controls">
 <div class="tempo-display">
 <label class="visually-hidden" for="transport-tempo">Tempo en BPM</label>
@@ -2789,7 +2788,6 @@ def render_page(
 </div>
 </div>
 <div class="transport-zone transport-zone--position">
-<h2>POSITION / MÉTRONOME</h2>
 <div class="position-controls">
 <div class="transport-position" role="group" aria-label="Position musicale">
 <span>BAR</span><strong id="transport-bar">001</strong>
@@ -2797,12 +2795,13 @@ def render_page(
 <span>BEAT</span><strong id="transport-beat">01</strong>
 </div>
 <div class="metronome-controls">
+<div class="metronome-control-stack">
 <button id="metronome-toggle" type="button" aria-label="Activer le métronome" aria-pressed="false" disabled>
 <span class="metronome-icon">{tabler_icon("metronome")}</span>
 </button>
 <details class="metronome-settings">
 <summary aria-label="Réglages du métronome" title="Réglages du métronome">
-{tabler_icon("volume")}
+<span class="metronome-settings-dots" aria-hidden="true"><i></i><i></i><i></i></span>
 </summary>
 <div class="metronome-settings-panel">
 <select id="metronome-sound" aria-label="Son du métronome" disabled>
@@ -2815,6 +2814,7 @@ def render_page(
 </div>
 </div>
  </details>
+</div>
 <small id="metronome-status" class="visually-hidden" aria-live="polite">Connexion…</small>
 </div>
 <div id="transport-timeline" class="transport-timeline" role="img" aria-label="Progression de la mesure">
@@ -2825,7 +2825,7 @@ def render_page(
     xrun_markup = f"""<section class="xrun-counter" aria-label="Compteur XRUN JACK" aria-live="polite">
 <strong>XRUNs : <span id="xrun-count">--</span></strong>
     <button id="xrun-reset" type="button" disabled aria-label="R\u00e9initialiser le compteur XRUN" title="R\u00e9initialiser le compteur XRUN">
-{tabler_icon("sync")}
+{tabler_icon("refresh")}
 </button>
 </section>
 """

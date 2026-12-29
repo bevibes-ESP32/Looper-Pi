@@ -17,6 +17,7 @@ readonly -a TABLER_ICONS=(
     music
     volume-2
     volume-off
+    arrows-left-right-bars
 )
 TEMP_DIR=""
 
