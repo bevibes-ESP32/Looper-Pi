@@ -89,16 +89,16 @@ def _page_placeholders() -> str:
             track_rows = []
             for number, color_class in enumerate(sample(TRACK_COLOR_CLASSES, 4), 1):
                 track_rows.append(
-                    f"""<article class="track-row {color_class}" aria-label="Piste {number}">
+                    f"""<article class="track-row {color_class}" data-loop-index="{number - 1}" data-loop-state="unavailable" aria-label="Piste {number}">
 <div class="track-identity">
 <span class="track-number" aria-hidden="true">{number}</span>
 </div>
 <div class="track-controls" role="group" aria-label="Commandes">
 <div class="track-primary-actions">
-<button class="track-command track-command--primary" type="button" disabled aria-label="REC / PLAY / OVERDUB indisponibles">
+<button class="track-command track-command--primary" data-track-button="primary" type="button" disabled aria-label="REC / PLAY / OVERDUB indisponibles">
 <span class="track-command-icons" aria-hidden="true">{tabler_icon("record")}{tabler_icon("play")}{tabler_icon("overdub")}</span>
 </button>
-<button class="track-command" type="button" disabled aria-label="STOP / MUTE indisponibles">
+<button class="track-command" data-track-button="secondary" type="button" disabled aria-label="STOP / MUTE indisponibles">
 <span class="track-command-icons" aria-hidden="true">{tabler_icon("stop")}{tabler_icon("muted")}</span>
 </button>
 </div>
@@ -136,7 +136,7 @@ def _page_placeholders() -> str:
                 f'<section class="page-view page-view--looper" data-page-view="looper">'
                 '<article class="module-card module-card--looper">'
                 '<div class="looper-board" aria-label="Présentation de quatre pistes">'
-                '<button class="single-multi" type="button" disabled '
+                '<button class="single-multi" id="single-multi" type="button" disabled '
                 'aria-label="Mode SINGLE / MULTI indisponible">'
                 '<span class="single-multi-label"><span>SINGLE</span>'
                 '<span class="single-multi-divider" aria-hidden="true"></span>'

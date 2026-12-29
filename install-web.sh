@@ -189,14 +189,20 @@ main() {
     download "audio/audio_settings.py" "$TEMP_DIR/audio_settings.py"
     download "audio/transport_client.py" "$TEMP_DIR/transport_client.py"
     download "audio/transport_protocol.py" "$TEMP_DIR/transport_protocol.py"
+    download "audio/looper_controller.py" "$TEMP_DIR/looper_controller.py"
+    download "audio/sooperlooper_client.py" "$TEMP_DIR/sooperlooper_client.py"
     download "audio/metronome.py" "$TEMP_DIR/metronome.py"
     download "systemd/looper-pi-web.service" "$TEMP_DIR/looper-pi-web.service.template"
     [[ -s "$TEMP_DIR/web.py" && -s "$TEMP_DIR/ui.py" &&
         -s "$TEMP_DIR/app.css" && -s "$TEMP_DIR/audio_settings.py" &&
         -s "$TEMP_DIR/transport_client.py" && -s "$TEMP_DIR/transport_protocol.py" &&
+        -s "$TEMP_DIR/looper_controller.py" &&
+        -s "$TEMP_DIR/sooperlooper_client.py" &&
         -s "$TEMP_DIR/metronome.py" && -s "$TEMP_DIR/logo-waveform.svg" ]] ||
         fail "One or more downloaded web runtime files are empty."
-    python3 -m py_compile "$TEMP_DIR/web.py" "$TEMP_DIR/ui.py" "$TEMP_DIR/metronome.py" ||
+    python3 -m py_compile \
+        "$TEMP_DIR/web.py" "$TEMP_DIR/ui.py" "$TEMP_DIR/looper_controller.py" \
+        "$TEMP_DIR/sooperlooper_client.py" "$TEMP_DIR/metronome.py" ||
         fail "The downloaded web runtime did not pass syntax validation."
     as_root install -d -o "$user" -g "$user_group" -m 0755 \
         "$app_dir" "$app_dir/web" "$app_dir/web/static" \
@@ -214,6 +220,8 @@ main() {
     install -m 0644 "$TEMP_DIR/audio_settings.py" "$app_dir/audio/audio_settings.py"
     install -m 0644 "$TEMP_DIR/transport_client.py" "$app_dir/audio/transport_client.py"
     install -m 0644 "$TEMP_DIR/transport_protocol.py" "$app_dir/audio/transport_protocol.py"
+    install -m 0644 "$TEMP_DIR/looper_controller.py" "$app_dir/audio/looper_controller.py"
+    install -m 0644 "$TEMP_DIR/sooperlooper_client.py" "$app_dir/audio/sooperlooper_client.py"
     install -m 0644 "$TEMP_DIR/metronome.py" "$app_dir/audio/metronome.py"
     as_root loginctl enable-linger "$user"
     remove_old_user_service "$unit_dir/looper-pi-web.service"

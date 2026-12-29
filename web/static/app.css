@@ -956,6 +956,11 @@ a {
     box-shadow: 0 0 5px #4ea9fa66;
 }
 
+.single-multi-label > span.is-current {
+    color: #fff;
+    text-shadow: 0 0 7px var(--hardware-cyan);
+}
+
 /* Track identity and row layout */
 .track-row {
     --track-color: var(--track-blue);
@@ -1032,6 +1037,9 @@ a {
         inset 0 0 0 1px var(--hardware-highlight-subtle),
         0 0 7px var(--track-color),
         0 2px 4px var(--hardware-shadow);
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 .track-command--primary {
@@ -1076,6 +1084,44 @@ a {
     border-radius: 50%;
     background: #3b434c;
     box-shadow: inset 0 0 0 2px #202a38;
+}
+
+.track-led--playing {
+    background: #c7ccd2;
+    box-shadow: 0 0 7px #e5e8ecaa, inset 0 0 0 2px #707883;
+}
+
+.track-led--recording {
+    background: #f2f3f5;
+    box-shadow: 0 0 9px #f2f3f5cc, inset 0 0 0 2px #858b93;
+    animation: track-led-pulse .8s ease-in-out infinite alternate;
+}
+
+.track-led--overdubbing {
+    background: #e4e7eb;
+    box-shadow: 0 0 8px #e4e7ebbb, inset 0 0 0 2px #777e87;
+    animation: track-led-pulse .4s ease-in-out infinite alternate;
+}
+
+.track-led--muted {
+    background: #8b929b;
+    box-shadow: 0 0 3px #b7bdc588, inset 0 0 0 2px #454c55;
+}
+
+.track-led--pending {
+    background: #d4d8dd;
+    box-shadow: 0 0 7px #d4d8ddaa, inset 0 0 0 2px #717983;
+    animation: track-led-pulse 1s ease-in-out infinite alternate;
+}
+
+.track-led--paused {
+    background: #7a818a;
+    box-shadow: inset 0 0 0 2px #454c55;
+}
+
+@keyframes track-led-pulse {
+    from { opacity: .4; }
+    to { opacity: 1; }
 }
 
 .track-sync {
@@ -1726,5 +1772,6 @@ input[type="range"] {
     *::after {
         scroll-behavior: auto !important;
         transition-duration: .01ms !important;
+        animation: none !important;
     }
 }

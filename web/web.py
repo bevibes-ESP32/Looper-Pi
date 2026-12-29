@@ -47,6 +47,12 @@ from transport_protocol import (
     validate_tempo,
 )
 from metronome import DEFAULT_SOUND, SOUND_KITS
+from looper_controller import (
+    LooperActionConflict,
+    LooperControlError,
+    LooperController,
+)
+from sooperlooper_client import SooperLooperError
 from ui import render_app_shell, tabler_icon
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
@@ -56,6 +62,10 @@ JACK_READY_POLL_INTERVAL = 0.25
 SAMPLE_RATE_CACHE_TTL = 300.0
 AUDIO_APPLY_DEBOUNCE_SECONDS = 0.5
 AUDIO_OPERATION_LOCK = threading.RLock()
+LOOPER_CONTROLLER = LooperController(
+    transport_request=request_transport,
+    transport_lock=AUDIO_OPERATION_LOCK,
+)
 SAMPLE_RATE_CACHE: dict[
     tuple[str, str, int, int],
     tuple[float, dict[str, tuple[int, ...]]],
@@ -2363,12 +2373,19 @@ def transport_control_script(csrf_token: str) -> str:
                 meterInput.value = result.pending?.meter ?? result.meter;
             }
             if (result.pending) {
-                message.className = "warning";
-                message.textContent =
-                    `Changement prévu au début de la mesure ${result.pending.target_bar}.`;
-            } else if (message.className !== "error") {
+                if (message.dataset.owner !== "looper") {
+                    message.dataset.owner = "transport";
+                    message.className = "warning";
+                    message.textContent =
+                        `Changement prévu au début de la mesure ${result.pending.target_bar}.`;
+                }
+            } else if (
+                message.dataset.owner === "transport" &&
+                message.className !== "error"
+            ) {
                 message.className = "";
                 message.textContent = "";
+                delete message.dataset.owner;
             }
             nextDelay = result.running ? 100 : 1000;
         } catch (error) {
@@ -2384,12 +2401,18 @@ def transport_control_script(csrf_token: str) -> str:
 
             if (isTransient) {
                 stateLabel.textContent = "Connexion…";
-                message.className = "warning";
-                message.textContent = "Connexion au moteur audio en cours. Nouvelle tentative automatique…";
+                if (message.dataset.owner !== "looper") {
+                    message.dataset.owner = "transport";
+                    message.className = "warning";
+                    message.textContent = "Connexion au moteur audio en cours. Nouvelle tentative automatique…";
+                }
             } else {
                 stateLabel.textContent = "Indisponible";
-                message.className = "error";
-                message.textContent = errorText;
+                if (message.dataset.owner !== "looper") {
+                    message.dataset.owner = "transport";
+                    message.className = "error";
+                    message.textContent = errorText;
+                }
             }
 
             barLabel.textContent = "—";
@@ -2408,6 +2431,7 @@ def transport_control_script(csrf_token: str) -> str:
     async function sendCommand(path, values = {}) {
         playButton.disabled = true;
         stopButton.disabled = true;
+        message.dataset.owner = "transport";
         message.className = "warning";
         message.textContent = "Commande transport en cours…";
         try {
@@ -2419,10 +2443,12 @@ def transport_control_script(csrf_token: str) -> str:
             });
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "Commande transport impossible.");
+            message.dataset.owner = "transport";
             message.className = "success";
             message.textContent = result.message || "Commande appliquée.";
             await updateStatus();
         } catch (error) {
+            message.dataset.owner = "transport";
             message.className = "error";
             message.textContent = error.message;
         } finally {
@@ -2606,6 +2632,364 @@ def transport_control_script(csrf_token: str) -> str:
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
             stopTimelineAnimation();
+        } else {
+            updateStatus();
+        }
+    });
+    updateStatus();
+})();
+</script>"""
+    return script.replace("__CSRF_TOKEN__", json.dumps(csrf_token)).replace(
+        "<script>", f'<script nonce="{html.escape(csrf_token, quote=True)}">'
+    )
+
+
+def looper_control_script(csrf_token: str) -> str:
+    script = """<script>
+(() => {
+    const csrfToken = __CSRF_TOKEN__;
+    const message = document.getElementById("transport-message");
+    const modeButton = document.getElementById("single-multi");
+    const rows = Array.from(document.querySelectorAll("[data-loop-index]"));
+    const gestures = new WeakMap();
+    const busyTracks = new Set();
+    const longPressMilliseconds = 650;
+    const statusIntervalMilliseconds = 400;
+    let polling = false;
+    let timer = 0;
+    let available = false;
+    let modeBusy = false;
+    let suppressNextClick = false;
+
+    const stateLabels = {
+        "-1": "État inconnu",
+        "0": "Vide",
+        "1": "Attente de démarrage",
+        "2": "Enregistrement",
+        "3": "Arrêt quantifié en attente",
+        "4": "Lecture",
+        "5": "Overdub",
+        "6": "Multiplication",
+        "7": "Insertion",
+        "8": "Remplacement",
+        "9": "Délai",
+        "10": "Muette",
+        "11": "Scratch",
+        "12": "One-shot",
+        "13": "Substitution",
+        "14": "Pause",
+        "20": "Vide"
+    };
+
+    function setMessage(text, className, owner = "looper") {
+        message.dataset.owner = owner;
+        message.className = className;
+        message.textContent = text;
+    }
+
+    function clearOwnedMessage() {
+        if (
+            message.dataset.owner === "looper-status" &&
+            message.className === "error"
+        ) {
+            message.className = "";
+            message.textContent = "";
+            delete message.dataset.owner;
+        }
+    }
+
+    function loopStateLabel(track) {
+        if (track.transition_pending) {
+            if (track.state === 1) return "REC en attente";
+            if (track.state === 3) return "Fin en attente";
+            const target = stateLabels[String(track.next_state)] ||
+                track.next_state_name || "transition";
+            return `${target} en attente`;
+        }
+        if (track.state === 20 && Number(track.loop_len) <= 0) return "Vide";
+        return stateLabels[String(track.state)] || track.state_name || "État inconnu";
+    }
+
+    function renderTrack(track) {
+        const row = rows.find(item => Number(item.dataset.loopIndex) === track.index);
+        if (!row) return;
+        const label = loopStateLabel(track);
+        const isPending = Boolean(track.transition_pending);
+        const length = Number(track.loop_len);
+        const position = Number(track.loop_pos);
+        const hasLength = Number.isFinite(length) && length > 0;
+        const led = row.querySelector(".track-led");
+        const primary = row.querySelector('[data-track-button="primary"]');
+        const secondary = row.querySelector('[data-track-button="secondary"]');
+        const lengthOutput = row.querySelector(".track-length");
+        const timelineFill = row.querySelector(".track-timeline-fill");
+        const visualState = isPending
+            ? "pending"
+            : track.state === 2
+                ? "recording"
+                : track.state === 5
+                    ? "overdubbing"
+                    : track.state === 4
+                        ? "playing"
+                        : track.state === 10 || (track.state === 20 && hasLength)
+                            ? "muted"
+                            : track.state === 14
+                                ? "paused"
+                                : track.state === 0 || (track.state === 20 && !hasLength)
+                                    ? "empty"
+                                    : "unknown";
+
+        row.dataset.loopState = visualState;
+        row.setAttribute("aria-label", `Piste ${track.index + 1} : ${label}`);
+        led.className = `track-led track-led--${visualState}`;
+        led.setAttribute("aria-label", `Piste ${track.index + 1} : ${label}`);
+        led.title = label;
+        lengthOutput.textContent = hasLength ? `${length.toFixed(1)} s` : "—";
+        lengthOutput.setAttribute(
+            "aria-label",
+            hasLength
+                ? `Longueur de boucle ${length.toFixed(1)} secondes`
+                : "Aucune longueur de boucle active"
+        );
+        const progress = hasLength && Number.isFinite(position)
+            ? Math.max(0, Math.min(1, position / length))
+            : 0;
+        timelineFill.style.width = `${progress * 100}%`;
+        row.querySelector(".track-timeline-block").setAttribute(
+            "aria-label",
+            `Progression de piste ${track.index + 1} : ${label}`
+        );
+
+        const unavailableLabel =
+            "SooperLooper indisponible; commandes de piste désactivées.";
+        primary.disabled = !available || busyTracks.has(track.index) || isPending;
+        secondary.disabled = !available || busyTracks.has(track.index) || isPending;
+        primary.setAttribute(
+            "aria-label",
+            available
+                ? `Piste ${track.index + 1}. Appui court REC, PLAY ou OVERDUB selon l’état; appui long UNDO/REDO en alternance locale, disponibilité non vérifiée.`
+                : unavailableLabel
+        );
+        secondary.setAttribute(
+            "aria-label",
+            available
+                ? `Piste ${track.index + 1}. Appui court STOP/MUTE; appui long CLEAR avec la commande native UNDO ALL, réversible par REDO.`
+                : unavailableLabel
+        );
+        primary.title =
+            "Appui court : REC / PLAY / OVERDUB. Appui long : UNDO / REDO (disponibilité non exposée).";
+        secondary.title =
+            "Appui court : STOP / MUTE. Appui long : CLEAR via UNDO ALL; contenu récupérable par REDO.";
+    }
+
+    function renderStatus(result) {
+        if (
+            !result ||
+            result.available !== true ||
+            !Array.isArray(result.tracks) ||
+            result.tracks.length !== 4 ||
+            !["single", "multi"].includes(result.mode)
+        ) {
+            throw new Error("État SooperLooper incomplet ou invalide.");
+        }
+        available = true;
+        modeButton.disabled = modeBusy;
+        modeButton.dataset.mode = result.mode;
+        modeButton.classList.toggle("is-multi", result.mode === "multi");
+        modeButton.setAttribute("aria-pressed", String(result.mode === "multi"));
+        modeButton.setAttribute(
+            "aria-label",
+            result.mode === "single"
+                ? "Mode SINGLE actif; activer MULTI"
+                : "Mode MULTI actif; activer SINGLE"
+        );
+        modeButton.querySelectorAll(".single-multi-label > span:not(.single-multi-divider)")
+            .forEach(label => {
+                label.classList.toggle(
+                    "is-current",
+                    label.textContent.toLowerCase() === result.mode
+                );
+            });
+        result.tracks.forEach(renderTrack);
+        clearOwnedMessage();
+    }
+
+    function renderUnavailable(errorText) {
+        available = false;
+        modeButton.disabled = true;
+        modeButton.setAttribute("aria-label", "Mode SINGLE / MULTI indisponible");
+        modeButton.removeAttribute("aria-pressed");
+        rows.forEach(row => {
+            row.dataset.loopState = "unavailable";
+            const led = row.querySelector(".track-led");
+            led.className = "track-led track-led--unavailable";
+            led.setAttribute("aria-label", "État de piste indisponible");
+            led.title = "État de piste indisponible";
+            row.querySelector(".track-length").textContent = "—";
+            row.querySelector(".track-timeline-fill").style.width = "0%";
+            row.querySelectorAll("[data-track-button]").forEach(button => {
+                button.disabled = true;
+                button.setAttribute(
+                    "aria-label",
+                    `Piste ${Number(row.dataset.loopIndex) + 1} indisponible`
+                );
+            });
+        });
+        setMessage(errorText, "error", "looper-status");
+    }
+
+    async function updateStatus() {
+        if (polling || document.hidden) return;
+        polling = true;
+        let nextDelay = statusIntervalMilliseconds;
+        try {
+            const response = await fetch("/looper/status", {cache: "no-store"});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "SooperLooper indisponible.");
+            renderStatus(result);
+        } catch (error) {
+            nextDelay = 1000;
+            renderUnavailable(String(error.message || error));
+        } finally {
+            polling = false;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(updateStatus, nextDelay);
+        }
+    }
+
+    async function postForm(path, values) {
+        const body = new URLSearchParams({csrf_token: csrfToken, ...values});
+        const response = await fetch(path, {
+            method: "POST",
+            headers: {"Content-Type": "application/x-www-form-urlencoded"},
+            body
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Commande de piste impossible.");
+        return result;
+    }
+
+    async function sendAction(button, gesture) {
+        const row = button.closest("[data-loop-index]");
+        const index = Number(row.dataset.loopIndex);
+        if (!available || busyTracks.has(index)) return;
+        busyTracks.add(index);
+        button.disabled = true;
+        try {
+            const result = await postForm("/looper/action", {
+                track: String(index),
+                button: button.dataset.trackButton,
+                gesture
+            });
+            setMessage(result.message, "warning");
+            await updateStatus();
+        } catch (error) {
+            setMessage(String(error.message || error), "error", "looper-action");
+        } finally {
+            busyTracks.delete(index);
+            if (available) await updateStatus();
+        }
+    }
+
+    function beginGesture(button, pointerId = null) {
+        if (!available || button.disabled || gestures.has(button)) return false;
+        const gesture = {
+            pointerId,
+            startedAt: performance.now(),
+            longReached: false,
+            timer: window.setTimeout(() => {
+                gesture.longReached = true;
+            }, longPressMilliseconds)
+        };
+        gestures.set(button, gesture);
+        return true;
+    }
+
+    function cancelGesture(button) {
+        const gesture = gestures.get(button);
+        if (!gesture) return;
+        window.clearTimeout(gesture.timer);
+        gestures.delete(button);
+    }
+
+    function finishGesture(button) {
+        const gesture = gestures.get(button);
+        if (!gesture) return false;
+        window.clearTimeout(gesture.timer);
+        gestures.delete(button);
+        suppressNextClick = true;
+        window.setTimeout(() => {
+            suppressNextClick = false;
+        }, 0);
+        const elapsed = performance.now() - gesture.startedAt;
+        void sendAction(
+            button,
+            gesture.longReached || elapsed >= longPressMilliseconds ? "long" : "short"
+        );
+        return true;
+    }
+
+    for (const row of rows) {
+        for (const button of row.querySelectorAll("[data-track-button]")) {
+            button.addEventListener("pointerdown", event => {
+                if (event.pointerType === "mouse" && event.button !== 0) return;
+                if (beginGesture(button, event.pointerId)) {
+                    event.preventDefault();
+                    button.focus({preventScroll: true});
+                    button.setPointerCapture(event.pointerId);
+                }
+            });
+            button.addEventListener("pointerup", event => {
+                const gesture = gestures.get(button);
+                if (gesture && gesture.pointerId === event.pointerId) {
+                    event.preventDefault();
+                    finishGesture(button);
+                }
+            });
+            button.addEventListener("pointercancel", () => cancelGesture(button));
+            button.addEventListener("lostpointercapture", () => cancelGesture(button));
+            button.addEventListener("keydown", event => {
+                if (![" ", "Enter"].includes(event.key) || event.repeat) return;
+                if (beginGesture(button)) event.preventDefault();
+            });
+            button.addEventListener("keyup", event => {
+                if (![" ", "Enter"].includes(event.key)) return;
+                if (finishGesture(button)) event.preventDefault();
+            });
+            button.addEventListener("click", event => {
+                event.preventDefault();
+                if (suppressNextClick || event.detail !== 0) {
+                    suppressNextClick = false;
+                    return;
+                }
+                void sendAction(button, "short");
+            });
+            button.addEventListener("contextmenu", event => event.preventDefault());
+            button.addEventListener("blur", () => cancelGesture(button));
+        }
+    }
+
+    modeButton.addEventListener("click", async () => {
+        if (!available || modeBusy) return;
+        modeBusy = true;
+        modeButton.disabled = true;
+        const nextMode = modeButton.dataset.mode === "single" ? "multi" : "single";
+        try {
+            renderStatus(await postForm("/looper/mode", {mode: nextMode}));
+        } catch (error) {
+            setMessage(String(error.message || error), "error", "looper-action");
+        } finally {
+            modeBusy = false;
+            modeButton.disabled = !available;
+        }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+            window.clearTimeout(timer);
+            rows.forEach(row => {
+                row.querySelectorAll("[data-track-button]").forEach(cancelGesture);
+            });
         } else {
             updateStatus();
         }
@@ -2879,7 +3263,7 @@ Activer le monitoring direct.</label>
         capture_sources_by_card,
         available_sample_rates is not None,
         settings,
-    ) + transport_control_script(csrf_token)
+    ) + transport_control_script(csrf_token) + looper_control_script(csrf_token)
     return render_app_shell(
         csrf_token=csrf_token,
         initial_page=initial_page,
@@ -2969,6 +3353,12 @@ class AudioWebHandler(BaseHTTPRequestHandler):
             except TransportClientError as exc:
                 self.send_json(503, {"error": str(exc)})
             return
+        if path == "/looper/status":
+            try:
+                self.send_json(200, LOOPER_CONTROLLER.status())
+            except (LooperControlError, SooperLooperError) as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
         if path == "/xruns":
             with XRUN_STATUS_LOCK:
                 try:
@@ -3037,6 +3427,40 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path in {"/looper/action", "/looper/mode"}:
+            try:
+                form = self.read_secure_form()
+                expected_fields = (
+                    {"csrf_token", "track", "button", "gesture"}
+                    if path == "/looper/action"
+                    else {"csrf_token", "mode"}
+                )
+                if set(form) != expected_fields:
+                    raise WebConfigurationError(
+                        "La commande Looper contient des champs manquants ou inattendus."
+                    )
+                if path == "/looper/action":
+                    track_value = field(form, "track")
+                    if not re.fullmatch(r"[0-3]", track_value):
+                        raise WebConfigurationError("L’index de piste est invalide.")
+                    result = LOOPER_CONTROLLER.dispatch(
+                        int(track_value),
+                        field(form, "button"),
+                        field(form, "gesture"),
+                    )
+                else:
+                    result = LOOPER_CONTROLLER.set_mode(field(form, "mode"))
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            except LooperActionConflict as exc:
+                self.send_json(409, {"error": str(exc)})
+                return
+            except (LooperControlError, SooperLooperError) as exc:
+                self.send_json(503, {"error": str(exc)})
+                return
+            self.send_json(200, result)
+            return
         if path in {
             "/transport/play",
             "/transport/stop",

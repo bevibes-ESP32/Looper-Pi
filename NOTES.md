@@ -69,9 +69,21 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   pas le temps réel; l'absence de XRUN doit être mesurée sur le Pi aux buffers
   utilisés. L'interface et les commandes transport restent à valider sur
   matériel.
-- SooperLooper est installé par le module dédié; aucun runner Python,
-  aucun service SooperLooper ni aucun contrôle OSC n'est déployé par
-  l'interface web.
+- L'interface web contrôle quatre pistes d'un moteur SooperLooper existant
+  via OSC natif sur `127.0.0.1:9951`. Elle vérifie la version, le nombre de
+  pistes et les états retournés; si le moteur est absent ou incompatible,
+  elle désactive les boutons et affiche l'erreur. `install-looper.sh` installe
+  le binaire, mais ne lance ni ne gère un service SooperLooper.
+- Les appuis courts utilisent `record`, `overdub`, `mute_on` et `mute_off`.
+  Les appuis longs du bouton principal alternent `undo`/`redo` localement sans
+  prétendre connaître leur disponibilité; une source OSC externe peut
+  désynchroniser cette alternance. Le bouton secondaire long envoie `undo_all`,
+  commande réversible par REDO dans SooperLooper 1.7.8, et non un effacement
+  permanent.
+- Avant REC, l'interface valide le BBT et l'état JACK; elle appelle `play`
+  uniquement si le transport est arrêté et attend `rolling` avant d'envoyer
+  REC. SINGLE et MULTI utilisent les mêmes commandes et la même synchronisation;
+  seule la concurrence REC/OVERDUB diffère.
 - Hydrogen est installé, mais ses services, commandes MIDI du Drummer et sa
   synchronisation réelle au transport ne sont pas implémentés ni validés. Les
   ports et commandes MIDI Hydrogen doivent être vérifiés sur la cible avant
@@ -133,8 +145,8 @@ Les composants prévus sont :
    build adapte les callbacks OSC du moteur et des clients pour liblo 0.32+.
 5. `install-drummer.sh` : Hydrogen, `hydrogen-data`, `mido` et
    `python-rtmidi`; aucun mapping ni service Drummer n'est inventé.
-6. `install-web.sh` : configurateur audio et commandes transport sur le port
-   80, unité système non-root à capacité de bind
+6. `install-web.sh` : configurateur audio, commandes transport et commandes
+   OSC SooperLooper sur le port 80, unité système non-root à capacité de bind
    minimale et Avahi.
 
 Chaque module doit pouvoir être relancé sans dupliquer ou endommager une
@@ -150,8 +162,9 @@ syntaxe Bash), les met en cache et reprend après la dernière étape réussie.
 `--only install-audio.sh` permet d'exécuter
 uniquement cette étape sans marquer les étapes précédentes comme terminées.
 Le mode complet installe les paquets et le configurateur indiqués ci-dessus,
-mais ne signifie pas que les intégrations Hydrogen/SooperLooper ou
-loops/Drummer sont terminées.
+mais ne lance pas de moteur/service SooperLooper. Les contrôles OSC ne sont
+actifs que si un moteur compatible est déjà démarré; l'intégration et son
+comportement audio restent à valider sur le Raspberry Pi.
 
 L'option `--repair` retélécharge et valide tous les modules, réinitialise le
 point de reprise seulement après validation, puis relance chaque installateur

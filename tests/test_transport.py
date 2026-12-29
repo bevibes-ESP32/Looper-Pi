@@ -758,6 +758,24 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(page.count('aria-label="STOP / MUTE indisponibles"'), 4)
         self.assertNotIn(">REC / PLAY / OVERDUB</button>", page)
         self.assertNotIn(">STOP / MUTE</button>", page)
+        self.assertEqual(
+            page.count('data-track-button="primary" type="button"'), 4
+        )
+        self.assertEqual(
+            page.count('data-track-button="secondary" type="button"'), 4
+        )
+        self.assertEqual(page.count('data-loop-index="'), 4)
+        self.assertIn('id="single-multi"', page)
+        self.assertIn("longPressMilliseconds = 650", page)
+        self.assertIn('button.addEventListener("pointerup"', page)
+        self.assertIn('fetch("/looper/status"', page)
+        self.assertIn('message.dataset.owner === "looper-status"', page)
+        self.assertIn(
+            'setMessage(String(error.message || error), "error", "looper-action")',
+            page,
+        )
+        self.assertNotIn('"/down"', page)
+        self.assertNotIn('"/up"', page)
 
     def test_shared_shell_separates_pages_and_keeps_audio_settings_in_setup(self):
         page = web.render_page(
@@ -849,6 +867,63 @@ class TransportWebTests(unittest.TestCase):
                 self.assertEqual(json.load(response), result)
 
         request.assert_called_once_with("status")
+
+    def test_looper_status_and_controls_are_csrf_protected(self):
+        status_result = {
+            "available": True,
+            "mode": "single",
+            "tracks": [],
+        }
+        controller = mock.Mock()
+        controller.status.return_value = status_result
+        controller.dispatch.return_value = {
+            "ok": True,
+            "command": "record",
+            "message": "Commande envoyée.",
+        }
+        controller.set_mode.return_value = {**status_result, "mode": "multi"}
+
+        def post(path, values, token="valid-token"):
+            form = {"csrf_token": token, **values}
+            return Request(
+                f"{self.base_url}{path}",
+                data=urlencode(form).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Cookie": "looper_pi_csrf=valid-token",
+                },
+            )
+
+        with mock.patch.object(web, "LOOPER_CONTROLLER", controller):
+            with urlopen(f"{self.base_url}/looper/status", timeout=2) as response:
+                self.assertEqual(json.load(response), status_result)
+            with urlopen(
+                post(
+                    "/looper/action",
+                    {"track": "2", "button": "primary", "gesture": "short"},
+                ),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["command"], "record")
+            with urlopen(
+                post("/looper/mode", {"mode": "multi"}),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["mode"], "multi")
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    post(
+                        "/looper/action",
+                        {"track": "2", "button": "primary", "gesture": "short"},
+                        token="wrong-token",
+                    ),
+                    timeout=2,
+                )
+            self.assertEqual(raised.exception.code, 400)
+
+        controller.status.assert_called_once_with()
+        controller.dispatch.assert_called_once_with(2, "primary", "short")
+        controller.set_mode.assert_called_once_with("multi")
 
     def test_transport_buttons_dispatch_commands_and_report_unavailable(self):
         def post(path):

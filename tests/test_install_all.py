@@ -33,12 +33,29 @@ class WebInstallerRuntimeTests(unittest.TestCase):
                 'download "web/static/logo-waveform.svg" "$TEMP_DIR/logo-waveform.svg"',
                 'install -m 0644 "$TEMP_DIR/logo-waveform.svg" "$app_dir/web/static/logo-waveform.svg"',
             ),
+            (
+                'download "audio/looper_controller.py" "$TEMP_DIR/looper_controller.py"',
+                'install -m 0644 "$TEMP_DIR/looper_controller.py" "$app_dir/audio/looper_controller.py"',
+            ),
+            (
+                'download "audio/sooperlooper_client.py" "$TEMP_DIR/sooperlooper_client.py"',
+                'install -m 0644 "$TEMP_DIR/sooperlooper_client.py" "$app_dir/audio/sooperlooper_client.py"',
+            ),
         )
         for download_command, install_command in assets:
             with self.subTest(asset=download_command):
                 self.assertIn(download_command, installer)
                 self.assertIn(install_command, installer)
-        self.assertIn('"$TEMP_DIR/ui.py" "$TEMP_DIR/metronome.py"', installer)
+        self.assertIn(
+            '"$TEMP_DIR/web.py" "$TEMP_DIR/ui.py" "$TEMP_DIR/looper_controller.py"',
+            installer,
+        )
+        self.assertIn(
+            '"$TEMP_DIR/sooperlooper_client.py" "$TEMP_DIR/metronome.py"',
+            installer,
+        )
+        self.assertIn('"$TEMP_DIR/looper_controller.py"', installer)
+        self.assertIn('"$TEMP_DIR/sooperlooper_client.py"', installer)
 
 
 @unittest.skipUnless(

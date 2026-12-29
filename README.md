@@ -9,8 +9,9 @@ Hydrogen, MIDI Python et un configurateur audio web sur le réseau local.
 Les installateurs, les commandes de base du transport JACK et le configurateur
 audio sont implémentés. L'interface web présente une coquille commune avec les
 pages LOOPER, DRUMMER et SETUP; les réglages audio restent accessibles dans
-SETUP. LOOPER et DRUMMER sont actuellement des emplacements visuels sans
-commandes moteur. Aucun contrôle SooperLooper n'est déployé.
+SETUP. Les quatre pistes LOOPER sont reliées à SooperLooper 1.7.8 par OSC natif;
+DRUMMER reste un emplacement visuel sans commandes moteur. L'intégration des
+pistes attend encore une validation sur le Raspberry Pi et son interface audio.
 Les paquets disponibles sont vérifiés après installation et les scripts peuvent
 être relancés. **L'ensemble n'a pas encore été validé sur le Raspberry Pi ni
 avec l'interface audio réelle.** Le Drummer, ses services et mappings restent
@@ -74,8 +75,25 @@ distribution n'en fournit pas, l'installeur construit le paquet Debian
 SooperLooper 1.7.8 depuis ses sources épinglées et vérifiées par SHA-256, avec
 un seul job de compilation pour limiter la mémoire consommée. Le build adapte
 les callbacks OSC du moteur, de `slconsole` et de l'interface graphique à
-`liblo` 0.32+ (Trixie). Aucun runner Python ou contrôle SooperLooper n'est
-déployé par l'interface web.
+`liblo` 0.32+ (Trixie). L'interface web interroge un moteur existant sur
+`127.0.0.1:9951`, vérifie sa version et ses quatre pistes, puis lit ses états
+OSC avant d'envoyer une commande. Si le moteur est absent ou incompatible, les
+boutons sont désactivés et l'erreur est affichée. `install-looper.sh` installe
+le binaire mais ne lance ni ne gère son cycle de vie; aucun service SooperLooper
+n'est ajouté ou redémarré par cette intégration.
+
+Sur chaque piste, l'appui court du bouton principal sélectionne `record`,
+`overdub` ou `mute_off` d'après l'état OSC; son appui long alterne les requêtes
+natives `undo` et `redo`. Le bouton secondaire envoie `mute_on` en appui court
+et `undo_all` en appui long. Dans SooperLooper 1.7.8, `undo_all` est réversible
+par REDO et ne constitue pas un effacement permanent. L'OSC ne publie pas la
+disponibilité UNDO/REDO; l'alternance locale est indicative et peut diverger
+après une commande externe ou une opération native non observable. Les états
+visuels restent fondés sur les valeurs SooperLooper confirmées, avec les
+transitions quantifiées représentées comme en attente. Pour REC, l'application
+interroge le transport et attend un état rolling avec BBT avant d'envoyer la
+commande; elle n'appelle `play` qu'après confirmation d'un état arrêté. SINGLE
+et MULTI partagent cette logique; seul le nombre de pistes simultanées change.
 
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés
@@ -93,7 +111,7 @@ de dépendance :
 | `install-transport.sh` | Installe `jack_transport`, le maître timebase, le métronome et son service utilisateur |
 | `install-looper.sh` | Installe SooperLooper depuis APT ou compile le paquet Debian épinglé |
 | `install-drummer.sh` | Hydrogen, ses données, `mido` et `python-rtmidi` |
-| `install-web.sh` | Configurateur audio/transport sur le port 80, service système non-root et Avahi |
+| `install-web.sh` | Configurateur audio/transport et commandes OSC SooperLooper sur le port 80, service système non-root et Avahi |
 | `install-all.sh` | Téléchargement, validation, cache, reprise et orchestration |
 
 Sur le Raspberry Pi :
@@ -245,7 +263,7 @@ et le niveau est conservé dans `~/.config/looper-pi/transport.json`. Les ancien
 configurations sans ce champ utilisent 100 %.
 
 Le service transport démarre avec JACK audio et ne dépend ni d'Hydrogen ni de
-SooperLooper. Le service SooperLooper dépend uniquement de JACK audio; son
-arrêt ne commande pas le transport. Les contrôles OSC sont disponibles dans
-leur section dédiée et restent indépendants du transport. Les commandes du
-Drummer nécessitent toujours la validation des interfaces réelles sur le Pi.
+SooperLooper. Cette branche n'installe pas de service SooperLooper; si un
+mécanisme externe en lance un, il ne doit dépendre que de JACK audio et ne doit
+pas arrêter le transport lors de son arrêt. Les commandes du Drummer nécessitent
+toujours la validation des interfaces réelles sur le Pi.
