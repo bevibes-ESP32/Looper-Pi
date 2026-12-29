@@ -129,12 +129,6 @@ a {
     top: 0;
     margin-inline: -1rem;
     padding: .55rem 1rem .5rem;
-    border-bottom: 1px solid #ffffff1c;
-    background:
-        radial-gradient(ellipse at 29% 0, #393a9d55, transparent 33%),
-        radial-gradient(ellipse at 73% 0, #008f8052, transparent 36%),
-        linear-gradient(110deg, #15121bed, #111a2bed 48%, #101d24ed 76%, #181321ed);
-    backdrop-filter: blur(16px);
 }
 
 .app-topbar {
