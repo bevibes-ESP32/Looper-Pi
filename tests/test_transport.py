@@ -357,11 +357,35 @@ class TransportProtocolTests(unittest.TestCase):
 
         self.assertEqual(result["bar"], 2)
         self.assertEqual(result["subdivisions"], 8)
+        self.assertEqual(result["beat_type"], position.beat_type)
+        self.assertEqual(result["beats_per_minute"], position.beats_per_minute)
         self.assertAlmostEqual(result["progress"], 0.375)
         self.assertTrue(result["running"])
         self.assertEqual(result["xrun_count"], 0)
         self.assertIsNone(result["last_xrun_delay_us"])
         self.assertFalse(result["xrun_callback_available"])
+
+    def test_status_rejects_missing_bbt_fields_without_defaults(self):
+        position = make_position()
+        position.valid = 0
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = SimpleNamespace()
+        coordinator.transport_api = SimpleNamespace(
+            query=mock.Mock(return_value=(0, position))
+        )
+        coordinator.clock = transport_coordinator.TransportClock(
+            SimpleNamespace(POSITION_BBT=16),
+            transport_coordinator.TransportSettings.create(120, "4/4"),
+        )
+        coordinator.jack_module = SimpleNamespace(
+            POSITION_BBT=16, STOPPED=0, ROLLING=1, STARTING=3, NETSTARTING=4
+        )
+
+        with self.assertRaisesRegex(
+            transport_coordinator.TransportUnavailable,
+            "champs BBT requis",
+        ):
+            coordinator.status()
 
     def test_xrun_count_and_last_delay_are_read_coherently_from_another_thread(self):
         coordinator = transport_coordinator.TransportCoordinator()

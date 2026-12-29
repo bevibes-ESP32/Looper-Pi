@@ -553,6 +553,8 @@ class TransportCoordinator:
             "beat": beat,
             "tick": tick,
             "ticks_per_beat": ticks_per_beat,
+            "beat_type": float(position["beat_type"]),
+            "beats_per_minute": float(position["beats_per_minute"]),
             "progress": progress,
             "tempo": clock.active_settings.tempo,
             "meter": clock.active_settings.meter,
