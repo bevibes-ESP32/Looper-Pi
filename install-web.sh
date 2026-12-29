@@ -173,6 +173,7 @@ main() {
     download "web/web.py" "$TEMP_DIR/web.py"
     download "web/ui.py" "$TEMP_DIR/ui.py"
     download "web/static/app.css" "$TEMP_DIR/app.css"
+    download "web/static/logo-waveform.svg" "$TEMP_DIR/logo-waveform.svg"
     mkdir -p "$TEMP_DIR/tabler-icons"
     for icon in "${TABLER_ICONS[@]}"; do
         download \
@@ -192,7 +193,7 @@ main() {
     [[ -s "$TEMP_DIR/web.py" && -s "$TEMP_DIR/ui.py" &&
         -s "$TEMP_DIR/app.css" && -s "$TEMP_DIR/audio_settings.py" &&
         -s "$TEMP_DIR/transport_client.py" && -s "$TEMP_DIR/transport_protocol.py" &&
-        -s "$TEMP_DIR/metronome.py" ]] ||
+        -s "$TEMP_DIR/metronome.py" && -s "$TEMP_DIR/logo-waveform.svg" ]] ||
         fail "One or more downloaded web runtime files are empty."
     python3 -m py_compile "$TEMP_DIR/web.py" "$TEMP_DIR/ui.py" "$TEMP_DIR/metronome.py" ||
         fail "The downloaded web runtime did not pass syntax validation."
@@ -202,6 +203,7 @@ main() {
     install -m 0644 "$TEMP_DIR/web.py" "$app_dir/web/web.py"
     install -m 0644 "$TEMP_DIR/ui.py" "$app_dir/web/ui.py"
     install -m 0644 "$TEMP_DIR/app.css" "$app_dir/web/static/app.css"
+    install -m 0644 "$TEMP_DIR/logo-waveform.svg" "$app_dir/web/static/logo-waveform.svg"
     for icon in "${TABLER_ICONS[@]}"; do
         install -m 0644 "$TEMP_DIR/tabler-icons/$icon.svg" \
             "$app_dir/web/static/icons/tabler/$icon.svg"

@@ -29,6 +29,10 @@ class WebInstallerRuntimeTests(unittest.TestCase):
                 'download "web/static/app.css" "$TEMP_DIR/app.css"',
                 'install -m 0644 "$TEMP_DIR/app.css" "$app_dir/web/static/app.css"',
             ),
+            (
+                'download "web/static/logo-waveform.svg" "$TEMP_DIR/logo-waveform.svg"',
+                'install -m 0644 "$TEMP_DIR/logo-waveform.svg" "$app_dir/web/static/logo-waveform.svg"',
+            ),
         )
         for download_command, install_command in assets:
             with self.subTest(asset=download_command):
