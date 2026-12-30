@@ -20,6 +20,10 @@ class WebInstallerRuntimeTests(unittest.TestCase):
     def test_web_installer_deploys_renderer_and_stylesheet(self):
         installer = INSTALL_WEB.read_text(encoding="utf-8")
 
+        for icon_name in ("arrow-back-up", "arrow-forward-up", "eraser"):
+            with self.subTest(icon=icon_name):
+                self.assertIn(f"    {icon_name}\n", installer)
+
         assets = (
             (
                 'download "web/ui.py" "$TEMP_DIR/ui.py"',

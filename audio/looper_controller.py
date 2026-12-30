@@ -851,6 +851,20 @@ class LooperController:
             f"Action courte indisponible pour l’état SooperLooper {state_name}."
         )
 
+    @classmethod
+    def _primary_display_action(cls, loop: LoopStatus) -> str | None:
+        try:
+            command, reserve_target = cls._primary_short_action(loop)
+        except LooperActionConflict:
+            return None
+        return {
+            ("record", 2): "record",
+            ("record", 4): "play",
+            ("overdub", 5): "overdub",
+            ("overdub", 4): "play",
+            ("mute_off", 4): "unmute",
+        }.get((command, reserve_target))
+
     def _ensure_transport_rolling(self) -> None:
         timeout = 5.0
         interval = 0.1
@@ -947,6 +961,8 @@ class LooperController:
                 loop.next_state, f"unknown ({loop.next_state})"
             )
             track["transition_pending"] = self._is_transition_pending(loop)
+            track["primary_action"] = self._primary_display_action(loop)
+            track["next_history"] = self._next_history[loop.index]
             tracks.append(track)
         return {
             "available": True,

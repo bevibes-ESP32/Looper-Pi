@@ -28,6 +28,9 @@ TABLER_ICON_FILES = {
     "volume": "volume-2.svg",
     "record": "player-record.svg",
     "overdub": "stack-plus.svg",
+    "undo": "arrow-back-up.svg",
+    "redo": "arrow-forward-up.svg",
+    "clear": "eraser.svg",
     "sync": "arrows-left-right-bars.svg",
     "refresh": "refresh.svg",
 }
@@ -96,10 +99,22 @@ def _page_placeholders() -> str:
 <div class="track-controls" role="group" aria-label="Commandes">
 <div class="track-primary-actions">
 <button class="track-command track-command--primary" data-track-button="primary" type="button" disabled aria-label="REC / PLAY / OVERDUB indisponibles">
-<span class="track-command-icons" aria-hidden="true">{tabler_icon("record")}{tabler_icon("play")}{tabler_icon("overdub")}</span>
+<span class="track-command-icons" aria-hidden="true">
+<span class="track-command-icon" data-primary-icon="record">{tabler_icon("record")}</span>
+<span class="track-command-icon" data-primary-icon="play" hidden>{tabler_icon("play")}</span>
+<span class="track-command-icon" data-primary-icon="overdub" hidden>{tabler_icon("overdub")}</span>
+<span class="track-command-icon" data-primary-icon="unmute" hidden>{tabler_icon("volume")}</span>
+<span class="track-command-badge">
+<span data-history-icon="undo">{tabler_icon("undo")}</span>
+<span data-history-icon="redo" hidden>{tabler_icon("redo")}</span>
+</span>
+</span>
 </button>
 <button class="track-command" data-track-button="secondary" type="button" disabled aria-label="STOP / MUTE indisponibles">
-<span class="track-command-icons" aria-hidden="true">{tabler_icon("stop")}{tabler_icon("muted")}</span>
+<span class="track-command-icons" aria-hidden="true">
+<span class="track-command-icon">{tabler_icon("muted")}</span>
+<span class="track-command-badge">{tabler_icon("clear")}</span>
+</span>
 </button>
 </div>
 <div class="track-secondary-actions">

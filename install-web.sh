@@ -6,6 +6,9 @@ readonly SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/
 readonly APP_RELATIVE_DIR=".local/share/looper-pi"
 readonly UNIT_DIR=".config/systemd/user"
 readonly -a TABLER_ICONS=(
+    arrow-back-up
+    arrow-forward-up
+    eraser
     player-record
     player-play
     stack-plus

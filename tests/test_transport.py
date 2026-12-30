@@ -706,6 +706,9 @@ class TransportWebTests(unittest.TestCase):
             "player-record",
             "player-play",
             "stack-plus",
+            "arrow-back-up",
+            "arrow-forward-up",
+            "eraser",
             "player-stop",
             "player-pause",
             "refresh",
@@ -770,7 +773,14 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(page.count('class="track-sync"'), 4)
         self.assertIn('aria-label="Mode SINGLE / MULTI indisponible"', page)
         self.assertIn('class="single-multi-divider"', page)
-        for name in ("player-record", "stack-plus", "arrows-left-right-bars"):
+        for name in (
+            "player-record",
+            "stack-plus",
+            "arrow-back-up",
+            "arrow-forward-up",
+            "eraser",
+            "arrows-left-right-bars",
+        ):
             with self.subTest(icon=name):
                 self.assertEqual(
                     page.count(f"icon-tabler-{name}"), 4
@@ -787,6 +797,32 @@ class TransportWebTests(unittest.TestCase):
         )
         self.assertEqual(
             page.count('data-track-button="secondary" type="button"'), 4
+        )
+        self.assertEqual(
+            page.count('class="track-command-icon" data-primary-icon="record"'),
+            4,
+        )
+        self.assertEqual(
+            page.count('class="track-command-icon" data-primary-icon="play"'),
+            4,
+        )
+        self.assertEqual(
+            page.count('class="track-command-icon" data-primary-icon="overdub"'),
+            4,
+        )
+        self.assertEqual(
+            page.count('class="track-command-icon" data-primary-icon="unmute"'),
+            4,
+        )
+        self.assertEqual(page.count('data-history-icon="undo"'), 4)
+        self.assertEqual(page.count('data-history-icon="redo"'), 4)
+        self.assertIn(
+            "icon.hidden = icon.dataset.primaryIcon !== track.primary_action;",
+            page,
+        )
+        self.assertIn(
+            "icon.hidden = icon.dataset.historyIcon !== track.next_history;",
+            page,
         )
         self.assertEqual(page.count('data-loop-index="'), 4)
         self.assertIn('id="single-multi"', page)

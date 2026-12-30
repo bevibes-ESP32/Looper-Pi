@@ -2723,6 +2723,12 @@ def looper_control_script(csrf_token: str) -> str:
         const secondary = row.querySelector('[data-track-button="secondary"]');
         const lengthOutput = row.querySelector(".track-length");
         const timelineFill = row.querySelector(".track-timeline-fill");
+        primary.querySelectorAll("[data-primary-icon]").forEach(icon => {
+            icon.hidden = icon.dataset.primaryIcon !== track.primary_action;
+        });
+        primary.querySelectorAll("[data-history-icon]").forEach(icon => {
+            icon.hidden = icon.dataset.historyIcon !== track.next_history;
+        });
         const visualState = isPending
             ? "pending"
             : track.state === 2

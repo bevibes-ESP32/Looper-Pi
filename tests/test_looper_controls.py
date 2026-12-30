@@ -580,6 +580,41 @@ class LooperControllerTests(unittest.TestCase):
             [(0, "record"), (0, "overdub"), (0, "overdub")],
         )
 
+    def test_status_exposes_primary_action_from_controller_short_action(self):
+        controller = self.make_controller()
+        snapshot = make_snapshot(
+            make_loop(0),
+            make_loop(1, 2, loop_len=2.0),
+            make_loop(2, 4, loop_len=2.0),
+            make_loop(3, 5, loop_len=2.0),
+        )
+
+        tracks = controller._serialize_status(snapshot)["tracks"]
+
+        self.assertEqual(
+            [track["primary_action"] for track in tracks],
+            ["record", "play", "overdub", "play"],
+        )
+
+    def test_muted_loop_primary_action_is_unmute_not_internal_playback_state(self):
+        controller = self.make_controller()
+        muted_loop = make_loop(0, 10, loop_len=4.0)
+        snapshot = make_snapshot(muted_loop, *self.loops[1:])
+
+        track = controller._serialize_status(snapshot)["tracks"][0]
+
+        self.assertFalse(controller._is_audible(muted_loop))
+        self.assertEqual(track["state"], 10)
+        self.assertEqual(track["primary_action"], "unmute")
+
+    def test_status_exposes_controller_owned_next_history_action(self):
+        controller = self.make_controller()
+        controller._next_history[0] = "redo"
+
+        tracks = controller._serialize_status(make_snapshot(*self.loops))["tracks"]
+
+        self.assertEqual(tracks[0]["next_history"], "redo")
+
     def test_pending_transition_rejects_conflicting_short_action(self):
         controller = self.make_controller()
         self.snapshot = make_snapshot(

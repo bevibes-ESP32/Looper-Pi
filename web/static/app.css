@@ -1047,10 +1047,22 @@ a {
 }
 
 .track-command-icons {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: .4rem;
+    position: relative;
+    display: grid;
+    width: 100%;
+    min-height: 1.65rem;
+    place-items: center;
+}
+
+.track-command-icon {
+    display: grid;
+    grid-area: 1 / 1;
+    place-items: center;
+}
+
+.track-command-icon[hidden],
+.track-command-badge [hidden] {
+    display: none;
 }
 
 .track-command-icons .transport-icon {
@@ -1058,7 +1070,23 @@ a {
     height: 1.65rem;
 }
 
-.track-command--primary .track-command-icons .transport-icon:first-child {
+.track-command-badge {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    display: grid;
+    width: .8rem;
+    height: .8rem;
+    place-items: center;
+    opacity: .68;
+}
+
+.track-command-badge .transport-icon {
+    width: .8rem;
+    height: .8rem;
+}
+
+.track-command--primary .track-command-icons [data-primary-icon="record"] .transport-icon {
     color: var(--track-color);
 }
 
