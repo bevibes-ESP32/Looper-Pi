@@ -82,8 +82,17 @@ implémentés de ceux qui restent à vérifier sur l'appareil cible.
   permanent.
 - Avant REC, l'interface valide le BBT et l'état JACK; elle appelle `play`
   uniquement si le transport est arrêté et attend `rolling` avant d'envoyer
-  REC. SINGLE et MULTI utilisent les mêmes commandes et la même synchronisation;
-  seule la concurrence REC/OVERDUB diffère.
+  REC. SINGLE conserve une seule piste audible et une seule opération
+  REC/OVERDUB; les autres pistes audibles sont mutées par `mute_on` sans
+  interrompre leur lecture interne. Lors du passage MULTI vers SINGLE, la
+  piste engagée unique est conservée, sinon la piste audible au plus petit
+  index; l'état OSC doit confirmer les mutes avant validation du mode. En
+  MULTI, chaque piste reste indépendante et aucune action ne mute les autres.
+  Une erreur ou un timeout ne valide pas le changement et ne restaure pas
+  automatiquement les mutes déjà appliqués. Le premier statut OSC initialise
+  SINGLE par réconciliation; les états incomplets ou les transitions qui
+  dépassent le délai produisent une erreur explicite. Les clients OSC/MIDI
+  externes peuvent contourner l'arbitrage, qui n'est pas atomique face à eux.
 - Hydrogen est installé, mais ses services, commandes MIDI du Drummer et sa
   synchronisation réelle au transport ne sont pas implémentés ni validés. Les
   ports et commandes MIDI Hydrogen doivent être vérifiés sur la cible avant

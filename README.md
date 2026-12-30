@@ -93,7 +93,19 @@ visuels restent fondés sur les valeurs SooperLooper confirmées, avec les
 transitions quantifiées représentées comme en attente. Pour REC, l'application
 interroge le transport et attend un état rolling avec BBT avant d'envoyer la
 commande; elle n'appelle `play` qu'après confirmation d'un état arrêté. SINGLE
-et MULTI partagent cette logique; seul le nombre de pistes simultanées change.
+garde au plus une piste audible et une opération REC/OVERDUB à la fois; les
+autres pistes sont mutées par `mute_on` sans arrêter leur lecture interne. Lors
+du passage MULTI vers SINGLE, la piste engagée en REC/OVERDUB est conservée si
+elle est unique; sinon, la piste audible au plus petit index est conservée.
+Le changement n'est confirmé qu'après relecture des états OSC; une erreur ou
+un délai laisse le mode précédent et les mutes déjà appliqués en place. Les
+actions susceptibles de rendre une piste audible réconcilient d'abord les
+autres pistes. En MULTI, les pistes restent indépendantes et aucune action ne
+mute les autres. Le premier statut OSC initialise le mode SINGLE et réconcilie
+les pistes; si SooperLooper est absent, incomplet ou en transition trop
+longtemps, l'interface expose une erreur au lieu d'inventer un état. Les
+clients OSC/MIDI externes peuvent contourner cette politique; l'exclusivité
+n'est donc pas atomique face à eux.
 
 Hydrogen, `hydrogen-data`, `python3-mido` et `python3-rtmidi` sont installés.
 Les ports et commandes MIDI d'Hydrogen ne sont volontairement pas mappés

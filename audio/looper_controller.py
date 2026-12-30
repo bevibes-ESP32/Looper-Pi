@@ -7,7 +7,7 @@ import threading
 import time
 from contextlib import AbstractContextManager
 from dataclasses import asdict
-from typing import Callable
+from typing import Callable, NoReturn
 
 from sooperlooper_client import (
     LoopStatus,
@@ -38,11 +38,20 @@ STATE_NAMES = {
     12: "oneshot",
     13: "substitute",
     14: "paused",
+    15: "undo_all",
+    16: "trigger_play",
+    17: "undo",
+    18: "redo",
+    19: "redo_all",
     20: "off_muted",
 }
 WAIT_STATES = frozenset({1, 3})
+ENGINE_TRANSITION_STATES = frozenset({1, 3, 15, 16, 17, 18, 19})
 ACTIVE_STATES = frozenset({1, 2, 3, 5})
 OPERATION_STATES = frozenset({2, 5})
+SILENT_STATES = frozenset({0, 10, 14, 20})
+RECONCILE_TIMEOUT = 5.0
+RECONCILE_POLL_INTERVAL = 0.05
 TRANSPORT_BBT_FIELDS = (
     "bar",
     "beat",
@@ -79,6 +88,7 @@ class LooperController:
         self.monotonic = monotonic
         self._lock = threading.RLock()
         self._mode = SINGLE
+        self._initialized = False
         self._next_history = ["undo"] * 4
         self._operation_active = [False] * 4
         self._reservations: dict[int, tuple[int, float, bool]] = {}
@@ -87,7 +97,9 @@ class LooperController:
 
     def status(self) -> dict[str, object]:
         with self._lock:
-            snapshot = self.client.status()
+            snapshot = self._prepare_snapshot()
+            if self._mode == SINGLE:
+                snapshot = self._reconcile_single_audibility(snapshot)
             self._reconcile_reservations(snapshot)
             self._reconcile_history(snapshot)
             return self._serialize_status(snapshot)
@@ -96,20 +108,21 @@ class LooperController:
         if mode not in MODES:
             raise ValueError("Le mode doit être SINGLE ou MULTI.")
         with self._lock:
-            snapshot = self.client.status()
+            if mode == MULTI and not self._initialized:
+                snapshot = self._read_valid_snapshot()
+                snapshot = self._wait_for_stable_snapshot(snapshot)
+                self._mode = MULTI
+                self._initialized = True
+                self._reconcile_reservations(snapshot)
+                self._reconcile_history(snapshot)
+                return self._serialize_status(snapshot)
+
+            snapshot = self._prepare_snapshot()
             self._reconcile_reservations(snapshot)
             self._reconcile_history(snapshot)
             if mode == SINGLE:
-                active = [
-                    loop.index
-                    for loop in snapshot.loops
-                    if self._is_active(loop)
-                ]
-                if len(active) > 1:
-                    raise LooperActionConflict(
-                        "Impossible d’activer SINGLE pendant que plusieurs pistes "
-                        "sont en REC/OVERDUB ou en transition."
-                    )
+                self._ensure_single_mode_available(snapshot, requested_loop=None)
+                snapshot = self._reconcile_single_audibility(snapshot)
             self._mode = mode
             return self._serialize_status(snapshot)
 
@@ -127,7 +140,24 @@ class LooperController:
             raise ValueError("Durée d’appui invalide.")
 
         with self._lock:
-            snapshot = self.client.status()
+            snapshot = self._read_valid_snapshot()
+            preview = snapshot.loops[loop_index]
+            if self._engine_transition_pending(preview):
+                raise LooperActionConflict(
+                    "Une transition SooperLooper est en attente; "
+                    "attendez sa confirmation avant une autre commande."
+                )
+            if button == "primary" and gesture == "short" and (
+                preview.state == 4
+                or (
+                    preview.state in {0, 20}
+                    and preview.loop_len <= 0.0
+                )
+            ):
+                self._ensure_single_mode_available(snapshot, loop_index)
+            snapshot = self._prepare_snapshot(
+                snapshot=snapshot,
+            )
             self._reconcile_reservations(snapshot)
             self._reconcile_history(snapshot)
             loop = snapshot.loops[loop_index]
@@ -168,6 +198,23 @@ class LooperController:
                     or (command == "overdub" and reserve_target == 5)
                 ):
                     self._ensure_single_mode_available(snapshot, loop_index)
+
+            if self._mode == SINGLE:
+                preferred_loop = (
+                    loop_index
+                    if command in {"record", "overdub", "mute_off", "undo", "redo"}
+                    else None
+                )
+                snapshot = self._reconcile_single_audibility(
+                    snapshot,
+                    preferred_loop=preferred_loop,
+                )
+                loop = snapshot.loops[loop_index]
+                if self._is_transition_pending(loop):
+                    raise LooperActionConflict(
+                        "La piste a commencé une transition pendant "
+                        "l’arbitrage SINGLE; aucune commande n’a été envoyée."
+                    )
 
             if command == "record" and reserve_target == 2:
                 self._ensure_transport_rolling()
@@ -219,14 +266,15 @@ class LooperController:
             and loop.state != reservation[0]
             and self.monotonic() - reservation[1] < 1.0
         )
-        return reservation_pending or (
+        return reservation_pending or self._engine_transition_pending(loop)
+
+    @staticmethod
+    def _engine_transition_pending(loop: LoopStatus) -> bool:
+        return (
             loop.waiting
-            or loop.state in WAIT_STATES
-            or loop.next_state in WAIT_STATES
-            or (
-                loop.next_state in OPERATION_STATES
-                and loop.next_state != loop.state
-            )
+            or loop.state in ENGINE_TRANSITION_STATES
+            or loop.next_state in ENGINE_TRANSITION_STATES
+            or loop.next_state != loop.state
         )
 
     def _is_active(self, loop: LoopStatus) -> bool:
@@ -257,6 +305,195 @@ class LooperController:
         for loop in snapshot.loops:
             self._is_active(loop)
 
+    def _read_valid_snapshot(self) -> SooperLooperStatus:
+        snapshot = self.client.status()
+        if (
+            snapshot.version != "1.7.8"
+            or type(snapshot.loop_count) is not int
+            or snapshot.loop_count < 4
+            or len(snapshot.loops) != 4
+            or isinstance(snapshot.sync_source, bool)
+            or not isinstance(snapshot.sync_source, (int, float))
+            or not math.isfinite(float(snapshot.sync_source))
+        ):
+            raise LooperControlError(
+                "État OSC SooperLooper incomplet ou non vérifié."
+            )
+        for expected_index, loop in enumerate(snapshot.loops):
+            if (
+                loop.index != expected_index
+                or type(loop.state) is not int
+                or loop.state not in STATE_NAMES
+                or type(loop.next_state) is not int
+                or loop.state == -1
+                or loop.next_state not in STATE_NAMES
+                or loop.next_state == -1
+                or isinstance(loop.loop_len, bool)
+                or not isinstance(loop.loop_len, (int, float))
+                or not math.isfinite(loop.loop_len)
+                or loop.loop_len < 0.0
+                or isinstance(loop.loop_pos, bool)
+                or not isinstance(loop.loop_pos, (int, float))
+                or not math.isfinite(loop.loop_pos)
+                or loop.loop_pos < 0.0
+                or type(loop.waiting) is not bool
+                or type(loop.sync) is not bool
+                or type(loop.mute_quantized) is not bool
+            ):
+                raise LooperControlError(
+                    f"État OSC incomplet ou incohérent pour la piste "
+                    f"{expected_index + 1}; aucune décision SINGLE n’a été prise."
+                )
+        return snapshot
+
+    def _prepare_snapshot(
+        self,
+        *,
+        snapshot: SooperLooperStatus | None = None,
+    ) -> SooperLooperStatus:
+        if snapshot is None:
+            snapshot = self._read_valid_snapshot()
+        snapshot = self._wait_for_stable_snapshot(snapshot)
+        if not self._initialized:
+            if self._mode == SINGLE:
+                snapshot = self._reconcile_single_audibility(snapshot)
+            self._initialized = True
+        return snapshot
+
+    def _wait_for_stable_snapshot(
+        self,
+        snapshot: SooperLooperStatus,
+        *,
+        timeout: float = RECONCILE_TIMEOUT,
+    ) -> SooperLooperStatus:
+        deadline = self.monotonic() + timeout
+        while any(self._engine_transition_pending(loop) for loop in snapshot.loops):
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                raise LooperControlError(
+                    "SooperLooper n’a pas confirmé la fin des transitions; "
+                    "aucune décision SINGLE n’a été validée."
+                )
+            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+            snapshot = self._read_valid_snapshot()
+        return snapshot
+
+    @staticmethod
+    def _is_audible(loop: LoopStatus) -> bool:
+        return loop.state not in SILENT_STATES
+
+    def _reconcile_single_audibility(
+        self,
+        snapshot: SooperLooperStatus,
+        *,
+        preferred_loop: int | None = None,
+    ) -> SooperLooperStatus:
+        deadline = self.monotonic() + RECONCILE_TIMEOUT
+        while True:
+            active = [
+                loop.index for loop in snapshot.loops if self._is_active(loop)
+            ]
+            if len(active) > 1:
+                raise LooperActionConflict(
+                    "Impossible de valider SINGLE pendant que plusieurs pistes "
+                    "sont en REC/OVERDUB ou en transition."
+                )
+            if active:
+                keeper = active[0]
+                if preferred_loop is not None and preferred_loop != keeper:
+                    raise LooperActionConflict(
+                        "Une autre piste est engagée en REC/OVERDUB; "
+                        "elle doit rester la seule piste audible en SINGLE."
+                    )
+            elif preferred_loop is not None:
+                keeper = preferred_loop
+            else:
+                audible = [
+                    loop.index
+                    for loop in snapshot.loops
+                    if self._is_audible(loop)
+                ]
+                keeper = min(audible) if audible else None
+
+            candidate = next(
+                (
+                    loop
+                    for loop in snapshot.loops
+                    if loop.index != keeper and self._is_audible(loop)
+                ),
+                None,
+            )
+            if candidate is None:
+                return snapshot
+
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                self._refresh_after_reconcile_failure(
+                    "Délai dépassé pendant la réconciliation SINGLE."
+                )
+            try:
+                self.client.hit(candidate.index, "mute_on")
+            except SooperLooperError as exc:
+                self._refresh_after_reconcile_failure(
+                    f"Échec de mute_on sur la piste {candidate.index + 1}: {exc}"
+                )
+            snapshot = self._wait_for_mute_confirmation(
+                candidate.index,
+                expected_loop_len=candidate.loop_len,
+                deadline=deadline,
+            )
+
+    def _wait_for_mute_confirmation(
+        self,
+        loop_index: int,
+        *,
+        expected_loop_len: float,
+        deadline: float,
+    ) -> SooperLooperStatus:
+        while True:
+            try:
+                snapshot = self._read_valid_snapshot()
+            except (LooperControlError, SooperLooperError) as exc:
+                self._refresh_after_reconcile_failure(
+                    f"Relecture OSC impossible après mute_on: {exc}"
+                )
+            try:
+                snapshot = self._wait_for_stable_snapshot(
+                    snapshot,
+                    timeout=max(0.0, deadline - self.monotonic()),
+                )
+            except LooperControlError as exc:
+                self._refresh_after_reconcile_failure(str(exc))
+            loop = snapshot.loops[loop_index]
+            if loop.state == 10:
+                if not math.isclose(
+                    loop.loop_len,
+                    expected_loop_len,
+                    rel_tol=0.0,
+                    abs_tol=0.001,
+                ):
+                    self._refresh_after_reconcile_failure(
+                        f"La longueur de boucle de la piste {loop_index + 1} "
+                        "a changé pendant mute_on."
+                    )
+                return snapshot
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                self._refresh_after_reconcile_failure(
+                    f"SooperLooper n’a pas confirmé mute_on sur la piste "
+                    f"{loop_index + 1}; le mode SINGLE reste non validé."
+                )
+            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+    def _refresh_after_reconcile_failure(self, message: str) -> NoReturn:
+        try:
+            self._read_valid_snapshot()
+        except (LooperControlError, SooperLooperError) as exc:
+            raise LooperControlError(
+                f"{message} Relecture OSC également impossible: {exc}"
+            ) from exc
+        raise LooperControlError(f"{message} Les états OSC ont été relus.")
+
     def _reconcile_history(self, snapshot: SooperLooperStatus) -> None:
         for loop in snapshot.loops:
             operation_active = (
@@ -273,14 +510,17 @@ class LooperController:
     def _ensure_single_mode_available(
         self,
         snapshot: SooperLooperStatus,
-        requested_loop: int,
+        requested_loop: int | None,
     ) -> None:
         if self._mode != SINGLE:
             return
-        if any(
-            loop.index != requested_loop and self._is_active(loop)
-            for loop in snapshot.loops
-        ):
+        active = [loop for loop in snapshot.loops if self._is_active(loop)]
+        busy = (
+            len(active) > 1
+            if requested_loop is None
+            else any(loop.index != requested_loop for loop in active)
+        )
+        if busy:
             raise LooperActionConflict(
                 "Mode SINGLE : une autre piste est en REC/OVERDUB "
                 "ou attend une transition."

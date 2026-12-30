@@ -3,6 +3,7 @@ import socket
 import sys
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -260,6 +261,11 @@ class LooperControllerTests(unittest.TestCase):
         self.snapshot = make_snapshot(*self.loops)
         self.hits = []
         self.transport_calls = []
+        self.failed_commands = set()
+        self.mute_delay_reads = {}
+        self.deferred_mutes = {}
+        self.status_failures = 0
+        self.status_reads = 0
         self.client = self.FakeClient(self)
 
     class FakeClient:
@@ -267,10 +273,114 @@ class LooperControllerTests(unittest.TestCase):
             self.parent = parent
 
         def status(self):
+            self.parent.status_reads += 1
+            if self.parent.status_failures:
+                self.parent.status_failures -= 1
+                raise SooperLooperError("fake SooperLooper indisponible")
+
+            loops = list(self.parent.snapshot.loops)
+            for index, (remaining, target_state) in list(
+                self.parent.deferred_mutes.items()
+            ):
+                if remaining <= 0:
+                    loops[index] = replace(
+                        loops[index],
+                        state=target_state,
+                        next_state=target_state,
+                        waiting=False,
+                    )
+                    del self.parent.deferred_mutes[index]
+                else:
+                    self.parent.deferred_mutes[index] = (
+                        remaining - 1,
+                        target_state,
+                    )
+            for index, loop in enumerate(loops):
+                if loop.state == 10 and loop.loop_len > 0.0:
+                    loops[index] = replace(
+                        loop,
+                        loop_pos=(loop.loop_pos + 0.01) % loop.loop_len,
+                    )
+            self.parent.snapshot = make_snapshot(
+                *loops,
+                sync_source=self.parent.snapshot.sync_source,
+            )
             return self.parent.snapshot
 
         def hit(self, loop_index, command):
             self.parent.hits.append((loop_index, command))
+            if (loop_index, command) in self.parent.failed_commands:
+                raise SooperLooperError("fake échec d’envoi OSC")
+
+            loops = list(self.parent.snapshot.loops)
+            loop = loops[loop_index]
+            if command == "mute_on":
+                if loop_index in self.parent.mute_delay_reads:
+                    loops[loop_index] = replace(
+                        loop,
+                        next_state=10,
+                        waiting=True,
+                    )
+                    self.parent.deferred_mutes[loop_index] = (
+                        self.parent.mute_delay_reads.pop(loop_index),
+                        10,
+                    )
+                elif loop.state in {0, 20}:
+                    loops[loop_index] = replace(
+                        loop,
+                        state=20,
+                        next_state=20,
+                        waiting=False,
+                    )
+                else:
+                    loops[loop_index] = replace(
+                        loop,
+                        state=10,
+                        next_state=10,
+                        waiting=False,
+                    )
+            elif command == "mute_off":
+                if loop.state == 10:
+                    target_state = 4
+                elif loop.state == 20:
+                    target_state = 0
+                else:
+                    target_state = loop.state
+                loops[loop_index] = replace(
+                    loop,
+                    state=target_state,
+                    next_state=target_state,
+                    waiting=False,
+                )
+            elif command == "record":
+                target_state = 4 if loop.state == 2 else 2
+                loops[loop_index] = replace(
+                    loop,
+                    state=target_state,
+                    next_state=target_state,
+                    waiting=False,
+                )
+            elif command == "overdub":
+                target_state = 4 if loop.state == 5 else 5
+                loops[loop_index] = replace(
+                    loop,
+                    state=target_state,
+                    next_state=target_state,
+                    waiting=False,
+                )
+            elif command == "undo_all":
+                loops[loop_index] = replace(
+                    loop,
+                    state=0,
+                    next_state=0,
+                    waiting=False,
+                    loop_len=0.0,
+                    loop_pos=0.0,
+                )
+            self.parent.snapshot = make_snapshot(
+                *loops,
+                sync_source=self.parent.snapshot.sync_source,
+            )
 
     def make_controller(self, transport_states=()):
         states = list(transport_states)
@@ -355,6 +465,19 @@ class LooperControllerTests(unittest.TestCase):
 
         with self.assertRaises(LooperActionConflict):
             controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.hits, [])
+
+    def test_single_blocks_second_track_while_first_record_is_quantized(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 1, next_state=2, waiting=True),
+            make_loop(1),
+            *self.loops[2:],
+        )
+
+        with self.assertRaises(LooperActionConflict):
+            controller.dispatch(1, "primary", "short")
 
         self.assertEqual(self.hits, [])
 
@@ -453,6 +576,238 @@ class LooperControllerTests(unittest.TestCase):
 
         self.assertEqual(self.transport_calls, ["status"])
         self.assertEqual(self.hits, [(0, "mute_off")])
+
+    def test_single_record_mutes_other_audible_track_before_recording(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            make_loop(0),
+            make_loop(1, 4, loop_len=4.0, loop_pos=1.5),
+            *self.loops[2:],
+        )
+
+        controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "mute_on"), (0, "record")])
+        self.assertEqual(self.snapshot.loops[0].state, 2)
+        self.assertEqual(self.snapshot.loops[1].state, 10)
+        self.assertEqual(self.snapshot.loops[1].loop_pos, 1.51)
+
+    def test_single_unmute_mutes_other_track_before_unmuting_target(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 10, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0),
+            *self.loops[2:],
+        )
+
+        controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "mute_on"), (0, "mute_off")])
+        self.assertEqual(self.snapshot.loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[1].state, 10)
+
+    def test_single_overdub_mutes_other_audible_track_and_keeps_internal_playback(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0, loop_pos=2.0),
+            *self.loops[2:],
+        )
+
+        controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "mute_on"), (0, "overdub")])
+        self.assertEqual(self.snapshot.loops[0].state, 5)
+        self.assertEqual(self.snapshot.loops[1].state, 10)
+        self.assertEqual(self.snapshot.loops[1].loop_pos, 2.01)
+
+    def test_multi_record_and_unmute_never_mute_other_tracks(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            make_loop(0),
+            make_loop(1, 4, loop_len=4.0),
+            make_loop(2, 10, loop_len=4.0),
+            self.loops[3],
+        )
+        controller.set_mode("multi")
+
+        controller.dispatch(0, "primary", "short")
+        self.clock.advance()
+        controller.dispatch(2, "primary", "short")
+
+        self.assertEqual(self.hits, [(0, "record"), (2, "mute_off")])
+        self.assertEqual(self.snapshot.loops[1].state, 4)
+        self.assertEqual(self.snapshot.loops[2].state, 4)
+
+    def test_multi_to_single_keeps_the_unique_recording_track(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0),
+            make_loop(2, 2, loop_len=1.0),
+            self.loops[3],
+        )
+        controller.set_mode("multi")
+
+        result = controller.set_mode("single")
+
+        self.assertEqual(result["mode"], "single")
+        self.assertEqual(self.hits, [(0, "mute_on"), (1, "mute_on")])
+        self.assertEqual(self.snapshot.loops[2].state, 2)
+
+    def test_multi_to_single_keeps_lowest_audible_index_when_no_operation_is_active(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0),
+            make_loop(1, 4, loop_len=4.0),
+            make_loop(2, 4, loop_len=4.0),
+            self.loops[3],
+        )
+        controller.set_mode("multi")
+
+        result = controller.set_mode("single")
+
+        self.assertEqual(result["mode"], "single")
+        self.assertEqual(self.hits, [(2, "mute_on")])
+        self.assertEqual(self.snapshot.loops[1].state, 4)
+        self.assertEqual(self.snapshot.loops[2].state, 10)
+
+    def test_multi_to_single_with_no_audible_track_sends_no_unmute(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0),
+            make_loop(1, 10, loop_len=4.0),
+            make_loop(2, 14, loop_len=2.0),
+            self.loops[3],
+        )
+        controller.set_mode("multi")
+
+        result = controller.set_mode("single")
+
+        self.assertEqual(result["mode"], "single")
+        self.assertEqual(self.hits, [])
+
+    def test_single_to_multi_sends_no_unnecessary_osc_commands(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            *self.loops[1:],
+        )
+        controller.status()
+
+        result = controller.set_mode("multi")
+
+        self.assertEqual(result["mode"], "multi")
+        self.assertEqual(self.hits, [])
+
+    def test_failed_mute_does_not_commit_single_and_rereads_status(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0),
+            make_loop(2, 4, loop_len=4.0),
+            self.loops[3],
+        )
+        controller.set_mode("multi")
+        self.status_reads = 0
+        self.failed_commands.add((2, "mute_on"))
+
+        with self.assertRaisesRegex(LooperControlError, "états OSC ont été relus"):
+            controller.set_mode("single")
+
+        self.assertGreater(self.status_reads, 0)
+        self.assertEqual(self.snapshot.loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[1].state, 10)
+        self.assertEqual(self.snapshot.loops[2].state, 4)
+        self.assertEqual(controller.set_mode("multi")["mode"], "multi")
+        self.assertEqual(self.hits, [(1, "mute_on"), (2, "mute_on")])
+
+    def test_quantized_mute_timeout_does_not_unmute_or_commit_single(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0),
+            *self.loops[2:],
+        )
+        controller.set_mode("multi")
+        self.mute_delay_reads[1] = 1000
+
+        with self.assertRaisesRegex(LooperControlError, "transitions|confirmé"):
+            controller.set_mode("single")
+
+        self.assertEqual(self.hits, [(1, "mute_on")])
+        self.assertEqual(controller._mode, "multi")
+
+    def test_quantized_mute_is_confirmed_before_single_mode_is_committed(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0),
+            *self.loops[2:],
+        )
+        controller.set_mode("multi")
+        self.mute_delay_reads[1] = 2
+
+        result = controller.set_mode("single")
+
+        self.assertEqual(result["mode"], "single")
+        self.assertEqual(self.hits, [(1, "mute_on")])
+        self.assertEqual(self.snapshot.loops[1].state, 10)
+
+    def test_unmute_is_not_sent_before_quantized_other_track_mute_confirms(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 10, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0),
+            *self.loops[2:],
+        )
+        self.mute_delay_reads[1] = 1000
+
+        with self.assertRaisesRegex(LooperControlError, "transitions|confirmé"):
+            controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "mute_on")])
+        self.assertEqual(self.snapshot.loops[0].state, 10)
+        self.assertNotIn((0, "mute_off"), self.hits)
+
+    def test_incomplete_state_does_not_make_an_arbitrary_audibility_decision(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            make_loop(1, -1, loop_len=4.0),
+            *self.loops[2:],
+        )
+
+        with self.assertRaisesRegex(LooperControlError, "incomplet|incohérent"):
+            controller.status()
+
+        self.assertEqual(self.hits, [])
+
+    def test_initialization_reconciles_multiple_audible_tracks(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, loop_len=4.0),
+            make_loop(1, 4, loop_len=4.0),
+            *self.loops[2:],
+        )
+
+        result = controller.status()
+
+        self.assertEqual(result["mode"], "single")
+        self.assertEqual(self.hits, [(1, "mute_on")])
+        self.assertEqual(self.snapshot.loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[1].state, 10)
+
+    def test_initialization_with_unavailable_engine_is_bounded_and_explicit(self):
+        controller = self.make_controller()
+        self.status_failures = 1
+
+        self.assertEqual(self.status_reads, 0)
+        with self.assertRaisesRegex(SooperLooperError, "indisponible"):
+            controller.status()
+
+        self.assertEqual(self.status_reads, 1)
+        self.assertEqual(self.hits, [])
 
 
 if __name__ == "__main__":
