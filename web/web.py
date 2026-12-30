@@ -8,6 +8,7 @@ import http.cookies
 import json
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -52,7 +53,7 @@ from looper_controller import (
     LooperControlError,
     LooperController,
 )
-from sooperlooper_client import SooperLooperError
+from sooperlooper_client import SooperLooperClient, SooperLooperError
 from ui import render_app_shell, tabler_icon
 MAX_POST_SIZE = 16384
 WEB_HOST = "0.0.0.0"
@@ -63,6 +64,7 @@ SAMPLE_RATE_CACHE_TTL = 300.0
 AUDIO_APPLY_DEBOUNCE_SECONDS = 0.5
 AUDIO_OPERATION_LOCK = threading.RLock()
 LOOPER_CONTROLLER = LooperController(
+    client=SooperLooperClient(enable_peak_meter_updates=True),
     transport_request=request_transport,
     transport_lock=AUDIO_OPERATION_LOCK,
 )
@@ -2655,11 +2657,14 @@ def looper_control_script(csrf_token: str) -> str:
     const busyTracks = new Set();
     const longPressMilliseconds = 650;
     const statusIntervalMilliseconds = 400;
+    const vuFloorDb = -60;
     let polling = false;
     let timer = 0;
     let available = false;
     let modeBusy = false;
     let suppressNextClick = false;
+    let vuAnimationFrame = 0;
+    let previousVuFrame = 0;
 
     const stateLabels = {
         "-1": "État inconnu",
@@ -2710,9 +2715,86 @@ def looper_control_script(csrf_token: str) -> str:
         return stateLabels[String(track.state)] || track.state_name || "État inconnu";
     }
 
-    function renderTrack(track) {
+    function animateVuMeters(timestamp) {
+        const elapsed = previousVuFrame
+            ? Math.min(0.1, Math.max(0, (timestamp - previousVuFrame) / 1000))
+            : 0;
+        previousVuFrame = timestamp;
+        let animating = false;
+        rows.forEach(row => {
+            const meter = row.querySelector("[data-vu-meter]");
+            const fill = meter.querySelector("[data-vu-fill]");
+            const current = Number(meter.dataset.currentLevel) || 0;
+            const target = Number(meter.dataset.targetLevel) || 0;
+            const timeConstant = target > current ? 0.045 : 0.24;
+            const next = target + (current - target) *
+                Math.exp(-elapsed / timeConstant);
+            meter.dataset.currentLevel = String(next);
+            fill.style.transform = `scaleX(${next})`;
+            if (Math.abs(target - next) > 0.002) animating = true;
+        });
+        if (animating) {
+            vuAnimationFrame = window.requestAnimationFrame(animateVuMeters);
+        } else {
+            vuAnimationFrame = 0;
+            previousVuFrame = 0;
+        }
+    }
+
+    function setVuTarget(meter, level, snap = false) {
+        meter.dataset.targetLevel = String(level);
+        if (snap) {
+            meter.dataset.currentLevel = String(level);
+            meter.querySelector("[data-vu-fill]").style.transform =
+                `scaleX(${level})`;
+        } else if (!vuAnimationFrame) {
+            vuAnimationFrame = window.requestAnimationFrame(animateVuMeters);
+        }
+    }
+
+    function renderVuMeter(row, track, meterError = "") {
+        const meter = row.querySelector("[data-vu-meter]");
+        const value = meter.querySelector("[data-vu-value]");
+        const amplitude = track && track.out_peak_meter;
+        const db = track && track.out_peak_meter_db;
+        const hasMeasurement =
+            typeof amplitude === "number" &&
+            Number.isFinite(amplitude) &&
+            amplitude >= 0 &&
+            typeof db === "number" &&
+            Number.isFinite(db);
+        if (!hasMeasurement) {
+            meter.classList.remove("track-vu--clipped");
+            value.textContent = "N/D";
+            const reason = meterError || "Aucune mesure reçue.";
+            meter.setAttribute(
+                "aria-label",
+                `Niveau audio piste ${Number(row.dataset.loopIndex) + 1} indisponible : ${reason}`
+            );
+            meter.title = reason;
+            setVuTarget(meter, 0, true);
+            return;
+        }
+
+        const clipped = amplitude >= 1;
+        const shownDb = `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
+        const boundedDb = Math.max(vuFloorDb, Math.min(0, db));
+        const level = (boundedDb - vuFloorDb) / -vuFloorDb;
+        meter.classList.toggle("track-vu--clipped", clipped);
+        value.textContent = shownDb;
+        const label = `Niveau audio piste ${Number(row.dataset.loopIndex) + 1} : ${shownDb}`;
+        meter.setAttribute(
+            "aria-label",
+            clipped ? `${label}, saturation.` : label
+        );
+        meter.title = clipped ? `${shownDb} — saturation` : shownDb;
+        setVuTarget(meter, level);
+    }
+
+    function renderTrack(track, meterError = "") {
         const row = rows.find(item => Number(item.dataset.loopIndex) === track.index);
         if (!row) return;
+        renderVuMeter(row, track, meterError);
         const label = loopStateLabel(track);
         const isPending = Boolean(track.transition_pending);
         const length = Number(track.loop_len);
@@ -2837,7 +2919,18 @@ def looper_control_script(csrf_token: str) -> str:
                     label.textContent.toLowerCase() === result.mode
                 );
             });
-        result.tracks.forEach(renderTrack);
+        result.tracks.forEach(track => renderTrack(track, result.peak_meter_error || ""));
+        if (result.peak_meter_error) {
+            setMessage(
+                `VU-mètres indisponibles : ${result.peak_meter_error}`,
+                "warning",
+                "looper-meter"
+            );
+        } else if (message.dataset.owner === "looper-meter") {
+            message.className = "";
+            message.textContent = "";
+            delete message.dataset.owner;
+        }
         clearOwnedMessage();
     }
 
@@ -2852,6 +2945,7 @@ def looper_control_script(csrf_token: str) -> str:
             led.className = "track-led track-led--unavailable";
             led.setAttribute("aria-label", "État de piste indisponible");
             led.title = "État de piste indisponible";
+            renderVuMeter(row, null, errorText);
             row.querySelector(".track-length").textContent = "—";
             row.querySelector(".track-timeline-fill").style.width = "0%";
             row.querySelectorAll("[data-track-button]").forEach(button => {
@@ -3793,13 +3887,24 @@ def main() -> int:
         return 1
     print(f"Looper Pi audio configurator listening on http://{host}/", flush=True)
     XRUN_COUNTER.start()
+
+    def stop_on_sigterm(_signal_number: int, _frame: object) -> None:
+        raise KeyboardInterrupt
+
+    previous_sigterm_handler = signal.signal(signal.SIGTERM, stop_on_sigterm)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
-        XRUN_COUNTER.stop()
+        try:
+            server.server_close()
+        finally:
+            try:
+                LOOPER_CONTROLLER.client.close()
+            finally:
+                XRUN_COUNTER.stop()
+                signal.signal(signal.SIGTERM, previous_sigterm_handler)
     return 0
 
 

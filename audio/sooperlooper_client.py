@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import socket
 import struct
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from secrets import token_hex
 
 SOOPERLOOPER_HOST = "127.0.0.1"
@@ -14,6 +16,9 @@ SOOPERLOOPER_PORT = 9951
 TRACK_COUNT = 4
 OSC_TIMEOUT = 0.35
 OSC_MAX_DATAGRAM = 8192
+PEAK_METER_UPDATE_INTERVAL_MS = 100
+PEAK_METER_RETURN_PATH = "/looper-pi/peak-meter"
+PEAK_METER_FLOOR_DB = -60.0
 LOOP_CONTROLS = (
     "state",
     "next_state",
@@ -45,6 +50,9 @@ class SooperLooperError(RuntimeError):
     """Raised when SooperLooper cannot be queried or controlled safely."""
 
 
+logger = logging.getLogger(__name__)
+
+
 @dataclass(frozen=True)
 class LoopStatus:
     index: int
@@ -59,6 +67,7 @@ class LoopStatus:
     rec_thresh: float
     round_integer_tempo: bool
     overdub_quantized: bool
+    out_peak_meter: float | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +76,24 @@ class SooperLooperStatus:
     loop_count: int
     sync_source: float
     loops: tuple[LoopStatus, ...]
+    peak_meter_error: str | None = None
+
+
+def amplitude_to_db(amplitude: object) -> float | None:
+    if (
+        isinstance(amplitude, bool)
+        or not isinstance(amplitude, (int, float))
+    ):
+        return None
+    try:
+        level = float(amplitude)
+    except OverflowError:
+        return None
+    if not math.isfinite(level) or level < 0.0:
+        return None
+    if level == 0.0:
+        return PEAK_METER_FLOOR_DB
+    return max(PEAK_METER_FLOOR_DB, 20.0 * math.log10(level))
 
 
 def _osc_string(value: str) -> bytes:
@@ -147,23 +174,266 @@ class SooperLooperClient:
         host: str = SOOPERLOOPER_HOST,
         port: int = SOOPERLOOPER_PORT,
         timeout: float = OSC_TIMEOUT,
+        enable_peak_meter_updates: bool = False,
     ) -> None:
         self.host = host
         self.port = port
         self.timeout = timeout
+        self.enable_peak_meter_updates = enable_peak_meter_updates
+        self._peak_meter_lock = threading.Lock()
+        self._peak_meter_values: list[float | None] = [None] * TRACK_COUNT
+        self._peak_meter_error: str | None = None
+        self._peak_meter_socket: socket.socket | None = None
+        self._peak_meter_thread: threading.Thread | None = None
+        self._peak_meter_stop = threading.Event()
+        self._peak_meter_registered = False
+        self._peak_meter_needs_registration = False
+        self._closed = False
 
     def status(self) -> SooperLooperStatus:
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
                 connection.bind(("127.0.0.1", 0))
                 connection.settimeout(self.timeout)
-                return self._read_status(connection)
-        except SooperLooperError:
+                snapshot = self._read_status(connection)
+        except SooperLooperError as exc:
+            self._invalidate_peak_meter_updates(exc)
             raise
         except (OSError, UnicodeDecodeError, ValueError, struct.error) as exc:
+            self._invalidate_peak_meter_updates(exc)
             raise SooperLooperError(
                 f"Impossible de lire l’état OSC de SooperLooper : {exc}"
             ) from exc
+        self._ensure_peak_meter_updates()
+        with self._peak_meter_lock:
+            loops = tuple(
+                replace(loop, out_peak_meter=self._peak_meter_values[loop.index])
+                for loop in snapshot.loops
+            )
+            return replace(
+                snapshot,
+                loops=loops,
+                peak_meter_error=self._peak_meter_error,
+            )
+
+    def close(self) -> None:
+        with self._peak_meter_lock:
+            if self._closed:
+                return
+            self._closed = True
+            connection = self._peak_meter_socket
+            thread = self._peak_meter_thread
+            if connection is not None and self._peak_meter_registered:
+                self._unregister_peak_meter_updates(connection)
+            self._peak_meter_registered = False
+            self._peak_meter_needs_registration = False
+            self._peak_meter_stop.set()
+            self._reset_peak_meter_values_locked()
+            if connection is not None:
+                connection.close()
+            self._peak_meter_socket = None
+            self._peak_meter_thread = None
+        if thread is not None:
+            thread.join(timeout=1.0)
+            if thread.is_alive():
+                logger.error("SooperLooper peak-meter receiver did not stop.")
+
+    def _ensure_peak_meter_updates(self) -> None:
+        if not self.enable_peak_meter_updates:
+            return
+        with self._peak_meter_lock:
+            if self._closed:
+                self._peak_meter_error = "Le récepteur des VU-mètres est arrêté."
+                return
+            if (
+                self._peak_meter_socket is not None
+                and self._peak_meter_thread is not None
+                and self._peak_meter_thread.is_alive()
+                and self._peak_meter_registered
+                and not self._peak_meter_needs_registration
+            ):
+                return
+            if (
+                self._peak_meter_socket is not None
+                and self._peak_meter_thread is not None
+                and self._peak_meter_thread.is_alive()
+            ):
+                connection = self._peak_meter_socket
+                try:
+                    self._register_peak_meter_updates(connection)
+                    self._query_peak_meter_values(connection)
+                except OSError as exc:
+                    self._unregister_peak_meter_updates(connection)
+                    self._peak_meter_registered = False
+                    self._peak_meter_needs_registration = True
+                    self._peak_meter_error = (
+                        f"Impossible de s’abonner aux VU-mètres SooperLooper : {exc}"
+                    )
+                    logger.warning(self._peak_meter_error)
+                    return
+                self._peak_meter_registered = True
+                self._peak_meter_needs_registration = False
+                self._peak_meter_error = None
+                return
+            if self._peak_meter_socket is not None:
+                old_connection = self._peak_meter_socket
+                self._unregister_peak_meter_updates(old_connection)
+                self._peak_meter_stop.set()
+                old_connection.close()
+                old_thread = self._peak_meter_thread
+                self._peak_meter_socket = None
+                self._peak_meter_thread = None
+                self._peak_meter_registered = False
+                self._reset_peak_meter_values_locked()
+            else:
+                old_thread = None
+            if old_thread is not None:
+                old_thread.join(timeout=1.0)
+                if old_thread.is_alive():
+                    self._peak_meter_error = (
+                        "Le récepteur des VU-mètres ne s’est pas arrêté."
+                    )
+                    logger.error(self._peak_meter_error)
+                    return
+
+            try:
+                connection = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                connection.bind(("127.0.0.1", 0))
+                connection.settimeout(0.2)
+            except OSError as exc:
+                self._peak_meter_error = (
+                    f"Impossible de démarrer le récepteur des VU-mètres : {exc}"
+                )
+                logger.warning(self._peak_meter_error)
+                return
+
+            self._peak_meter_stop.clear()
+            thread = threading.Thread(
+                target=self._receive_peak_meter_updates,
+                args=(connection,),
+                name="sooperlooper-peak-meters",
+                daemon=True,
+            )
+            self._peak_meter_socket = connection
+            self._peak_meter_thread = thread
+            thread.start()
+            try:
+                self._register_peak_meter_updates(connection)
+                self._query_peak_meter_values(connection)
+            except OSError as exc:
+                self._unregister_peak_meter_updates(connection)
+                self._peak_meter_stop.set()
+                connection.close()
+                self._peak_meter_socket = None
+                self._peak_meter_thread = None
+                self._peak_meter_error = (
+                    f"Impossible de s’abonner aux VU-mètres SooperLooper : {exc}"
+                )
+                logger.warning(self._peak_meter_error)
+                thread.join(timeout=1.0)
+                if thread.is_alive():
+                    logger.error("SooperLooper peak-meter receiver did not stop.")
+                return
+            self._peak_meter_registered = True
+            self._peak_meter_needs_registration = False
+            self._peak_meter_error = None
+
+    def _query_peak_meter_values(self, connection: socket.socket) -> None:
+        return_url = f"osc.udp://127.0.0.1:{connection.getsockname()[1]}/"
+        for loop_index in range(TRACK_COUNT):
+            packet = encode_osc_message(
+                f"/sl/{loop_index}/get",
+                ("out_peak_meter", return_url, PEAK_METER_RETURN_PATH),
+            )
+            sent = connection.sendto(packet, (self.host, self.port))
+            if sent != len(packet):
+                raise OSError("lecture initiale du VU envoyée partiellement")
+
+    def _register_peak_meter_updates(self, connection: socket.socket) -> None:
+        return_url = f"osc.udp://127.0.0.1:{connection.getsockname()[1]}/"
+        for loop_index in range(TRACK_COUNT):
+            packet = encode_osc_message(
+                f"/sl/{loop_index}/register_auto_update",
+                (
+                    "out_peak_meter",
+                    PEAK_METER_UPDATE_INTERVAL_MS,
+                    return_url,
+                    PEAK_METER_RETURN_PATH,
+                ),
+            )
+            sent = connection.sendto(packet, (self.host, self.port))
+            if sent != len(packet):
+                raise OSError("abonnement OSC envoyé partiellement")
+
+    def _unregister_peak_meter_updates(self, connection: socket.socket) -> None:
+        return_url = f"osc.udp://127.0.0.1:{connection.getsockname()[1]}/"
+        for loop_index in range(TRACK_COUNT):
+            try:
+                packet = encode_osc_message(
+                    f"/sl/{loop_index}/unregister_auto_update",
+                    ("out_peak_meter", return_url, PEAK_METER_RETURN_PATH),
+                )
+                sent = connection.sendto(packet, (self.host, self.port))
+                if sent != len(packet):
+                    raise OSError("désabonnement OSC envoyé partiellement")
+            except OSError as exc:
+                logger.warning(
+                    "Could not unsubscribe SooperLooper peak meter %d: %s",
+                    loop_index,
+                    exc,
+                )
+
+    def _receive_peak_meter_updates(self, connection: socket.socket) -> None:
+        while not self._peak_meter_stop.is_set():
+            try:
+                packet, _address = connection.recvfrom(OSC_MAX_DATAGRAM)
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                if not self._peak_meter_stop.is_set():
+                    with self._peak_meter_lock:
+                        self._peak_meter_error = (
+                            f"Réception des VU-mètres SooperLooper interrompue : {exc}"
+                        )
+                    logger.warning(
+                        "SooperLooper peak-meter receiver stopped: %s", exc
+                    )
+                return
+            self._process_peak_meter_packet(packet)
+
+    def _process_peak_meter_packet(self, packet: bytes) -> None:
+        try:
+            path, arguments = decode_osc_message(packet)
+        except (UnicodeDecodeError, ValueError):
+            return
+        if path != PEAK_METER_RETURN_PATH or len(arguments) != 3:
+            return
+        loop_index, control, amplitude = arguments
+        if (
+            type(loop_index) is not int
+            or not 0 <= loop_index < TRACK_COUNT
+            or control != "out_peak_meter"
+            or isinstance(amplitude, bool)
+            or not isinstance(amplitude, (int, float))
+            or not math.isfinite(float(amplitude))
+            or amplitude < 0.0
+        ):
+            return
+        with self._peak_meter_lock:
+            if self._closed or self._peak_meter_stop.is_set():
+                return
+            self._peak_meter_values[loop_index] = float(amplitude)
+
+    def _invalidate_peak_meter_updates(self, error: Exception) -> None:
+        if not self.enable_peak_meter_updates:
+            return
+        with self._peak_meter_lock:
+            self._reset_peak_meter_values_locked()
+            self._peak_meter_needs_registration = True
+            self._peak_meter_error = str(error)
+
+    def _reset_peak_meter_values_locked(self) -> None:
+        self._peak_meter_values = [None] * TRACK_COUNT
 
     def _read_status(self, connection: socket.socket) -> SooperLooperStatus:
         return_url = f"osc.udp://127.0.0.1:{connection.getsockname()[1]}/"

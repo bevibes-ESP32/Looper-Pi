@@ -1332,23 +1332,59 @@ a {
     line-height: 1;
 }
 
+.track-vu-label {
+    font-size: .54rem;
+    font-weight: 800;
+    letter-spacing: .04em;
+}
+
 .track-vu-scale {
-    width: .7rem;
-    height: 2.85rem;
+    position: relative;
+    display: block;
+    width: 100%;
+    height: .75rem;
+    overflow: hidden;
     border: 1px solid var(--hardware-scale-edge);
     border-radius: .2rem;
-    background:
-        repeating-linear-gradient(
-            to top,
-            transparent 0 calc(25% - 1px),
-            var(--hardware-scale-edge) calc(25% - 1px) 25%
-        ),
-        var(--hardware-deep);
+    background: var(--hardware-deep);
     box-shadow: inset 0 1px 3px var(--hardware-shadow-deep);
+}
+
+.track-vu-scale::after {
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+        to right,
+        transparent 0 calc(25% - 1px),
+        var(--hardware-scale-edge) calc(25% - 1px) 25%
+    );
+    content: "";
+    pointer-events: none;
+}
+
+.track-vu-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--track-color);
+    box-shadow: inset 0 1px 0 #ffffff35;
+    transform: scaleX(0);
+    transform-origin: left center;
+}
+
+.track-vu--clipped .track-vu-fill {
+    background: #ff5e68;
+}
+
+.track-vu--clipped .track-vu-value {
+    color: #ff7580;
 }
 
 .track-vu-value {
     font-weight: 700;
+    font-size: .48rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 /* Notifications and setup states */

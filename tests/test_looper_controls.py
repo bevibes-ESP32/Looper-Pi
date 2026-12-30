@@ -2,6 +2,7 @@ import queue
 import socket
 import sys
 import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +22,9 @@ from sooperlooper_client import (
     SooperLooperClient,
     SooperLooperError,
     SooperLooperStatus,
+    PEAK_METER_RETURN_PATH,
+    PEAK_METER_UPDATE_INTERVAL_MS,
+    amplitude_to_db,
     decode_osc_message,
     encode_osc_message,
 )
@@ -38,6 +42,9 @@ class FakeSooperLooper:
         self.sync_source_reply = None
         self.omit_sync_source = False
         self.last_sync_source_reply = None
+        self.auto_update_subscriptions = {}
+        self.registered_auto_updates = []
+        self.auto_update_lock = threading.Lock()
         self.controls = [
             {
                 "state": 0.0,
@@ -45,6 +52,7 @@ class FakeSooperLooper:
                 "waiting": 0.0,
                 "loop_len": 0.0,
                 "loop_pos": 0.0,
+                "out_peak_meter": 0.0,
                 "sync": 1.0,
                 "mute_quantized": 1.0,
                 "quantize": 0.0,
@@ -95,6 +103,21 @@ class FakeSooperLooper:
                 (return_url, self.version, self.loop_count),
             )
             return
+        if path.startswith("/sl/") and path.endswith("/register_auto_update"):
+            loop_index = int(path.split("/")[2])
+            control, interval, return_url, return_path = arguments
+            key = (loop_index, control, return_url, return_path)
+            with self.auto_update_lock:
+                self.auto_update_subscriptions[key] = interval
+                self.registered_auto_updates.append(key)
+            return
+        if path.startswith("/sl/") and path.endswith("/unregister_auto_update"):
+            loop_index = int(path.split("/")[2])
+            control, return_url, return_path = arguments
+            key = (loop_index, control, return_url, return_path)
+            with self.auto_update_lock:
+                self.auto_update_subscriptions.pop(key, None)
+            return
         if path == "/get":
             control, return_url, return_path = arguments
             if control == "sync_source" and not self.omit_sync_source:
@@ -117,6 +140,23 @@ class FakeSooperLooper:
             return
         self.commands.put((path, arguments))
 
+    def send_peak_meter(self, loop_index, amplitude):
+        with self.auto_update_lock:
+            subscriptions = [
+                key
+                for key in self.auto_update_subscriptions
+                if key[0] == loop_index and key[1] == "out_peak_meter"
+            ]
+        if not subscriptions:
+            return False
+        _index, _control, return_url, return_path = subscriptions[0]
+        self._reply(
+            return_url,
+            return_path,
+            (loop_index, "out_peak_meter", amplitude),
+        )
+        return True
+
 
 class FakeClock:
     def __init__(self):
@@ -134,7 +174,8 @@ class FakeClock:
 
 def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
               loop_pos=0.0, sync=False, mute_quantized=False, quantize=0,
-              rec_thresh=0.0, round_integer_tempo=False, overdub_quantized=False):
+              rec_thresh=0.0, round_integer_tempo=False, overdub_quantized=False,
+              out_peak_meter=None):
     return LoopStatus(
         index=index,
         state=state,
@@ -148,11 +189,32 @@ def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
         rec_thresh=rec_thresh,
         round_integer_tempo=round_integer_tempo,
         overdub_quantized=overdub_quantized,
+        out_peak_meter=out_peak_meter,
     )
 
 
-def make_snapshot(*loops, sync_source=-1.0):
-    return SooperLooperStatus("1.7.8", 4, sync_source, tuple(loops))
+def make_snapshot(*loops, sync_source=-1.0, peak_meter_error=None):
+    return SooperLooperStatus(
+        "1.7.8",
+        4,
+        sync_source,
+        tuple(loops),
+        peak_meter_error,
+    )
+
+
+def wait_until(predicate, timeout=1.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        threading.Event().wait(0.01)
+    return predicate()
+
+
+def client_meter_values(client):
+    with client._peak_meter_lock:
+        return tuple(client._peak_meter_values)
 
 
 def transport_status(state):
@@ -174,6 +236,153 @@ class SooperLooperOSCClientTests(unittest.TestCase):
     def setUp(self):
         self.engine = FakeSooperLooper()
         self.addCleanup(self.engine.close)
+
+    def test_peak_meter_auto_updates_are_received_per_track_and_cleaned_up(self):
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+            enable_peak_meter_updates=True,
+        )
+        self.addCleanup(client.close)
+
+        initial = client.status()
+
+        self.assertEqual(
+            [loop.out_peak_meter for loop in initial.loops],
+            [None] * 4,
+        )
+        self.assertTrue(
+            wait_until(lambda: len(self.engine.registered_auto_updates) == 4)
+        )
+        self.assertTrue(
+            wait_until(lambda: client_meter_values(client) == (0.0,) * 4)
+        )
+        with self.engine.auto_update_lock:
+            self.assertEqual(
+                {
+                    key[0]: self.engine.auto_update_subscriptions[key]
+                    for key in self.engine.auto_update_subscriptions
+                },
+                {index: PEAK_METER_UPDATE_INTERVAL_MS for index in range(4)},
+            )
+
+        amplitudes = (0.1, 0.25, 0.5, 1.25)
+        for loop_index, amplitude in enumerate(amplitudes):
+            self.assertTrue(self.engine.send_peak_meter(loop_index, amplitude))
+
+        def received_all_values():
+            values = client_meter_values(client)
+            return all(
+                value is not None and abs(value - expected) < 1e-5
+                for value, expected in zip(values, amplitudes)
+            )
+
+        self.assertTrue(wait_until(received_all_values))
+        result = client.status()
+        for loop, amplitude in zip(result.loops, amplitudes):
+            with self.subTest(loop=loop.index):
+                self.assertAlmostEqual(loop.out_peak_meter, amplitude, places=5)
+        self.assertIsNone(result.peak_meter_error)
+
+        client.status()
+        self.assertEqual(len(self.engine.registered_auto_updates), 4)
+        receiver = client._peak_meter_thread
+        client.close()
+        self.assertTrue(wait_until(lambda: not self.engine.auto_update_subscriptions))
+        self.assertIsNotNone(receiver)
+        self.assertFalse(receiver.is_alive())
+
+    def test_peak_meter_subscription_recovers_after_temporary_status_loss(self):
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.2,
+            enable_peak_meter_updates=True,
+        )
+        self.addCleanup(client.close)
+        client.status()
+        self.assertTrue(
+            wait_until(lambda: len(self.engine.registered_auto_updates) == 4)
+        )
+        self.assertTrue(self.engine.send_peak_meter(0, 0.75))
+        self.assertTrue(
+            wait_until(
+                lambda: client_meter_values(client)[0] is not None
+            )
+        )
+
+        self.engine.omit_sync_source = True
+        with self.assertRaises(SooperLooperError):
+            client.status()
+        with client._peak_meter_lock:
+            self.assertEqual(client._peak_meter_values, [None] * 4)
+
+        self.engine.omit_sync_source = False
+        recovered = client.status()
+
+        self.assertIsNone(recovered.peak_meter_error)
+        self.assertTrue(
+            wait_until(lambda: len(self.engine.registered_auto_updates) == 8)
+        )
+        self.assertTrue(
+            wait_until(lambda: client_meter_values(client) == (0.0,) * 4)
+        )
+        self.assertEqual(len(self.engine.auto_update_subscriptions), 4)
+
+    def test_peak_meter_initial_query_reports_silence_without_auto_change(self):
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+            enable_peak_meter_updates=True,
+        )
+        self.addCleanup(client.close)
+        client.status()
+
+        self.assertTrue(
+            wait_until(
+                lambda: client_meter_values(client) == (0.0,) * 4
+            )
+        )
+        result = client.status()
+
+        self.assertEqual(
+            [loop.out_peak_meter for loop in result.loops],
+            [0.0] * 4,
+        )
+
+    def test_invalid_peak_meter_packets_are_ignored(self):
+        client = SooperLooperClient()
+        for loop_index, control, amplitude in (
+            (-1, "out_peak_meter", 0.5),
+            (4, "out_peak_meter", 0.5),
+            (0, "loop_len", 0.5),
+            (0, "out_peak_meter", -0.5),
+        ):
+            with self.subTest(loop_index=loop_index, control=control):
+                packet = encode_osc_message(
+                    PEAK_METER_RETURN_PATH,
+                    (loop_index, control, amplitude),
+                )
+                client._process_peak_meter_packet(packet)
+        with client._peak_meter_lock:
+            self.assertEqual(client._peak_meter_values, [None] * 4)
+
+    def test_peak_meter_amplitude_to_db_handles_zero_and_invalid_values(self):
+        self.assertEqual(amplitude_to_db(0.0), -60.0)
+        self.assertAlmostEqual(amplitude_to_db(0.5), -6.0206, places=3)
+        self.assertEqual(amplitude_to_db(1.0), 0.0)
+        for value in (
+            -0.5,
+            True,
+            float("nan"),
+            float("inf"),
+            10**1000,
+            "invalid",
+        ):
+            with self.subTest(value=value):
+                self.assertIsNone(amplitude_to_db(value))
 
     def test_status_parses_native_global_sync_source_reply(self):
         self.engine.controls[0].update(
@@ -595,6 +804,39 @@ class LooperControllerTests(unittest.TestCase):
             [track["primary_action"] for track in tracks],
             ["record", "play", "overdub", "play"],
         )
+
+    def test_status_transmits_peak_meter_amplitudes_and_db_per_track(self):
+        controller = self.make_controller()
+        snapshot = make_snapshot(
+            make_loop(0, out_peak_meter=0.5),
+            make_loop(1, out_peak_meter=0.0),
+            make_loop(2, out_peak_meter=1.25),
+            make_loop(3),
+        )
+
+        result = controller._serialize_status(snapshot)
+        tracks = result["tracks"]
+
+        self.assertIsNone(result["peak_meter_error"])
+        self.assertEqual(
+            [track["out_peak_meter"] for track in tracks],
+            [0.5, 0.0, 1.25, None],
+        )
+        self.assertAlmostEqual(tracks[0]["out_peak_meter_db"], -6.0206, places=3)
+        self.assertEqual(tracks[1]["out_peak_meter_db"], -60.0)
+        self.assertGreater(tracks[2]["out_peak_meter_db"], 0.0)
+        self.assertIsNone(tracks[3]["out_peak_meter_db"])
+
+        failed_meter = controller._serialize_status(
+            make_snapshot(
+                make_loop(0, out_peak_meter=0.75),
+                *self.loops[1:],
+                peak_meter_error="récepteur indisponible",
+            )
+        )
+        self.assertEqual(failed_meter["peak_meter_error"], "récepteur indisponible")
+        self.assertIsNone(failed_meter["tracks"][0]["out_peak_meter"])
+        self.assertIsNone(failed_meter["tracks"][0]["out_peak_meter_db"])
 
     def test_empty_state_20_status_exposes_record_action(self):
         controller = self.make_controller()

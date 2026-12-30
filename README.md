@@ -81,6 +81,13 @@ OSC avant d'envoyer une commande. Si le moteur est absent ou incompatible, les
 boutons sont désactivés et l'erreur est affichée. `install-looper.sh` installe
 le binaire mais ne lance ni ne gère son cycle de vie; aucun service SooperLooper
 n'est ajouté ou redémarré par cette intégration.
+Chaque piste expose aussi son niveau de crête natif `out_peak_meter` par
+`register_auto_update` (intervalle demandé : 100 ms). Le client OSC conserve
+seulement la dernière valeur; la réponse `/looper/status` existante la regroupe
+avec les états et reste interrogée à 400 ms. Le navigateur lisse l'affichage
+localement, sans requête supplémentaire. L'amplitude 1 correspond à 0 dB et
+les valeurs supérieures indiquent une saturation. Cette mesure reste à valider
+sur le Raspberry Pi et avec l'interface audio réelle.
 
 Sur chaque piste, l'appui court du bouton principal sélectionne `record`,
 `overdub` ou `mute_off` d'après l'état OSC; son appui long alterne les requêtes

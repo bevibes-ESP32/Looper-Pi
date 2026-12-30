@@ -14,6 +14,7 @@ from sooperlooper_client import (
     SooperLooperClient,
     SooperLooperError,
     SooperLooperStatus,
+    amplitude_to_db,
 )
 from transport_client import TransportClientError, request_transport
 
@@ -947,6 +948,15 @@ class LooperController:
         tracks = []
         for loop in snapshot.loops:
             track = asdict(loop)
+            peak_meter_amplitude = (
+                None if snapshot.peak_meter_error else loop.out_peak_meter
+            )
+            peak_meter_db = amplitude_to_db(peak_meter_amplitude)
+            if peak_meter_db is None:
+                track["out_peak_meter"] = None
+            else:
+                track["out_peak_meter"] = peak_meter_amplitude
+            track["out_peak_meter_db"] = peak_meter_db
             for control in (
                 "quantize",
                 "rec_thresh",
@@ -969,6 +979,7 @@ class LooperController:
             "version": snapshot.version,
             "loop_count": snapshot.loop_count,
             "sync_source": snapshot.sync_source,
+            "peak_meter_error": snapshot.peak_meter_error,
             "mode": self._mode,
             "tracks": tracks,
         }

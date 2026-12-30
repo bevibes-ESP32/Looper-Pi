@@ -798,6 +798,9 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(
             page.count('data-track-button="secondary" type="button"'), 4
         )
+        self.assertEqual(page.count('class="track-vu" data-vu-meter'), 4)
+        self.assertEqual(page.count('class="track-vu-fill" data-vu-fill'), 4)
+        self.assertEqual(page.count('class="track-vu-value" data-vu-value'), 4)
         self.assertEqual(
             page.count('class="track-command-icon" data-primary-icon="record"'),
             4,
@@ -857,6 +860,37 @@ class TransportWebTests(unittest.TestCase):
         self.assertNotIn('"/down"', page)
         self.assertNotIn('"/up"', page)
 
+    def test_looper_peak_meters_use_native_status_and_local_smoothing(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+        animation = page.split("function animateVuMeters(timestamp)", 1)[1].split(
+            "\n    function setVuTarget", 1
+        )[0]
+        styles = (ROOT / "web" / "static" / "app.css").read_text(
+            encoding="utf-8"
+        )
+        installer = (ROOT / "install-web.sh").read_text(encoding="utf-8")
+
+        self.assertEqual(page.count('fetch("/looper/status"'), 1)
+        self.assertIn("statusIntervalMilliseconds = 400", page)
+        self.assertIn("window.requestAnimationFrame(animateVuMeters)", page)
+        self.assertIn("Math.exp(-elapsed / timeConstant)", animation)
+        self.assertNotIn("fetch(", animation)
+        self.assertIn("track.out_peak_meter_db", page)
+        self.assertIn("amplitude >= 1", page)
+        self.assertIn(".track-vu-fill", styles)
+        self.assertIn("transform-origin: left center", styles)
+        self.assertIn(".track-vu--clipped .track-vu-fill", styles)
+        self.assertIn('download "audio/sooperlooper_client.py"', installer)
+        self.assertIn(
+            'install -m 0644 "$TEMP_DIR/sooperlooper_client.py" '
+            '"$app_dir/audio/sooperlooper_client.py"',
+            installer,
+        )
+
     def test_shared_shell_separates_pages_and_keeps_audio_settings_in_setup(self):
         page = web.render_page(
             {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
@@ -899,7 +933,7 @@ class TransportWebTests(unittest.TestCase):
         self.assertNotIn("fetch(", navigation_script)
         self.assertNotIn("XMLHttpRequest", navigation_script)
         self.assertEqual(page.count('fetch("/transport/status"'), 1)
-        self.assertEqual(page.count("requestAnimationFrame("), 1)
+        self.assertIn("window.requestAnimationFrame(renderTimelineFrame)", page)
 
     def test_timeline_interpolates_one_anchor_without_polling_per_frame(self):
         page = web.render_page(
@@ -917,7 +951,10 @@ class TransportWebTests(unittest.TestCase):
             "function synchronizeTimeline(result, count, progress)", 1
         )[1].split("\n    async function updateStatus", 1)[0]
 
-        self.assertEqual(page.count("requestAnimationFrame("), 1)
+        self.assertEqual(
+            page.count("window.requestAnimationFrame(renderTimelineFrame)"),
+            1,
+        )
         self.assertEqual(page.count('fetch("/transport/status"'), 1)
         self.assertIn("performance.now()", page)
         self.assertIn("now - anchor.receivedAt", interpolation)
@@ -952,7 +989,15 @@ class TransportWebTests(unittest.TestCase):
         status_result = {
             "available": True,
             "mode": "single",
-            "tracks": [],
+            "peak_meter_error": None,
+            "tracks": [
+                {
+                    "index": index,
+                    "out_peak_meter": 0.5,
+                    "out_peak_meter_db": -6.0206,
+                }
+                for index in range(4)
+            ],
         }
         controller = mock.Mock()
         controller.status.return_value = status_result

@@ -140,10 +140,10 @@ def _page_placeholders() -> str:
 </button>
 <span class="track-pan-scale" aria-hidden="true"><span>L</span><span>C</span><span>R</span></span>
 </div>
-<div class="track-vu" role="img" aria-label="Niveau audio indisponible">
-<span class="track-vu-label">VU</span>
-<span class="track-vu-scale" aria-hidden="true"></span>
-<span class="track-vu-value">N/D</span>
+<div class="track-vu" data-vu-meter data-target-level="0" data-current-level="0" role="img" aria-label="Niveau audio indisponible">
+<span class="track-vu-label" aria-hidden="true">VU</span>
+<span class="track-vu-scale" aria-hidden="true"><span class="track-vu-fill" data-vu-fill></span></span>
+<span class="track-vu-value" data-vu-value>N/D</span>
 </div>
 </article>"""
                 )
