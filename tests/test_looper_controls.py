@@ -783,6 +783,54 @@ class LooperControllerTests(unittest.TestCase):
 
         self.assertEqual(self.hits, [])
 
+    def test_native_no_next_state_sentinel_is_accepted_for_stable_playback(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, next_state=-1, loop_len=4.0),
+            *self.loops[1:],
+        )
+
+        result = controller.status()
+
+        self.assertEqual(result["tracks"][0]["state"], 4)
+        self.assertEqual(result["tracks"][0]["next_state"], -1)
+        self.assertFalse(result["tracks"][0]["waiting"])
+        self.assertFalse(result["tracks"][0]["transition_pending"])
+
+    def test_state_minus_one_remains_invalid(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, -1, next_state=-1),
+            *self.loops[1:],
+        )
+
+        with self.assertRaisesRegex(LooperControlError, "incohérent"):
+            controller.status()
+
+        self.assertEqual(self.hits, [])
+
+    def test_unknown_next_state_other_than_minus_one_remains_invalid(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 4, next_state=21, loop_len=4.0),
+            *self.loops[1:],
+        )
+
+        with self.assertRaisesRegex(LooperControlError, "incohérent"):
+            controller.status()
+
+        self.assertEqual(self.hits, [])
+
+    def test_minus_one_next_state_does_not_create_a_pending_transition(self):
+        loop = make_loop(0, 4, next_state=-1, loop_len=4.0)
+
+        self.assertFalse(LooperController._engine_transition_pending(loop))
+
+    def test_waiting_still_marks_a_real_next_state_transition_pending(self):
+        loop = make_loop(0, 4, next_state=10, waiting=True, loop_len=4.0)
+
+        self.assertTrue(LooperController._engine_transition_pending(loop))
+
     def test_initialization_reconciles_multiple_audible_tracks(self):
         controller = self.make_controller()
         self.snapshot = make_snapshot(
