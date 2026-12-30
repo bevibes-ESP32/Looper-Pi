@@ -49,6 +49,7 @@ WAIT_STATES = frozenset({1, 3})
 ENGINE_TRANSITION_STATES = frozenset({1, 3, 15, 16, 17, 18, 19})
 ACTIVE_STATES = frozenset({1, 2, 3, 5})
 OPERATION_STATES = frozenset({2, 5})
+EXCLUSIVE_FINISH_STATES = frozenset({2, 5, 6, 7, 8, 13})
 SILENT_STATES = frozenset({0, 10, 14, 20})
 RECONCILE_TIMEOUT = 5.0
 RECONCILE_POLL_INTERVAL = 0.05
@@ -142,25 +143,52 @@ class LooperController:
         with self._lock:
             snapshot = self._read_valid_snapshot()
             preview = snapshot.loops[loop_index]
+            empty_record_request = (
+                button == "primary"
+                and gesture == "short"
+                and preview.state in {0, 20}
+                and preview.loop_len <= 0.0
+            )
             if self._engine_transition_pending(preview):
                 raise LooperActionConflict(
                     "Une transition SooperLooper est en attente; "
                     "attendez sa confirmation avant une autre commande."
                 )
-            if button == "primary" and gesture == "short" and (
-                preview.state == 4
-                or (
-                    preview.state in {0, 20}
-                    and preview.loop_len <= 0.0
-                )
-            ):
+            initial_transfer_source: LoopStatus | None = None
+            if button == "primary" and gesture == "short" and preview.state == 4:
                 self._ensure_single_mode_available(snapshot, loop_index)
+            elif empty_record_request and self._mode == SINGLE:
+                initial_transfer_source = self._single_transfer_source(
+                    snapshot,
+                    loop_index,
+                )
             snapshot = self._prepare_snapshot(
                 snapshot=snapshot,
             )
             self._reconcile_reservations(snapshot)
             self._reconcile_history(snapshot)
             loop = snapshot.loops[loop_index]
+            transfer_source_index: int | None = None
+            if empty_record_request and self._mode == SINGLE:
+                transfer_source = self._single_transfer_source(
+                    snapshot,
+                    loop_index,
+                )
+                initial_source_index = (
+                    None
+                    if initial_transfer_source is None
+                    else initial_transfer_source.index
+                )
+                current_source_index = (
+                    None if transfer_source is None else transfer_source.index
+                )
+                if current_source_index != initial_source_index:
+                    raise LooperActionConflict(
+                        "L’état des pistes a changé pendant la préparation du "
+                        "transfert REC; aucune commande n’a été envoyée."
+                    )
+                if transfer_source is not None:
+                    transfer_source_index = transfer_source.index
             transition_pending = self._is_transition_pending(loop)
             is_clear = button == "secondary" and gesture == "long"
             if transition_pending:
@@ -197,14 +225,31 @@ class LooperController:
                     (command == "record" and reserve_target == 2)
                     or (command == "overdub" and reserve_target == 5)
                 ):
-                    self._ensure_single_mode_available(snapshot, loop_index)
+                    if (
+                        command == "record"
+                        and reserve_target == 2
+                        and empty_record_request
+                        and self._mode == SINGLE
+                    ):
+                        if transfer_source_index is None:
+                            self._ensure_single_mode_available(
+                                snapshot,
+                                loop_index,
+                            )
+                        else:
+                            command = "record_exclusive"
+                    else:
+                        self._ensure_single_mode_available(snapshot, loop_index)
 
             if self._mode == SINGLE:
-                preferred_loop = (
-                    loop_index
-                    if command in {"record", "overdub", "mute_off", "undo", "redo"}
-                    else None
-                )
+                if command == "record_exclusive":
+                    preferred_loop = transfer_source_index
+                else:
+                    preferred_loop = (
+                        loop_index
+                        if command in {"record", "overdub", "mute_off", "undo", "redo"}
+                        else None
+                    )
                 snapshot = self._reconcile_single_audibility(
                     snapshot,
                     preferred_loop=preferred_loop,
@@ -216,11 +261,30 @@ class LooperController:
                         "l’arbitrage SINGLE; aucune commande n’a été envoyée."
                     )
 
-            if command == "record" and reserve_target == 2:
+            if command in {"record", "record_exclusive"} and reserve_target == 2:
                 self._ensure_transport_rolling()
             elif command == "mute_off" and loop.sync and loop.mute_quantized:
                 if math.isclose(snapshot.sync_source, -1.0, abs_tol=0.001):
                     self._ensure_transport_rolling()
+
+            if transfer_source_index is not None:
+                latest_snapshot = self._read_valid_snapshot()
+                self._reconcile_reservations(latest_snapshot)
+                latest_source = self._single_transfer_source(
+                    latest_snapshot,
+                    loop_index,
+                )
+                if (
+                    latest_source is None
+                    or latest_source.index != transfer_source_index
+                    or latest_snapshot.loops[loop_index].state not in {0, 20}
+                    or latest_snapshot.loops[loop_index].loop_len > 0.0
+                ):
+                    raise LooperActionConflict(
+                        "Les états ont changé avant record_exclusive; "
+                        "aucune commande n’a été envoyée."
+                    )
+                snapshot = latest_snapshot
 
             self.client.hit(loop_index, command)
             sent_at = self.monotonic()
@@ -231,20 +295,68 @@ class LooperController:
                     sent_at,
                     False,
                 )
+            if transfer_source_index is not None:
+                self._reservations[transfer_source_index] = (
+                    4,
+                    sent_at,
+                    False,
+                )
+                self._last_dispatch_at[transfer_source_index] = sent_at
             self._last_dispatch_at[loop_index] = sent_at
             if is_clear:
                 self._last_clear_at[loop_index] = sent_at
             if next_history is not None:
                 self._next_history[loop_index] = next_history
-            elif command in {"record", "overdub"}:
+            elif command in {"record", "record_exclusive", "overdub"}:
                 self._next_history[loop_index] = "undo"
             elif command == "undo_all":
                 self._next_history[loop_index] = "redo"
+
+            transfer_confirmed = False
+            if transfer_source_index is not None:
+                snapshot = self._wait_for_transfer_confirmation(
+                    transfer_source_index,
+                    loop_index,
+                )
+                try:
+                    snapshot = self._reconcile_single_audibility(
+                        snapshot,
+                        preferred_loop=loop_index,
+                    )
+                except LooperControlError as exc:
+                    raise LooperControlError(
+                        "record_exclusive a été confirmé, mais l’audibilité "
+                        "SINGLE n’a pas pu être réconciliée; aucune restauration "
+                        f"automatique n’a été tentée. {exc}"
+                    ) from exc
+                source_after = snapshot.loops[transfer_source_index]
+                target_after = snapshot.loops[loop_index]
+                if (
+                    source_after.state not in {10, 20}
+                    or target_after.state != 2
+                    or self._engine_transition_pending(source_after)
+                    or self._engine_transition_pending(target_after)
+                ):
+                    raise LooperControlError(
+                        "Transfert record_exclusive envoyé, mais les états "
+                        "finaux SINGLE ne sont pas confirmés; aucune seconde "
+                        "commande n’a été envoyée."
+                    )
+                self._reconcile_reservations(snapshot)
+                self._reconcile_history(snapshot)
+                transfer_confirmed = True
 
             message = (
                 f"Commande native {command} envoyée; "
                 "attente de confirmation de l’état SooperLooper."
             )
+            if transfer_confirmed:
+                message = (
+                    f"Transfert record_exclusive confirmé : la piste "
+                    f"{transfer_source_index + 1} a terminé son opération et "
+                    f"est muette en lecture interne; la piste {loop_index + 1} "
+                    "est en REC."
+                )
             if command in {"undo", "redo"}:
                 message += (
                     " La disponibilité n’est pas exposée par l’OSC; "
@@ -338,6 +450,14 @@ class LooperController:
                 or type(loop.waiting) is not bool
                 or type(loop.sync) is not bool
                 or type(loop.mute_quantized) is not bool
+                or type(loop.quantize) is not int
+                or loop.quantize not in range(4)
+                or isinstance(loop.rec_thresh, bool)
+                or not isinstance(loop.rec_thresh, (int, float))
+                or not math.isfinite(float(loop.rec_thresh))
+                or not 0.0 <= loop.rec_thresh <= 1.0
+                or type(loop.round_integer_tempo) is not bool
+                or type(loop.overdub_quantized) is not bool
             ):
                 raise LooperControlError(
                     f"État OSC incomplet ou incohérent pour la piste "
@@ -376,6 +496,190 @@ class LooperController:
             self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
             snapshot = self._read_valid_snapshot()
         return snapshot
+
+    def _wait_for_transfer_confirmation(
+        self,
+        source_index: int,
+        target_index: int,
+    ) -> SooperLooperStatus:
+        deadline = self.monotonic() + RECONCILE_TIMEOUT
+        while True:
+            try:
+                snapshot = self._read_valid_snapshot()
+            except (LooperControlError, SooperLooperError) as exc:
+                raise LooperControlError(
+                    "record_exclusive a été envoyé, mais la relecture OSC "
+                    f"n’a pas permis de confirmer le transfert: {exc}; "
+                    "aucune seconde commande n’a été envoyée."
+                ) from exc
+
+            source = snapshot.loops[source_index]
+            target = snapshot.loops[target_index]
+            source_stable_playing = (
+                source.state == 4
+                and not self._engine_transition_pending(source)
+            )
+            target_stable_recording = (
+                target.state == 2
+                and not self._engine_transition_pending(target)
+            )
+            target_waiting_to_start = (
+                target.state == 1
+                and target.waiting
+                and target.next_state in {-1, 2}
+            )
+
+            if (
+                target.state == 2
+                and source.state in {2, 3, 5}
+            ):
+                raise LooperControlError(
+                    "record_exclusive a révélé deux pistes simultanément "
+                    "engagées; aucune autre commande n’a été envoyée."
+                )
+            if source_stable_playing and (
+                target_stable_recording or target_waiting_to_start
+            ):
+                return snapshot
+
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                raise LooperControlError(
+                    "Délai dépassé après record_exclusive sans confirmation "
+                    "des états source/cible; aucune seconde commande n’a été "
+                    "envoyée."
+                )
+            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+    def _single_transfer_source(
+        self,
+        snapshot: SooperLooperStatus,
+        target_index: int,
+    ) -> LoopStatus | None:
+        pending = [
+            loop
+            for loop in snapshot.loops
+            if self._is_transition_pending(loop)
+        ]
+        if pending:
+            indices = ", ".join(str(loop.index + 1) for loop in pending)
+            raise LooperActionConflict(
+                "Transfert REC refusé : une transition SooperLooper est en "
+                f"cours sur la ou les pistes {indices}; aucune commande OSC "
+                "n’a été envoyée."
+            )
+
+        sources = [
+            loop
+            for loop in snapshot.loops
+            if loop.index != target_index and loop.state in OPERATION_STATES
+        ]
+        if len(sources) > 1:
+            raise LooperActionConflict(
+                "Transfert REC refusé : plusieurs pistes sont en REC/OVERDUB; "
+                "aucune source ne sera choisie arbitrairement."
+            )
+        if not sources:
+            return None
+
+        additional_operations = [
+            loop
+            for loop in snapshot.loops
+            if loop.index != target_index
+            and loop.index != sources[0].index
+            and loop.state in EXCLUSIVE_FINISH_STATES
+        ]
+        if additional_operations:
+            indices = ", ".join(
+                str(loop.index + 1) for loop in additional_operations
+            )
+            raise LooperActionConflict(
+                "Transfert REC refusé : record_exclusive interromprait aussi "
+                f"une autre opération sur les pistes {indices}."
+            )
+
+        source = sources[0]
+        target = snapshot.loops[target_index]
+        self._validate_transfer_sync(source, target, snapshot)
+        return source
+
+    def _validate_transfer_sync(
+        self,
+        source: LoopStatus,
+        target: LoopStatus,
+        snapshot: SooperLooperStatus,
+    ) -> None:
+        if source.sync != target.sync:
+            raise LooperActionConflict(
+                "Transfert REC refusé : Sync diffère entre la source et la "
+                "cible; les frontières de transition ne sont pas garanties."
+            )
+
+        if not source.sync:
+            if target.rec_thresh > 0.0:
+                raise LooperActionConflict(
+                    "Transfert REC refusé : le seuil REC de la cible peut "
+                    "retarder son démarrage après la fin de la source."
+                )
+            if source.state == 2 and source.round_integer_tempo:
+                raise LooperActionConflict(
+                    "Transfert REC refusé : round_integer_tempo peut retarder "
+                    "la fin de la source."
+                )
+            if (
+                source.state == 5
+                and source.overdub_quantized
+                and source.quantize != 0
+            ):
+                raise LooperActionConflict(
+                    "Transfert REC refusé : l’overdub source attend une "
+                    "frontière quantifiée alors que la cible démarrerait "
+                    "immédiatement."
+                )
+            return
+
+        if source.quantize == 0 or source.quantize != target.quantize:
+            raise LooperActionConflict(
+                "Transfert REC refusé : les réglages Quantize de la source "
+                "et de la cible ne définissent pas la même frontière."
+            )
+        if source.state == 5 and not source.overdub_quantized:
+            raise LooperActionConflict(
+                "Transfert REC refusé : l’overdub source n’est pas quantifié "
+                "et ne peut pas être aligné sur le démarrage de la cible."
+            )
+
+        sync_source = round(snapshot.sync_source)
+        if not math.isclose(
+            snapshot.sync_source,
+            sync_source,
+            abs_tol=0.001,
+        ):
+            raise LooperActionConflict(
+                "Transfert REC refusé : sync_source n’est pas un index connu."
+            )
+        if sync_source == 0 or sync_source not in {-3, -2, -1, 1, 2, 3, 4}:
+            raise LooperActionConflict(
+                "Transfert REC refusé : aucune source de synchronisation "
+                "partagée et vérifiable n’est disponible."
+            )
+        if sync_source > 0:
+            sync_loop_index = sync_source - 1
+            if sync_loop_index in {source.index, target.index}:
+                raise LooperActionConflict(
+                    "Transfert REC refusé : la source de synchronisation est "
+                    "la piste source ou la piste cible."
+                )
+            sync_loop = snapshot.loops[sync_loop_index]
+            if (
+                sync_loop.state != 4
+                or sync_loop.loop_len <= 0.0
+                or self._is_transition_pending(sync_loop)
+            ):
+                raise LooperActionConflict(
+                    "Transfert REC refusé : la boucle source de synchronisation "
+                    "n’est pas en lecture stable."
+                )
 
     @staticmethod
     def _is_audible(loop: LoopStatus) -> bool:
@@ -630,6 +934,13 @@ class LooperController:
         tracks = []
         for loop in snapshot.loops:
             track = asdict(loop)
+            for control in (
+                "quantize",
+                "rec_thresh",
+                "round_integer_tempo",
+                "overdub_quantized",
+            ):
+                track.pop(control)
             track["state_name"] = STATE_NAMES.get(
                 loop.state, f"unknown ({loop.state})"
             )

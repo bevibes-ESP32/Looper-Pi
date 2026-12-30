@@ -22,10 +22,15 @@ LOOP_CONTROLS = (
     "loop_pos",
     "sync",
     "mute_quantized",
+    "quantize",
+    "rec_thresh",
+    "round_integer_tempo",
+    "overdub_quantized",
 )
 HIT_COMMANDS = frozenset(
     {
         "record",
+        "record_exclusive",
         "overdub",
         "mute_on",
         "mute_off",
@@ -50,6 +55,10 @@ class LoopStatus:
     loop_pos: float
     sync: bool
     mute_quantized: bool
+    quantize: int
+    rec_thresh: float
+    round_integer_tempo: bool
+    overdub_quantized: bool
 
 
 @dataclass(frozen=True)
@@ -289,6 +298,18 @@ class SooperLooperClient:
                 loop_pos=values[(index, "loop_pos")],
                 sync=values[(index, "sync")] != 0.0,
                 mute_quantized=values[(index, "mute_quantized")] != 0.0,
+                quantize=self._indexed_value(
+                    values[(index, "quantize")], "quantize"
+                ),
+                rec_thresh=values[(index, "rec_thresh")],
+                round_integer_tempo=self._boolean_value(
+                    values[(index, "round_integer_tempo")],
+                    "round_integer_tempo",
+                ),
+                overdub_quantized=self._boolean_value(
+                    values[(index, "overdub_quantized")],
+                    "overdub_quantized",
+                ),
             )
             for index in range(TRACK_COUNT)
         )
@@ -307,6 +328,23 @@ class SooperLooperClient:
                 f"La valeur OSC {control} de SooperLooper n’est pas un état entier."
             )
         return int(rounded)
+
+    @staticmethod
+    def _indexed_value(value: float, control: str) -> int:
+        rounded = round(value)
+        if not math.isclose(value, rounded, abs_tol=0.001):
+            raise SooperLooperError(
+                f"La valeur OSC {control} de SooperLooper n’est pas un index entier."
+            )
+        return int(rounded)
+
+    @staticmethod
+    def _boolean_value(value: float, control: str) -> bool:
+        if value not in {0.0, 1.0}:
+            raise SooperLooperError(
+                f"La valeur OSC {control} de SooperLooper n’est pas booléenne."
+            )
+        return value == 1.0
 
     def hit(self, loop_index: int, command: str) -> None:
         if type(loop_index) is not int or not 0 <= loop_index < TRACK_COUNT:

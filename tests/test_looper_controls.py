@@ -47,6 +47,10 @@ class FakeSooperLooper:
                 "loop_pos": 0.0,
                 "sync": 1.0,
                 "mute_quantized": 1.0,
+                "quantize": 0.0,
+                "rec_thresh": 0.0,
+                "round_integer_tempo": 0.0,
+                "overdub_quantized": 0.0,
             }
             for _ in range(4)
         ]
@@ -129,7 +133,8 @@ class FakeClock:
 
 
 def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
-              loop_pos=0.0, sync=False, mute_quantized=False):
+              loop_pos=0.0, sync=False, mute_quantized=False, quantize=0,
+              rec_thresh=0.0, round_integer_tempo=False, overdub_quantized=False):
     return LoopStatus(
         index=index,
         state=state,
@@ -139,6 +144,10 @@ def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
         loop_pos=loop_pos,
         sync=sync,
         mute_quantized=mute_quantized,
+        quantize=quantize,
+        rec_thresh=rec_thresh,
+        round_integer_tempo=round_integer_tempo,
+        overdub_quantized=overdub_quantized,
     )
 
 
@@ -172,6 +181,10 @@ class SooperLooperOSCClientTests(unittest.TestCase):
             next_state=4.0,
             loop_len=3.5,
             loop_pos=1.25,
+            quantize=2.0,
+            rec_thresh=0.25,
+            round_integer_tempo=1.0,
+            overdub_quantized=1.0,
         )
         self.engine.sync_source = 1.0
         client = SooperLooperClient(
@@ -195,6 +208,10 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.assertEqual(result.loops[0].loop_pos, 1.25)
         self.assertTrue(result.loops[0].sync)
         self.assertTrue(result.loops[0].mute_quantized)
+        self.assertEqual(result.loops[0].quantize, 2)
+        self.assertEqual(result.loops[0].rec_thresh, 0.25)
+        self.assertTrue(result.loops[0].round_integer_tempo)
+        self.assertTrue(result.loops[0].overdub_quantized)
 
     def test_status_errors_when_no_valid_global_sync_source_reply_arrives(self):
         self.engine.omit_sync_source = True
@@ -235,17 +252,19 @@ class SooperLooperOSCClientTests(unittest.TestCase):
                 with self.assertRaisesRegex(SooperLooperError, "version 1.7.8"):
                     client.status()
 
-    def test_hit_sends_exact_native_osc_command_without_down_or_up(self):
+    def test_hit_sends_allowed_native_osc_commands_without_down_or_up(self):
         client = SooperLooperClient(
             host=self.engine.address[0],
             port=self.engine.address[1],
         )
 
-        client.hit(2, "undo_all")
-        path, arguments = self.engine.commands.get(timeout=1)
+        for command in ("record_exclusive", "undo_all"):
+            with self.subTest(command=command):
+                client.hit(2, command)
+                path, arguments = self.engine.commands.get(timeout=1)
 
-        self.assertEqual(path, "/sl/2/hit")
-        self.assertEqual(arguments, ("undo_all",))
+                self.assertEqual(path, "/sl/2/hit")
+                self.assertEqual(arguments, (command,))
 
     def test_hit_rejects_unapproved_command_names(self):
         client = SooperLooperClient()
@@ -266,6 +285,12 @@ class LooperControllerTests(unittest.TestCase):
         self.deferred_mutes = {}
         self.status_failures = 0
         self.status_reads = 0
+        self.transfer_status_failures = 0
+        self.transfer_delay_reads = 0
+        self.transfer_never_completes = False
+        self.transfer_overlaps = False
+        self.pending_transfer = None
+        self.exclusive_snapshots = []
         self.client = self.FakeClient(self)
 
     class FakeClient:
@@ -277,6 +302,43 @@ class LooperControllerTests(unittest.TestCase):
             if self.parent.status_failures:
                 self.parent.status_failures -= 1
                 raise SooperLooperError("fake SooperLooper indisponible")
+            if (
+                self.parent.transfer_status_failures
+                and any(command == "record_exclusive" for _, command in self.parent.hits)
+            ):
+                self.parent.transfer_status_failures -= 1
+                raise SooperLooperError("fake état OSC incomplet après transfert")
+
+            pending_transfer = self.parent.pending_transfer
+            if pending_transfer is not None:
+                source_index, target_index, remaining = pending_transfer
+                if remaining is None:
+                    pass
+                elif remaining <= 0:
+                    loops = list(self.parent.snapshot.loops)
+                    loops[source_index] = replace(
+                        loops[source_index],
+                        state=3 if self.parent.transfer_overlaps else 4,
+                        next_state=4 if self.parent.transfer_overlaps else 4,
+                        waiting=self.parent.transfer_overlaps,
+                    )
+                    loops[target_index] = replace(
+                        loops[target_index],
+                        state=2,
+                        next_state=2,
+                        waiting=False,
+                    )
+                    self.parent.snapshot = make_snapshot(
+                        *loops,
+                        sync_source=self.parent.snapshot.sync_source,
+                    )
+                    self.parent.pending_transfer = None
+                else:
+                    self.parent.pending_transfer = (
+                        source_index,
+                        target_index,
+                        remaining - 1,
+                    )
 
             loops = list(self.parent.snapshot.loops)
             for index, (remaining, target_state) in list(
@@ -368,6 +430,65 @@ class LooperControllerTests(unittest.TestCase):
                     next_state=target_state,
                     waiting=False,
                 )
+            elif command == "record_exclusive":
+                sources = [
+                    candidate
+                    for candidate in loops
+                    if candidate.index != loop_index
+                    and candidate.state in {2, 5}
+                ]
+                if len(sources) != 1:
+                    raise AssertionError("record_exclusive requires one source")
+                source = sources[0]
+                if self.parent.transfer_never_completes:
+                    loops[source.index] = replace(
+                        source,
+                        state=3,
+                        next_state=4,
+                        waiting=True,
+                    )
+                    loops[loop_index] = replace(
+                        loop,
+                        state=1,
+                        next_state=2,
+                        waiting=True,
+                    )
+                    self.parent.pending_transfer = (
+                        source.index,
+                        loop_index,
+                        None,
+                    )
+                elif self.parent.transfer_delay_reads:
+                    loops[source.index] = replace(
+                        source,
+                        state=3,
+                        next_state=4,
+                        waiting=True,
+                    )
+                    loops[loop_index] = replace(
+                        loop,
+                        state=1,
+                        next_state=2,
+                        waiting=True,
+                    )
+                    self.parent.pending_transfer = (
+                        source.index,
+                        loop_index,
+                        self.parent.transfer_delay_reads,
+                    )
+                else:
+                    loops[source.index] = replace(
+                        source,
+                        state=4,
+                        next_state=4,
+                        waiting=False,
+                    )
+                    loops[loop_index] = replace(
+                        loop,
+                        state=2,
+                        next_state=2,
+                        waiting=False,
+                    )
             elif command == "undo_all":
                 loops[loop_index] = replace(
                     loop,
@@ -381,6 +502,8 @@ class LooperControllerTests(unittest.TestCase):
                 *loops,
                 sync_source=self.parent.snapshot.sync_source,
             )
+            if command == "record_exclusive":
+                self.parent.exclusive_snapshots.append(self.parent.snapshot)
 
     def make_controller(self, transport_states=()):
         states = list(transport_states)
@@ -534,18 +657,342 @@ class LooperControllerTests(unittest.TestCase):
             [(0, "undo"), (0, "redo"), (0, "overdub"), (0, "undo")],
         )
 
-    def test_single_blocks_concurrent_recording_but_multi_allows_it(self):
+    def test_single_transfers_recording_but_multi_keeps_direct_record(self):
         controller = self.make_controller([transport_status("rolling")])
         self.snapshot = make_snapshot(
             make_loop(0, 2), *self.loops[1:]
         )
 
-        with self.assertRaises(LooperActionConflict):
+        controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits[0], (1, "record_exclusive"))
+
+        self.hits.clear()
+        self.snapshot = make_snapshot(
+            make_loop(0, 2), *self.loops[1:]
+        )
+        multi_controller = self.make_controller([transport_status("rolling")])
+        multi_controller.set_mode("multi")
+        multi_controller.dispatch(1, "primary", "short")
+        self.assertEqual(self.hits, [(1, "record")])
+
+    def test_single_rec_on_empty_transfers_from_recording_with_one_native_hit(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=1.5, loop_pos=0.4),
+            make_loop(1),
+            *self.loops[2:],
+        )
+
+        result = controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(
+            self.hits,
+            [(1, "record_exclusive"), (0, "mute_on")],
+        )
+        self.assertEqual(
+            self.exclusive_snapshots[0].loops[0].state,
+            4,
+        )
+        self.assertEqual(
+            self.exclusive_snapshots[0].loops[1].state,
+            2,
+        )
+        self.assertEqual(self.snapshot.loops[0].state, 10)
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 1.5)
+        self.assertGreater(self.snapshot.loops[0].loop_pos, 0.4)
+        self.assertNotIn((0, "record"), self.hits)
+        self.assertNotIn((0, "overdub"), self.hits)
+        self.assertEqual(self.transport_calls, ["status"])
+        self.assertIn("confirmé", result["message"])
+
+    def test_single_rec_on_empty_transfers_from_overdub_without_clearing_loop(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            make_loop(0, 5, loop_len=4.0, loop_pos=1.0),
+            make_loop(1),
+            *self.loops[2:],
+        )
+
+        controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(
+            self.hits,
+            [(1, "record_exclusive"), (0, "mute_on")],
+        )
+        self.assertEqual(self.snapshot.loops[0].state, 10)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+        self.assertNotIn((0, "overdub"), self.hits)
+
+    def test_single_transfer_waits_for_matching_quantized_states(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.transfer_delay_reads = 2
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=2.0, sync=True, quantize=2),
+            make_loop(1, sync=True, quantize=2),
+            *self.loops[2:],
+        )
+
+        controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.exclusive_snapshots[0].loops[0].state, 3)
+        self.assertTrue(self.exclusive_snapshots[0].loops[0].waiting)
+        self.assertEqual(self.exclusive_snapshots[0].loops[1].state, 1)
+        self.assertTrue(self.exclusive_snapshots[0].loops[1].waiting)
+        self.assertEqual(self.snapshot.loops[0].state, 10)
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+        self.assertEqual(
+            [command for _, command in self.hits].count("record_exclusive"),
+            1,
+        )
+
+    def test_single_transfer_supports_quantize_cycle(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            make_loop(
+                0,
+                5,
+                loop_len=2.0,
+                sync=True,
+                quantize=1,
+                overdub_quantized=True,
+            ),
+            make_loop(1, sync=True, quantize=1),
+            *self.loops[2:],
+        )
+
+        controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.exclusive_snapshots[0].loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[0].state, 10)
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+        self.assertEqual(
+            [command for _, command in self.hits].count("record_exclusive"),
+            1,
+        )
+
+    def test_single_transfer_refuses_incompatible_sync_or_record_settings(self):
+        cases = (
+            (
+                "different sync",
+                make_loop(0, 2, loop_len=2.0, sync=False),
+                make_loop(1, sync=True, quantize=2),
+            ),
+            (
+                "different quantize",
+                make_loop(0, 2, loop_len=2.0, sync=True, quantize=2),
+                make_loop(1, sync=True, quantize=3),
+            ),
+            (
+                "quantize off",
+                make_loop(0, 2, loop_len=2.0, sync=True, quantize=0),
+                make_loop(1, sync=True, quantize=0),
+            ),
+            (
+                "target threshold",
+                make_loop(0, 2, loop_len=2.0),
+                make_loop(1, rec_thresh=0.1),
+            ),
+            (
+                "integer tempo rounding",
+                make_loop(0, 2, loop_len=2.0, round_integer_tempo=True),
+                make_loop(1),
+            ),
+            (
+                "quantized overdub",
+                make_loop(
+                    0,
+                    5,
+                    loop_len=2.0,
+                    quantize=2,
+                    overdub_quantized=True,
+                ),
+                make_loop(1),
+            ),
+            (
+                "unquantized synced overdub",
+                make_loop(
+                    0,
+                    5,
+                    loop_len=2.0,
+                    sync=True,
+                    quantize=2,
+                    overdub_quantized=False,
+                ),
+                make_loop(1, sync=True, quantize=2),
+            ),
+        )
+        for name, source, target in cases:
+            with self.subTest(name=name):
+                controller = self.make_controller()
+                self.snapshot = make_snapshot(
+                    source,
+                    target,
+                    *self.loops[2:],
+                )
+
+                with self.assertRaises(LooperActionConflict):
+                    controller.dispatch(1, "primary", "short")
+
+                self.assertEqual(self.hits, [])
+
+    def test_snapshot_rejects_unknown_quantize_value(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, quantize=4),
+            *self.loops[1:],
+        )
+
+        with self.assertRaisesRegex(LooperControlError, "incohérent"):
+            controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.hits, [])
+
+    def test_single_transfer_refuses_source_or_target_as_sync_source(self):
+        for sync_source in (1.0, 2.0):
+            with self.subTest(sync_source=sync_source):
+                controller = self.make_controller()
+                self.snapshot = make_snapshot(
+                    make_loop(0, 2, loop_len=2.0, sync=True, quantize=1),
+                    make_loop(1, sync=True, quantize=1),
+                    *self.loops[2:],
+                    sync_source=sync_source,
+                )
+
+                with self.assertRaisesRegex(
+                    LooperActionConflict,
+                    "source de synchronisation",
+                ):
+                    controller.dispatch(1, "primary", "short")
+
+                self.assertEqual(self.hits, [])
+
+    def test_single_transfer_refuses_multiple_sources_and_other_finishable_ops(self):
+        controller = self.make_controller()
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=2.0),
+            make_loop(1),
+            make_loop(2, 5, loop_len=2.0),
+            self.loops[3],
+        )
+
+        with self.assertRaisesRegex(LooperActionConflict, "plusieurs pistes"):
             controller.dispatch(1, "primary", "short")
 
-        controller.set_mode("multi")
+        self.assertEqual(self.hits, [])
+
+        for state in (6, 7, 8, 13):
+            with self.subTest(state=state):
+                controller = self.make_controller()
+                self.snapshot = make_snapshot(
+                    make_loop(0, 2, loop_len=2.0),
+                    make_loop(1),
+                    make_loop(2, state, loop_len=2.0),
+                    self.loops[3],
+                )
+
+                with self.assertRaisesRegex(LooperActionConflict, "interromprait"):
+                    controller.dispatch(1, "primary", "short")
+
+                self.assertEqual(self.hits, [])
+
+    def test_single_transfer_refuses_pending_source_transitions_without_hit(self):
+        for state, next_state in ((1, 2), (3, 4)):
+            with self.subTest(state=state):
+                controller = self.make_controller()
+                self.snapshot = make_snapshot(
+                    make_loop(
+                        0,
+                        state,
+                        next_state=next_state,
+                        waiting=True,
+                        loop_len=2.0,
+                    ),
+                    make_loop(1),
+                    *self.loops[2:],
+                )
+
+                with self.assertRaisesRegex(LooperActionConflict, "transition"):
+                    controller.dispatch(1, "primary", "short")
+
+                self.assertEqual(self.hits, [])
+
+    def test_single_transfer_timeout_does_not_resend_exclusive_hit(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.transfer_never_completes = True
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=2.0),
+            make_loop(1),
+            *self.loops[2:],
+        )
+
+        with self.assertRaisesRegex(LooperControlError, "Délai dépassé"):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record_exclusive")])
+
+    def test_single_transfer_incomplete_status_does_not_resend_exclusive_hit(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.transfer_status_failures = 1
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=2.0),
+            make_loop(1),
+            *self.loops[2:],
+        )
+
+        with self.assertRaisesRegex(LooperControlError, "relecture OSC"):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record_exclusive")])
+
+    def test_single_transfer_refuses_observed_overlap_without_second_hit(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.transfer_delay_reads = 0
+        self.transfer_overlaps = True
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=2.0),
+            make_loop(1),
+            *self.loops[2:],
+        )
+        self.transfer_delay_reads = 1
+
+        with self.assertRaisesRegex(LooperControlError, "deux pistes"):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record_exclusive")])
+
+    def test_single_transfer_starts_stopped_jack_before_exclusive_hit(self):
+        controller = self.make_controller(
+            [transport_status("stopped"), transport_status("rolling")]
+        )
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=2.0),
+            make_loop(1),
+            *self.loops[2:],
+        )
+
         controller.dispatch(1, "primary", "short")
-        self.assertEqual(self.hits, [(1, "record")])
+
+        self.assertEqual(
+            self.transport_calls,
+            ["status", "play", "status"],
+        )
+        self.assertEqual(self.hits[0], (1, "record_exclusive"))
+
+    def test_status_does_not_expose_transfer_only_controls_to_interface(self):
+        controller = self.make_controller()
+
+        result = controller.status()
+
+        for control in (
+            "quantize",
+            "rec_thresh",
+            "round_integer_tempo",
+            "overdub_quantized",
+        ):
+            self.assertNotIn(control, result["tracks"][0])
 
     def test_switch_to_single_is_rejected_when_multiple_tracks_are_active(self):
         controller = self.make_controller()
