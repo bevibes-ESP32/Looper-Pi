@@ -2723,12 +2723,6 @@ def looper_control_script(csrf_token: str) -> str:
         const secondary = row.querySelector('[data-track-button="secondary"]');
         const lengthOutput = row.querySelector(".track-length");
         const timelineFill = row.querySelector(".track-timeline-fill");
-        primary.querySelectorAll("[data-primary-icon]").forEach(icon => {
-            icon.hidden = icon.dataset.primaryIcon !== track.primary_action;
-        });
-        primary.querySelectorAll("[data-history-icon]").forEach(icon => {
-            icon.hidden = icon.dataset.historyIcon !== track.next_history;
-        });
         const visualState = isPending
             ? "pending"
             : track.state === 2
@@ -2768,24 +2762,51 @@ def looper_control_script(csrf_token: str) -> str:
 
         const unavailableLabel =
             "SooperLooper indisponible; commandes de piste désactivées.";
-        primary.disabled = !available || busyTracks.has(track.index) || isPending;
-        secondary.disabled = !available || busyTracks.has(track.index) || isPending;
+        const canAct = available && !busyTracks.has(track.index) && !isPending;
+        primary.disabled = !canAct;
+        secondary.disabled = !canAct;
+        primary.querySelectorAll("[data-primary-icon]").forEach(icon => {
+            icon.hidden = !canAct || icon.dataset.primaryIcon !== track.primary_action;
+        });
+        primary.querySelectorAll("[data-history-icon]").forEach(icon => {
+            icon.hidden = !canAct || icon.dataset.historyIcon !== track.next_history;
+        });
+        secondary.querySelectorAll(".track-command-icon, .track-command-badge")
+            .forEach(icon => {
+                icon.hidden = !canAct;
+            });
+        const primaryActionLabels = {
+            record: "REC",
+            play: "PLAY",
+            overdub: "OVERDUB",
+            unmute: "UNMUTE"
+        };
+        const primaryAction = primaryActionLabels[track.primary_action] ||
+            "aucune action courte disponible";
+        const nextHistory = track.next_history === "redo" ? "REDO" : "UNDO";
+        const commandUnavailable = isPending
+            ? "transition en cours; commandes désactivées"
+            : busyTracks.has(track.index)
+                ? "commande en cours; commandes désactivées"
+                : unavailableLabel;
         primary.setAttribute(
             "aria-label",
-            available
-                ? `Piste ${track.index + 1}. Appui court REC, PLAY ou OVERDUB selon l’état; appui long UNDO/REDO en alternance locale, disponibilité non vérifiée.`
-                : unavailableLabel
+            canAct
+                ? `Piste ${track.index + 1}. Appui court : ${primaryAction}; appui long : ${nextHistory}.`
+                : `Piste ${track.index + 1}. ${commandUnavailable}.`
         );
         secondary.setAttribute(
             "aria-label",
-            available
-                ? `Piste ${track.index + 1}. Appui court STOP/MUTE; appui long CLEAR avec la commande native UNDO ALL, réversible par REDO.`
-                : unavailableLabel
+            canAct
+                ? `Piste ${track.index + 1}. Appui court : MUTE; appui long : CLEAR.`
+                : `Piste ${track.index + 1}. ${commandUnavailable}.`
         );
-        primary.title =
-            "Appui court : REC / PLAY / OVERDUB. Appui long : UNDO / REDO (disponibilité non exposée).";
-        secondary.title =
-            "Appui court : STOP / MUTE. Appui long : CLEAR via UNDO ALL; contenu récupérable par REDO.";
+        primary.title = canAct
+            ? `Appui court : ${primaryAction}. Appui long : ${nextHistory}.`
+            : commandUnavailable;
+        secondary.title = canAct
+            ? "Appui court : MUTE. Appui long : CLEAR."
+            : commandUnavailable;
     }
 
     function renderStatus(result) {
@@ -2835,10 +2856,16 @@ def looper_control_script(csrf_token: str) -> str:
             row.querySelector(".track-timeline-fill").style.width = "0%";
             row.querySelectorAll("[data-track-button]").forEach(button => {
                 button.disabled = true;
+                button.querySelectorAll(
+                    ".track-command-icon, .track-command-badge"
+                ).forEach(icon => {
+                    icon.hidden = true;
+                });
                 button.setAttribute(
                     "aria-label",
                     `Piste ${Number(row.dataset.loopIndex) + 1} indisponible`
                 );
+                button.title = "SooperLooper indisponible; commande désactivée.";
             });
         });
         setMessage(errorText, "error", "looper-status");

@@ -596,6 +596,30 @@ class LooperControllerTests(unittest.TestCase):
             ["record", "play", "overdub", "play"],
         )
 
+    def test_empty_state_20_status_exposes_record_action(self):
+        controller = self.make_controller()
+        snapshot = make_snapshot(
+            make_loop(0, 20, loop_len=0.0), *self.loops[1:]
+        )
+
+        track = controller._serialize_status(snapshot)["tracks"][0]
+
+        self.assertEqual(track["state"], 20)
+        self.assertEqual(track["loop_len"], 0.0)
+        self.assertEqual(track["primary_action"], "record")
+
+    def test_state_20_with_loop_status_exposes_unmute_action(self):
+        controller = self.make_controller()
+        snapshot = make_snapshot(
+            make_loop(0, 20, loop_len=4.0), *self.loops[1:]
+        )
+
+        track = controller._serialize_status(snapshot)["tracks"][0]
+
+        self.assertEqual(track["state"], 20)
+        self.assertEqual(track["loop_len"], 4.0)
+        self.assertEqual(track["primary_action"], "unmute")
+
     def test_muted_loop_primary_action_is_unmute_not_internal_playback_state(self):
         controller = self.make_controller()
         muted_loop = make_loop(0, 10, loop_len=4.0)

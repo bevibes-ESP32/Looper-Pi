@@ -817,13 +817,33 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(page.count('data-history-icon="undo"'), 4)
         self.assertEqual(page.count('data-history-icon="redo"'), 4)
         self.assertIn(
-            "icon.hidden = icon.dataset.primaryIcon !== track.primary_action;",
+            "icon.hidden = !canAct || icon.dataset.primaryIcon !== "
+            "track.primary_action;",
             page,
         )
         self.assertIn(
-            "icon.hidden = icon.dataset.historyIcon !== track.next_history;",
+            "icon.hidden = !canAct || icon.dataset.historyIcon !== "
+            "track.next_history;",
             page,
         )
+        self.assertIn("icon.hidden = !canAct;", page)
+        self.assertIn(
+            "button.querySelectorAll(",
+            page,
+        )
+        self.assertIn(
+            '".track-command-icon, .track-command-badge"',
+            page,
+        )
+        self.assertIn(
+            'button.title = "SooperLooper indisponible; commande désactivée.";',
+            page,
+        )
+        self.assertIn(
+            "Appui court : ${primaryAction}; appui long : ${nextHistory}.",
+            page,
+        )
+        self.assertIn("Appui court : MUTE; appui long : CLEAR.", page)
         self.assertEqual(page.count('data-loop-index="'), 4)
         self.assertIn('id="single-multi"', page)
         self.assertIn("longPressMilliseconds = 650", page)
