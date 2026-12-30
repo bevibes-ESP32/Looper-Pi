@@ -386,7 +386,6 @@ class LooperController:
             loop.waiting
             or loop.state in ENGINE_TRANSITION_STATES
             or loop.next_state in ENGINE_TRANSITION_STATES
-            or (loop.next_state != -1 and loop.next_state != loop.state)
         )
 
     def _is_active(self, loop: LoopStatus) -> bool:

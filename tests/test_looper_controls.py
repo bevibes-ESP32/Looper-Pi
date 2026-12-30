@@ -1273,10 +1273,38 @@ class LooperControllerTests(unittest.TestCase):
 
         self.assertFalse(LooperController._engine_transition_pending(loop))
 
-    def test_waiting_still_marks_a_real_next_state_transition_pending(self):
-        loop = make_loop(0, 4, next_state=10, waiting=True, loop_len=4.0)
+    def test_muted_track_with_stale_play_next_state_is_stable(self):
+        loop = make_loop(0, 10, next_state=4, loop_len=4.0)
+
+        self.assertFalse(LooperController._engine_transition_pending(loop))
+
+    def test_matching_play_state_is_stable(self):
+        loop = make_loop(0, 4, next_state=4, loop_len=4.0)
+
+        self.assertFalse(LooperController._engine_transition_pending(loop))
+
+    def test_waiting_marks_a_transition_even_with_stale_next_state(self):
+        loop = make_loop(0, 10, next_state=4, waiting=True, loop_len=4.0)
 
         self.assertTrue(LooperController._engine_transition_pending(loop))
+
+    def test_transitional_state_with_no_next_state_is_pending(self):
+        loop = make_loop(0, 1, next_state=-1, loop_len=4.0)
+
+        self.assertTrue(LooperController._engine_transition_pending(loop))
+
+    def test_stable_muted_snapshot_does_not_wait_for_reconciliation(self):
+        controller = self.make_controller()
+        snapshot = make_snapshot(
+            make_loop(0, 10, next_state=4, loop_len=4.0),
+            *self.loops[1:],
+        )
+
+        result = controller._wait_for_stable_snapshot(snapshot)
+
+        self.assertIs(result, snapshot)
+        self.assertEqual(self.clock.now, 0.0)
+        self.assertEqual(self.status_reads, 0)
 
     def test_initialization_reconciles_multiple_audible_tracks(self):
         controller = self.make_controller()
