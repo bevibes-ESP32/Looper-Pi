@@ -508,6 +508,18 @@ a {
     box-shadow: 0 0 0 2px #3feff855, 0 0 18px #3feff888, inset 0 1px 0 #ffffff55;
 }
 
+.transport-command--sync.is-mixed {
+    border-color: #d9a83f;
+    background: linear-gradient(145deg, #574119, #251e12);
+    color: #ffe0a3;
+    box-shadow: 0 0 0 2px #d9a83f55, 0 0 14px #d9a83f66;
+}
+
+.transport-command--sync.is-unknown {
+    border-style: dashed;
+    filter: saturate(.35) brightness(.72);
+}
+
 .transport-tap-button {
     min-width: 3.25rem;
     min-height: 3.25rem;

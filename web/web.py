@@ -2977,18 +2977,37 @@ def looper_control_script(csrf_token: str) -> str:
     }
 
     function renderSyncControl(result) {
+        const state = result.sync_state;
+        syncButton.dataset.syncState = state;
+        if (state === "unknown") {
+            syncButton.classList.add("is-unknown");
+            syncButton.classList.remove("is-mixed");
+            syncButton.removeAttribute("aria-pressed");
+            syncButton.disabled = true;
+            syncButton.setAttribute(
+                "aria-label",
+                "Synchronisation Looper indisponible; dernier état conservé"
+            );
+            syncButton.title = "Synchronisation Looper indisponible";
+            return;
+        }
         syncButton.classList.toggle(
             "is-active",
-            result.sync_enabled === true
+            state === "on"
         );
-        syncButton.setAttribute(
-            "aria-pressed",
-            String(result.sync_enabled)
-        );
+        syncButton.classList.toggle("is-mixed", state === "mixed");
+        syncButton.classList.remove("is-unknown");
+        if (state === "on" || state === "off") {
+            syncButton.setAttribute("aria-pressed", String(state === "on"));
+        } else {
+            syncButton.removeAttribute("aria-pressed");
+        }
         syncButton.disabled = !available || syncBusy;
-        const label = result.sync_enabled
+        const label = state === "on"
             ? "Synchronisation globale activée; désactiver"
-            : "Synchronisation globale désactivée; activer";
+            : state === "off"
+                ? "Synchronisation globale désactivée; activer"
+                : "Synchronisation Looper incohérente entre les pistes; activer la synchronisation";
         syncButton.setAttribute("aria-label", label);
         syncButton.title = label;
     }
@@ -2999,8 +3018,8 @@ def looper_control_script(csrf_token: str) -> str:
             result.available !== true ||
             !Array.isArray(result.tracks) ||
             result.tracks.length !== 4 ||
-            typeof result.sync_enabled !== "boolean" ||
-            !["on", "off"].includes(result.sync_state) ||
+            ![true, false, null].includes(result.sync_enabled) ||
+            !["on", "off", "mixed", "unknown"].includes(result.sync_state) ||
             !["single", "multi"].includes(result.mode)
         ) {
             throw new Error("État SooperLooper incomplet ou invalide.");
@@ -3056,8 +3075,9 @@ def looper_control_script(csrf_token: str) -> str:
         modeButton.setAttribute("aria-label", "Mode SINGLE / MULTI indisponible");
         modeButton.removeAttribute("aria-pressed");
         syncButton.disabled = true;
-        syncButton.classList.remove("is-active");
-        syncButton.setAttribute("aria-pressed", "false");
+        syncButton.dataset.syncState = "unknown";
+        syncButton.classList.add("is-unknown");
+        syncButton.removeAttribute("aria-pressed");
         syncButton.setAttribute(
             "aria-label",
             "Synchronisation Looper indisponible"
@@ -3413,7 +3433,11 @@ def looper_control_script(csrf_token: str) -> str:
         } finally {
             syncBusy = false;
             renderSyncControl({
-                sync_enabled: syncButton.getAttribute("aria-pressed") === "true"
+                sync_enabled:
+                    syncButton.dataset.syncState === "mixed"
+                        ? null
+                        : syncButton.getAttribute("aria-pressed") === "true",
+                sync_state: syncButton.dataset.syncState || "mixed"
             });
         }
     });
@@ -3607,7 +3631,7 @@ def render_page(
 <button id="transport-stop" class="transport-command transport-command--stop" type="button" aria-label="Arrêter le transport" title="Stop">
 {tabler_icon("stop")}
 </button>
-<button id="transport-sync" class="transport-command transport-command--sync" type="button" aria-label="Synchronisation Looper indisponible" aria-pressed="false" title="Synchronisation Looper" disabled>
+<button id="transport-sync" class="transport-command transport-command--sync is-unknown" type="button" data-sync-state="unknown" aria-label="Synchronisation Looper indisponible" title="Synchronisation Looper" disabled>
 {tabler_icon("sync")}
 </button>
 </div>

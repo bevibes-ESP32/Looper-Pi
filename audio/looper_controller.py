@@ -169,19 +169,28 @@ class LooperController:
         self._last_dispatch_at: dict[int, float] = {}
         self._last_clear_at: dict[int, float] = {}
         self._sync_preferences_path = sync_preferences_path
-        self._sync_enabled, self._sync_persistence_error = (
+        self._desired_sync_enabled, self._sync_persistence_error = (
             self._load_sync_preference()
         )
+        self._sync_reconciliation_pending = (
+            self._desired_sync_enabled is not None
+        )
+        self._sync_operation_error: str | None = None
         self._sync_change_lock = threading.Lock()
 
     def status(self) -> dict[str, object]:
-        with self._lock:
-            snapshot = self._prepare_snapshot()
-            if self._mode == SINGLE:
-                snapshot = self._reconcile_single_audibility(snapshot)
-            self._reconcile_reservations(snapshot)
-            self._reconcile_history(snapshot)
-            return self._serialize_status(snapshot)
+        try:
+            with self._lock:
+                snapshot = self._prepare_snapshot(strict_sync=False)
+                if self._mode == SINGLE:
+                    snapshot = self._reconcile_single_audibility(snapshot)
+                self._reconcile_reservations(snapshot)
+                self._reconcile_history(snapshot)
+                return self._serialize_status(snapshot)
+        except SooperLooperError:
+            if self._desired_sync_enabled is not None:
+                self._sync_reconciliation_pending = True
+            raise
 
     def set_mode(self, mode: str) -> dict[str, object]:
         if mode not in MODES:
@@ -190,7 +199,8 @@ class LooperController:
             if mode == MULTI and not self._initialized:
                 snapshot = self._read_valid_snapshot()
                 snapshot = self._wait_for_stable_snapshot(snapshot)
-                snapshot = self._ensure_sync_configuration(snapshot)
+                if self._sync_reconciliation_pending:
+                    snapshot = self._reconcile_sync_preference(snapshot)
                 self._mode = MULTI
                 self._initialized = True
                 self._reconcile_reservations(snapshot)
@@ -206,16 +216,16 @@ class LooperController:
             self._mode = mode
             return self._serialize_status(snapshot)
 
-    def _load_sync_preference(self) -> tuple[bool, str | None]:
+    def _load_sync_preference(self) -> tuple[bool | None, str | None]:
         path = self._sync_preferences_path
         if path is None or not path.exists():
-            return True, None
+            return None, None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             message = f"Impossible de lire la préférence SYNC : {exc}"
             logger.warning(message)
-            return True, message
+            return None, message
         if (
             not isinstance(data, dict)
             or set(data) != {"enabled"}
@@ -223,7 +233,7 @@ class LooperController:
         ):
             message = "La préférence SYNC enregistrée est invalide."
             logger.warning(message)
-            return True, message
+            return None, message
         return data["enabled"], None
 
     def _persist_sync_preference(self, enabled: bool) -> None:
@@ -253,18 +263,30 @@ class LooperController:
             with self._lock:
                 snapshot = self._read_valid_snapshot()
                 if any(
-                    self._is_transition_pending(loop)
+                    loop.state in {2, 5}
+                    or self._is_transition_pending(loop)
                     for loop in snapshot.loops
                 ):
                     raise LooperActionConflict(
-                        "SYNC ne peut pas changer pendant une transition "
-                        "SooperLooper."
+                        "SYNC ne peut pas changer pendant REC, OVERDUB ou une "
+                        "transition SooperLooper."
                     )
-                snapshot = self._ensure_sync_configuration(
-                    snapshot,
-                    enabled=enabled,
-                )
-                self._sync_enabled = enabled
+                try:
+                    snapshot = self._ensure_sync_configuration(
+                        snapshot,
+                        enabled=enabled,
+                    )
+                except (LooperControlError, SooperLooperError) as exc:
+                    self._sync_reconciliation_pending = False
+                    self._sync_operation_error = str(exc)
+                    try:
+                        self._read_valid_snapshot()
+                    except (LooperControlError, SooperLooperError):
+                        pass
+                    raise
+                self._desired_sync_enabled = enabled
+                self._sync_reconciliation_pending = False
+                self._sync_operation_error = None
                 try:
                     self._persist_sync_preference(enabled)
                 except OSError as exc:
@@ -385,7 +407,8 @@ class LooperController:
                 ):
                     self._single_transfer_source(snapshot, loop_index)
                 snapshot = self._wait_for_stable_snapshot(snapshot)
-                snapshot = self._ensure_sync_configuration(snapshot)
+                if self._sync_reconciliation_pending:
+                    snapshot = self._reconcile_sync_preference(snapshot)
                 initial_transfer_source = self._single_transfer_source(
                     snapshot,
                     loop_index,
@@ -722,12 +745,16 @@ class LooperController:
         *,
         snapshot: SooperLooperStatus | None = None,
         sync_configured: bool = False,
+        strict_sync: bool = True,
     ) -> SooperLooperStatus:
         if snapshot is None:
             snapshot = self._read_valid_snapshot()
         snapshot = self._wait_for_stable_snapshot(snapshot)
-        if not sync_configured:
-            snapshot = self._ensure_sync_configuration(snapshot)
+        if not sync_configured and self._desired_sync_enabled is not None:
+            snapshot = self._reconcile_sync_preference(
+                snapshot,
+                strict=strict_sync,
+            )
         if not self._initialized:
             if self._mode == SINGLE:
                 snapshot = self._reconcile_single_audibility(snapshot)
@@ -766,13 +793,47 @@ class LooperController:
             for loop in snapshot.loops
         )
 
+    @staticmethod
+    def confirmed_sync_state(snapshot: SooperLooperStatus) -> str:
+        all_on = (
+            math.isclose(snapshot.sync_source, -1.0, abs_tol=0.001)
+            and all(
+                loop.sync
+                and loop.playback_sync
+                and loop.quantize == 1
+                and not loop.relative_sync
+                and not loop.round_mode
+                for loop in snapshot.loops
+            )
+        )
+        all_off = (
+            math.isclose(snapshot.sync_source, 0.0, abs_tol=0.001)
+            and all(
+                not loop.sync
+                and not loop.playback_sync
+                and loop.quantize == 0
+                and not loop.relative_sync
+                and not loop.round_mode
+                for loop in snapshot.loops
+            )
+        )
+        if all_on:
+            return "on"
+        if all_off:
+            return "off"
+        return "mixed"
+
     def _ensure_sync_configuration(
         self,
         snapshot: SooperLooperStatus,
         *,
         enabled: bool | None = None,
     ) -> SooperLooperStatus:
-        target_enabled = self._sync_enabled if enabled is None else enabled
+        target_enabled = (
+            self._desired_sync_enabled if enabled is None else enabled
+        )
+        if target_enabled is None:
+            return snapshot
         if target_enabled:
             transport = self._transport_status()
             self._validate_transport_status(transport)
@@ -807,6 +868,44 @@ class LooperController:
         raise LooperControlError(
             "SooperLooper n’a pas confirmé la configuration synchronisée JACK."
         )
+
+    def _reconcile_sync_preference(
+        self,
+        snapshot: SooperLooperStatus,
+        *,
+        strict: bool = True,
+    ) -> SooperLooperStatus:
+        desired = self._desired_sync_enabled
+        if desired is None:
+            self._sync_reconciliation_pending = False
+            return snapshot
+        state = self.confirmed_sync_state(snapshot)
+        if state == "mixed":
+            self._sync_reconciliation_pending = False
+            if self._sync_operation_error is None:
+                self._sync_operation_error = (
+                    "Configuration SYNC OSC mixte entre les pistes."
+                )
+            if strict:
+                raise LooperControlError(self._sync_operation_error)
+            return snapshot
+        try:
+            snapshot = self._ensure_sync_configuration(
+                snapshot,
+                enabled=desired,
+            )
+        except (LooperControlError, SooperLooperError) as exc:
+            self._sync_reconciliation_pending = False
+            self._sync_operation_error = str(exc)
+            if strict:
+                raise
+            try:
+                return self._read_valid_snapshot()
+            except (LooperControlError, SooperLooperError):
+                raise exc
+        self._sync_reconciliation_pending = False
+        self._sync_operation_error = None
+        return snapshot
 
     def _wait_for_stable_snapshot(
         self,
@@ -1308,14 +1407,37 @@ class LooperController:
                 loop.pan_2,
             )
             tracks.append(track)
+        sync_state = self.confirmed_sync_state(snapshot)
+        sync_error = self._sync_operation_error
+        if sync_state == "on":
+            try:
+                transport = self._transport_status()
+                self._validate_transport_status(transport)
+                expected_eighths = jack_bar_eighths(
+                    transport["beats_per_bar"],
+                    transport["beat_type"],
+                )
+                if snapshot.eighth_per_cycle != expected_eighths:
+                    sync_state = "mixed"
+            except (LooperControlError, ValueError) as exc:
+                sync_state = "unknown"
+                sync_error = (
+                    f"{sync_error}; {exc}" if sync_error else str(exc)
+                )
         return {
             "available": True,
             "version": snapshot.version,
             "loop_count": snapshot.loop_count,
             "sync_source": snapshot.sync_source,
             "eighth_per_cycle": snapshot.eighth_per_cycle,
-            "sync_enabled": self._sync_enabled,
-            "sync_state": "on" if self._sync_enabled else "off",
+            "sync_enabled": (
+                True if sync_state == "on"
+                else False if sync_state == "off"
+                else None
+            ),
+            "sync_state": sync_state,
+            "desired_sync_enabled": self._desired_sync_enabled,
+            "sync_error": sync_error,
             "sync_persistence_error": self._sync_persistence_error,
             "peak_meter_error": snapshot.peak_meter_error,
             "mode": self._mode,

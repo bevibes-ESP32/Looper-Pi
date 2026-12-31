@@ -886,6 +886,16 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('postForm("/looper/sync"', page)
         self.assertIn('syncButton.classList.toggle(', page)
         self.assertIn('"is-active",', page)
+        self.assertIn('syncButton.classList.toggle("is-mixed"', page)
+        self.assertIn('syncButton.classList.add("is-unknown")', page)
+        unavailable = page.split(
+            "function renderUnavailable(errorText)",
+            1,
+        )[1].split("async function updateStatus", 1)[0]
+        self.assertNotIn(
+            'syncButton.classList.remove("is-active")',
+            unavailable,
+        )
         self.assertIn('message.dataset.owner === "looper-status"', page)
         self.assertIn(
             'setMessage(String(error.message || error), "error", "looper-action")',
