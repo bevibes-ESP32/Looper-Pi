@@ -119,7 +119,6 @@ def _page_placeholders() -> str:
 </div>
 <div class="track-secondary-actions">
 <span class="track-led" role="img" aria-label="État de piste indisponible"></span>
-<button class="track-sync" type="button" disabled aria-label="SYNC indisponible">{tabler_icon("sync")}</button>
 </div>
 </div>
 <div class="track-timeline-block" aria-label="Progression et longueur indisponibles">

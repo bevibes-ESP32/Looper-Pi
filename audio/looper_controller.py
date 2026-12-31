@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import math
+import os
 import threading
 import time
 from contextlib import AbstractContextManager
 from dataclasses import asdict
+from pathlib import Path
 from typing import Callable, NoReturn
 
 from sooperlooper_client import (
@@ -63,6 +67,13 @@ TRANSPORT_BBT_FIELDS = (
     "beat_type",
     "beats_per_minute",
 )
+logger = logging.getLogger(__name__)
+
+
+def sync_settings_path() -> Path:
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(config_home) if config_home else Path.home() / ".config"
+    return base / "looper-pi" / "sync.json"
 
 
 def pan_position_to_controls(position: object) -> tuple[float, float]:
@@ -142,6 +153,7 @@ class LooperController:
         transport_lock: AbstractContextManager[object] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        sync_preferences_path: Path | None = sync_settings_path(),
     ) -> None:
         self.client = client or SooperLooperClient()
         self.transport_request = transport_request or request_transport
@@ -156,6 +168,11 @@ class LooperController:
         self._reservations: dict[int, tuple[int, float, bool]] = {}
         self._last_dispatch_at: dict[int, float] = {}
         self._last_clear_at: dict[int, float] = {}
+        self._sync_preferences_path = sync_preferences_path
+        self._sync_enabled, self._sync_persistence_error = (
+            self._load_sync_preference()
+        )
+        self._sync_change_lock = threading.Lock()
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -188,6 +205,82 @@ class LooperController:
                 snapshot = self._reconcile_single_audibility(snapshot)
             self._mode = mode
             return self._serialize_status(snapshot)
+
+    def _load_sync_preference(self) -> tuple[bool, str | None]:
+        path = self._sync_preferences_path
+        if path is None or not path.exists():
+            return True, None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            message = f"Impossible de lire la préférence SYNC : {exc}"
+            logger.warning(message)
+            return True, message
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"enabled"}
+            or type(data["enabled"]) is not bool
+        ):
+            message = "La préférence SYNC enregistrée est invalide."
+            logger.warning(message)
+            return True, message
+        return data["enabled"], None
+
+    def _persist_sync_preference(self, enabled: bool) -> None:
+        path = self._sync_preferences_path
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            temporary.write_text(
+                json.dumps({"enabled": enabled}, separators=(",", ":")) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, path)
+        finally:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
+    def set_sync_enabled(self, enabled: object) -> dict[str, object]:
+        if type(enabled) is not bool:
+            raise ValueError("L’état SYNC doit être un booléen.")
+        if not self._sync_change_lock.acquire(blocking=False):
+            raise LooperActionConflict("Une modification SYNC est déjà en cours.")
+        try:
+            with self._lock:
+                snapshot = self._read_valid_snapshot()
+                if any(
+                    self._is_transition_pending(loop)
+                    for loop in snapshot.loops
+                ):
+                    raise LooperActionConflict(
+                        "SYNC ne peut pas changer pendant une transition "
+                        "SooperLooper."
+                    )
+                snapshot = self._ensure_sync_configuration(
+                    snapshot,
+                    enabled=enabled,
+                )
+                self._sync_enabled = enabled
+                try:
+                    self._persist_sync_preference(enabled)
+                except OSError as exc:
+                    message = (
+                        "SYNC confirmé par OSC, mais sa préférence n’a pas pu "
+                        f"être enregistrée : {exc}"
+                    )
+                    self._sync_persistence_error = message
+                    logger.error(message)
+                    raise LooperControlError(message) from exc
+                self._sync_persistence_error = None
+                self._reconcile_reservations(snapshot)
+                self._reconcile_history(snapshot)
+                return self._serialize_status(snapshot)
+        finally:
+            self._sync_change_lock.release()
 
     def set_volume(
         self,
@@ -645,7 +738,20 @@ class LooperController:
     def _sync_configuration_matches(
         snapshot: SooperLooperStatus,
         eighth_per_cycle: int,
+        enabled: bool,
     ) -> bool:
+        if not enabled:
+            return (
+                math.isclose(snapshot.sync_source, 0.0, abs_tol=0.001)
+                and all(
+                    not loop.sync
+                    and not loop.playback_sync
+                    and loop.quantize == 0
+                    and not loop.relative_sync
+                    and not loop.round_mode
+                    for loop in snapshot.loops
+                )
+            )
         if (
             not math.isclose(snapshot.sync_source, -1.0, abs_tol=0.001)
             or snapshot.eighth_per_cycle != eighth_per_cycle
@@ -663,21 +769,39 @@ class LooperController:
     def _ensure_sync_configuration(
         self,
         snapshot: SooperLooperStatus,
+        *,
+        enabled: bool | None = None,
     ) -> SooperLooperStatus:
-        transport = self._transport_status()
-        self._validate_transport_status(transport)
-        eighth_per_cycle = jack_bar_eighths(
-            transport["beats_per_bar"],
-            transport["beat_type"],
-        )
-        if self._sync_configuration_matches(snapshot, eighth_per_cycle):
+        target_enabled = self._sync_enabled if enabled is None else enabled
+        if target_enabled:
+            transport = self._transport_status()
+            self._validate_transport_status(transport)
+            eighth_per_cycle = jack_bar_eighths(
+                transport["beats_per_bar"],
+                transport["beat_type"],
+            )
+        else:
+            eighth_per_cycle = snapshot.eighth_per_cycle
+        if self._sync_configuration_matches(
+            snapshot,
+            eighth_per_cycle,
+            target_enabled,
+        ):
             return snapshot
 
-        self.client.apply_sync_configuration(snapshot, eighth_per_cycle)
+        self.client.apply_sync_configuration(
+            snapshot,
+            eighth_per_cycle,
+            enabled=target_enabled,
+        )
         deadline = self.monotonic() + 1.0
         while self.monotonic() < deadline:
             snapshot = self._read_valid_snapshot()
-            if self._sync_configuration_matches(snapshot, eighth_per_cycle):
+            if self._sync_configuration_matches(
+                snapshot,
+                eighth_per_cycle,
+                target_enabled,
+            ):
                 return snapshot
             self.sleep(min(0.03, deadline - self.monotonic()))
         raise LooperControlError(
@@ -1190,6 +1314,9 @@ class LooperController:
             "loop_count": snapshot.loop_count,
             "sync_source": snapshot.sync_source,
             "eighth_per_cycle": snapshot.eighth_per_cycle,
+            "sync_enabled": self._sync_enabled,
+            "sync_state": "on" if self._sync_enabled else "off",
+            "sync_persistence_error": self._sync_persistence_error,
             "peak_meter_error": snapshot.peak_meter_error,
             "mode": self._mode,
             "tracks": tracks,

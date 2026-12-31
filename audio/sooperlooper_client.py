@@ -762,8 +762,8 @@ class SooperLooperClient:
             value = float(raw_value)
             if not math.isfinite(value):
                 raise ValueError(f"La valeur OSC {control} doit être finie.")
-            if control == "sync_source" and value != -1.0:
-                raise ValueError("sync_source doit être JACK (-1).")
+            if control == "sync_source" and value not in {-1.0, 0.0}:
+                raise ValueError("sync_source doit être JACK (-1) ou NoSync (0).")
             if control == "eighth_per_cycle":
                 if (
                     not 1.0 <= value <= 2048.0
@@ -788,24 +788,28 @@ class SooperLooperClient:
         self,
         snapshot: SooperLooperStatus,
         eighth_per_cycle: int,
+        enabled: bool = True,
     ) -> bool:
+        if type(enabled) is not bool:
+            raise TypeError("enabled doit être un booléen.")
         if type(eighth_per_cycle) is not int or not 1 <= eighth_per_cycle <= 2048:
             raise ValueError("eighth_per_cycle doit être un entier valide.")
 
         changed = False
         global_changes: dict[str, float] = {}
-        if not math.isclose(snapshot.sync_source, -1.0, abs_tol=0.001):
-            global_changes["sync_source"] = -1.0
-        if snapshot.eighth_per_cycle != eighth_per_cycle:
+        sync_source = -1.0 if enabled else 0.0
+        if not math.isclose(snapshot.sync_source, sync_source, abs_tol=0.001):
+            global_changes["sync_source"] = sync_source
+        if enabled and snapshot.eighth_per_cycle != eighth_per_cycle:
             global_changes["eighth_per_cycle"] = float(eighth_per_cycle)
         if global_changes:
             self.set_global_controls(global_changes)
             changed = True
 
         target = {
-            "sync": 1.0,
-            "playback_sync": 1.0,
-            "quantize": 1.0,
+            "sync": float(enabled),
+            "playback_sync": float(enabled),
+            "quantize": float(enabled),
             "relative_sync": 0.0,
             "round": 0.0,
         }

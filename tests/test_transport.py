@@ -771,7 +771,16 @@ class TransportWebTests(unittest.TestCase):
             page.count('class="track-command track-command--primary"'), 4
         )
         self.assertEqual(page.count('class="track-command"'), 4)
-        self.assertEqual(page.count('class="track-sync"'), 4)
+        self.assertNotIn('class="track-sync"', page)
+        self.assertEqual(page.count('id="transport-sync"'), 1)
+        commands = page.split(
+            '<div class="transport-zone transport-zone--commands">',
+            1,
+        )[1].split("</div></div>", 1)[0]
+        self.assertIn('id="transport-play"', commands)
+        self.assertIn('id="transport-stop"', commands)
+        self.assertIn('id="transport-sync"', commands)
+        self.assertIn('aria-pressed="false"', commands)
         self.assertIn('aria-label="Mode SINGLE / MULTI indisponible"', page)
         self.assertIn('class="single-multi-divider"', page)
         for name in (
@@ -780,12 +789,12 @@ class TransportWebTests(unittest.TestCase):
             "arrow-back-up",
             "arrow-forward-up",
             "eraser",
-            "arrows-left-right-bars",
         ):
             with self.subTest(icon=name):
                 self.assertEqual(
                     page.count(f"icon-tabler-{name}"), 4
                 )
+        self.assertEqual(page.count("icon-tabler-arrows-left-right-bars"), 1)
         self.assertEqual(page.count("icon-tabler-refresh"), 1)
         self.assertEqual(
             page.count('aria-label="REC / PLAY / OVERDUB indisponibles"'), 4
@@ -874,6 +883,9 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn("longPressMilliseconds = 650", page)
         self.assertIn('button.addEventListener("pointerup"', page)
         self.assertIn('fetch("/looper/status"', page)
+        self.assertIn('postForm("/looper/sync"', page)
+        self.assertIn('syncButton.classList.toggle(', page)
+        self.assertIn('"is-active",', page)
         self.assertIn('message.dataset.owner === "looper-status"', page)
         self.assertIn(
             'setMessage(String(error.message || error), "error", "looper-action")',
@@ -1054,6 +1066,9 @@ class TransportWebTests(unittest.TestCase):
         status_result = {
             "available": True,
             "mode": "single",
+            "sync_enabled": True,
+            "sync_state": "on",
+            "sync_persistence_error": None,
             "peak_meter_error": None,
             "tracks": [
                 {
@@ -1079,6 +1094,11 @@ class TransportWebTests(unittest.TestCase):
         controller.set_pan.return_value = {
             **status_result,
             "pan_position": 0.75,
+        }
+        controller.set_sync_enabled.return_value = {
+            **status_result,
+            "sync_enabled": False,
+            "sync_state": "off",
         }
 
         def post(path, values, token="valid-token"):
@@ -1124,9 +1144,20 @@ class TransportWebTests(unittest.TestCase):
                 timeout=2,
             ) as response:
                 self.assertEqual(json.load(response)["pan_position"], 0.75)
+            with urlopen(
+                post(
+                    "/looper/sync",
+                    {"enabled": "false"},
+                ),
+                timeout=2,
+            ) as response:
+                result = json.load(response)
+                self.assertFalse(result["sync_enabled"])
+                self.assertEqual(result["sync_state"], "off")
             for path, values in (
                 ("/looper/volume", {"track": "1", "volume": "101"}),
                 ("/looper/pan", {"track": "1", "position": "-0.1"}),
+                ("/looper/sync", {"enabled": "maybe"}),
             ):
                 with self.subTest(path=path):
                     with self.assertRaises(HTTPError) as raised:
@@ -1142,12 +1173,23 @@ class TransportWebTests(unittest.TestCase):
                     timeout=2,
                 )
             self.assertEqual(raised.exception.code, 400)
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(
+                    post(
+                        "/looper/sync",
+                        {"enabled": "false"},
+                        token="wrong-token",
+                    ),
+                    timeout=2,
+                )
+            self.assertEqual(raised.exception.code, 400)
 
         controller.status.assert_called_once_with()
         controller.dispatch.assert_called_once_with(2, "primary", "short")
         controller.set_mode.assert_called_once_with("multi")
         controller.set_volume.assert_called_once_with(1, 40.0)
         controller.set_pan.assert_called_once_with(3, 0.75)
+        controller.set_sync_enabled.assert_called_once_with(False)
 
     def test_transport_buttons_dispatch_commands_and_report_unavailable(self):
         def post(path):

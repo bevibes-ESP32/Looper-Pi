@@ -104,6 +104,11 @@ temporelle SooperLooper en modes SINGLE et MULTI : source JACK, `sync` et
 réécrits que lorsqu'une lecture OSC préalable montre un écart; la configuration
 est ensuite relue et doit être confirmée avant la commande.
 
+Le bouton SYNC unique du bandeau Transport bascule globalement les quatre
+pistes entre ce mode synchronisé et `NoSync`. Son choix est conservé dans
+`${XDG_CONFIG_HOME:-~/.config}/looper-pi/sync.json` et relu au démarrage du
+service web. Il n'envoie aucune commande au transport JACK.
+
 Sur chaque piste, l'appui court du bouton principal sélectionne `record`,
 `overdub` ou `mute_off` d'après l'état OSC; son appui long alterne les requêtes
 natives `undo` et `redo`. Le bouton secondaire envoie `mute_on` en appui court

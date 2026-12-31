@@ -2670,6 +2670,7 @@ def looper_control_script(csrf_token: str) -> str:
     const csrfToken = __CSRF_TOKEN__;
     const message = document.getElementById("transport-message");
     const modeButton = document.getElementById("single-multi");
+    const syncButton = document.getElementById("transport-sync");
     const rows = Array.from(document.querySelectorAll("[data-loop-index]"));
     const gestures = new WeakMap();
     const mixEditing = new WeakSet();
@@ -2682,6 +2683,7 @@ def looper_control_script(csrf_token: str) -> str:
     let timer = 0;
     let available = false;
     let modeBusy = false;
+    let syncBusy = false;
     let suppressNextClick = false;
     let vuAnimationFrame = 0;
     let previousVuFrame = 0;
@@ -2974,12 +2976,31 @@ def looper_control_script(csrf_token: str) -> str:
             : commandUnavailable;
     }
 
+    function renderSyncControl(result) {
+        syncButton.classList.toggle(
+            "is-active",
+            result.sync_enabled === true
+        );
+        syncButton.setAttribute(
+            "aria-pressed",
+            String(result.sync_enabled)
+        );
+        syncButton.disabled = !available || syncBusy;
+        const label = result.sync_enabled
+            ? "Synchronisation globale activée; désactiver"
+            : "Synchronisation globale désactivée; activer";
+        syncButton.setAttribute("aria-label", label);
+        syncButton.title = label;
+    }
+
     function renderStatus(result) {
         if (
             !result ||
             result.available !== true ||
             !Array.isArray(result.tracks) ||
             result.tracks.length !== 4 ||
+            typeof result.sync_enabled !== "boolean" ||
+            !["on", "off"].includes(result.sync_state) ||
             !["single", "multi"].includes(result.mode)
         ) {
             throw new Error("État SooperLooper incomplet ou invalide.");
@@ -2995,6 +3016,7 @@ def looper_control_script(csrf_token: str) -> str:
                 ? "Mode SINGLE actif; activer MULTI"
                 : "Mode MULTI actif; activer SINGLE"
         );
+        renderSyncControl(result);
         modeButton.querySelectorAll(".single-multi-label > span:not(.single-multi-divider)")
             .forEach(label => {
                 label.classList.toggle(
@@ -3014,6 +3036,17 @@ def looper_control_script(csrf_token: str) -> str:
             message.textContent = "";
             delete message.dataset.owner;
         }
+        if (result.sync_persistence_error) {
+            setMessage(
+                result.sync_persistence_error,
+                "warning",
+                "looper-sync"
+            );
+        } else if (message.dataset.owner === "looper-sync") {
+            message.className = "";
+            message.textContent = "";
+            delete message.dataset.owner;
+        }
         clearOwnedMessage();
     }
 
@@ -3022,6 +3055,13 @@ def looper_control_script(csrf_token: str) -> str:
         modeButton.disabled = true;
         modeButton.setAttribute("aria-label", "Mode SINGLE / MULTI indisponible");
         modeButton.removeAttribute("aria-pressed");
+        syncButton.disabled = true;
+        syncButton.classList.remove("is-active");
+        syncButton.setAttribute("aria-pressed", "false");
+        syncButton.setAttribute(
+            "aria-label",
+            "Synchronisation Looper indisponible"
+        );
         rows.forEach(row => {
             row.dataset.loopState = "unavailable";
             const led = row.querySelector(".track-led");
@@ -3358,6 +3398,26 @@ def looper_control_script(csrf_token: str) -> str:
         }
     });
 
+    syncButton.addEventListener("click", async () => {
+        if (!available || syncBusy) return;
+        syncBusy = true;
+        syncButton.disabled = true;
+        const enabled = syncButton.getAttribute("aria-pressed") !== "true";
+        try {
+            renderStatus(await postForm("/looper/sync", {
+                enabled: String(enabled)
+            }));
+        } catch (error) {
+            setMessage(String(error.message || error), "error", "looper-sync");
+            if (available) updateStatus();
+        } finally {
+            syncBusy = false;
+            renderSyncControl({
+                sync_enabled: syncButton.getAttribute("aria-pressed") === "true"
+            });
+        }
+    });
+
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
             window.clearTimeout(timer);
@@ -3546,6 +3606,9 @@ def render_page(
 </button>
 <button id="transport-stop" class="transport-command transport-command--stop" type="button" aria-label="Arrêter le transport" title="Stop">
 {tabler_icon("stop")}
+</button>
+<button id="transport-sync" class="transport-command transport-command--sync" type="button" aria-label="Synchronisation Looper indisponible" aria-pressed="false" title="Synchronisation Looper" disabled>
+{tabler_icon("sync")}
 </button>
 </div>
 </div>
@@ -3805,6 +3868,33 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path == "/looper/sync":
+            try:
+                form = self.read_secure_form()
+                if set(form) != {"csrf_token", "enabled"}:
+                    raise WebConfigurationError(
+                        "La commande SYNC contient des champs manquants "
+                        "ou inattendus."
+                    )
+                enabled_value = field(form, "enabled")
+                if enabled_value not in {"true", "false"}:
+                    raise WebConfigurationError(
+                        "L’état SYNC doit être true ou false."
+                    )
+                result = LOOPER_CONTROLLER.set_sync_enabled(
+                    enabled_value == "true"
+                )
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            except LooperActionConflict as exc:
+                self.send_json(409, {"error": str(exc)})
+                return
+            except (LooperControlError, SooperLooperError) as exc:
+                self.send_json(503, {"error": str(exc)})
+                return
+            self.send_json(200, result)
+            return
         if path in {"/looper/volume", "/looper/pan"}:
             try:
                 form = self.read_secure_form()
