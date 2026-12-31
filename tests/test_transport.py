@@ -881,9 +881,20 @@ class TransportWebTests(unittest.TestCase):
         self.assertNotIn("fetch(", animation)
         self.assertIn("track.out_peak_meter_db", page)
         self.assertIn("amplitude >= 1", page)
+        self.assertIn("fill.style.transform = `scaleY(${next})`;", page)
+        self.assertIn("`scaleY(${level})`", page)
         self.assertIn(".track-vu-fill", styles)
-        self.assertIn("transform-origin: left center", styles)
+        self.assertIn("transform-origin: center bottom", styles)
+        self.assertIn("repeating-linear-gradient(\n        to top,", styles)
+        self.assertIn(".track-vu-clip-zone", styles)
         self.assertIn(".track-vu--clipped .track-vu-fill", styles)
+        self.assertIn('class="track-vu-ticks" aria-hidden="true"', page)
+        self.assertEqual(page.count("<span>-15</span>"), 4)
+        self.assertIn(
+            "grid-template-columns: 2.25rem minmax(0, 1fr) "
+            "2.2rem 2.65rem 3.5rem;",
+            styles,
+        )
         self.assertIn('download "audio/sooperlooper_client.py"', installer)
         self.assertIn(
             'install -m 0644 "$TEMP_DIR/sooperlooper_client.py" '

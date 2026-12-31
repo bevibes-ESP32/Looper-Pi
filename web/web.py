@@ -2730,7 +2730,7 @@ def looper_control_script(csrf_token: str) -> str:
             const next = target + (current - target) *
                 Math.exp(-elapsed / timeConstant);
             meter.dataset.currentLevel = String(next);
-            fill.style.transform = `scaleX(${next})`;
+            fill.style.transform = `scaleY(${next})`;
             if (Math.abs(target - next) > 0.002) animating = true;
         });
         if (animating) {
@@ -2746,7 +2746,7 @@ def looper_control_script(csrf_token: str) -> str:
         if (snap) {
             meter.dataset.currentLevel = String(level);
             meter.querySelector("[data-vu-fill]").style.transform =
-                `scaleX(${level})`;
+                `scaleY(${level})`;
         } else if (!vuAnimationFrame) {
             vuAnimationFrame = window.requestAnimationFrame(animateVuMeters);
         }

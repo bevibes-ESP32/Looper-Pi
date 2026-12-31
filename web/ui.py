@@ -141,9 +141,14 @@ def _page_placeholders() -> str:
 <span class="track-pan-scale" aria-hidden="true"><span>L</span><span>C</span><span>R</span></span>
 </div>
 <div class="track-vu" data-vu-meter data-target-level="0" data-current-level="0" role="img" aria-label="Niveau audio indisponible">
-<span class="track-vu-label" aria-hidden="true">VU</span>
-<span class="track-vu-scale" aria-hidden="true"><span class="track-vu-fill" data-vu-fill></span></span>
+<div class="track-vu-heading" aria-hidden="true">
+<span class="track-vu-label">VU</span>
 <span class="track-vu-value" data-vu-value>N/D</span>
+</div>
+<div class="track-vu-meterline">
+<span class="track-vu-ticks" aria-hidden="true"><span>0</span><span>-15</span><span>-30</span><span>-45</span><span>-60</span></span>
+<span class="track-vu-scale" aria-hidden="true"><span class="track-vu-fill" data-vu-fill></span><span class="track-vu-clip-zone">CLIP</span></span>
+</div>
 </div>
 </article>"""
                 )

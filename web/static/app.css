@@ -967,7 +967,7 @@ a {
     grid-column: 2;
     display: grid;
     min-width: 0;
-    grid-template-columns: 2.4rem 12rem minmax(10rem, 1fr) 2.35rem 3.35rem 2.5rem;
+    grid-template-columns: 2.4rem 12rem minmax(10rem, 1fr) 2.35rem 3.35rem 3.5rem;
     align-items: center;
     gap: var(--gap-standard);
     padding: .25rem .45rem;
@@ -1322,14 +1322,23 @@ a {
 /* Track VU meter */
 .track-vu {
     display: grid;
-    justify-items: center;
-    align-content: center;
-    gap: .18rem;
+    grid-template-rows: auto minmax(0, 1fr);
+    align-content: stretch;
+    justify-items: stretch;
+    gap: .2rem;
     min-width: 0;
-    height: 6.1rem;
+    height: 7.5rem;
     color: var(--muted);
     font-size: .59rem;
     line-height: 1;
+}
+
+.track-vu-heading {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .12rem;
 }
 
 .track-vu-label {
@@ -1338,11 +1347,30 @@ a {
     letter-spacing: .04em;
 }
 
+.track-vu-meterline {
+    display: grid;
+    min-height: 0;
+    grid-template-columns: 1.45rem minmax(0, 1fr);
+    gap: .18rem;
+}
+
+.track-vu-ticks {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    justify-content: space-between;
+    padding-block: .05rem;
+    font-size: .44rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
 .track-vu-scale {
     position: relative;
     display: block;
     width: 100%;
-    height: .75rem;
+    height: 100%;
+    min-height: 0;
     overflow: hidden;
     border: 1px solid var(--hardware-scale-edge);
     border-radius: .2rem;
@@ -1352,9 +1380,10 @@ a {
 
 .track-vu-scale::after {
     position: absolute;
+    z-index: 3;
     inset: 0;
     background: repeating-linear-gradient(
-        to right,
+        to top,
         transparent 0 calc(25% - 1px),
         var(--hardware-scale-edge) calc(25% - 1px) 25%
     );
@@ -1363,17 +1392,39 @@ a {
 }
 
 .track-vu-fill {
-    display: block;
-    width: 100%;
-    height: 100%;
+    position: absolute;
+    z-index: 1;
+    inset: 0;
     background: var(--track-color);
     box-shadow: inset 0 1px 0 #ffffff35;
-    transform: scaleX(0);
-    transform-origin: left center;
+    transform: scaleY(0);
+    transform-origin: center bottom;
+}
+
+.track-vu-clip-zone {
+    position: absolute;
+    z-index: 2;
+    top: 0;
+    right: 0;
+    left: 0;
+    display: grid;
+    height: .55rem;
+    place-items: center;
+    background: #ff5e68;
+    color: #1b1014;
+    font-size: .38rem;
+    font-weight: 900;
+    letter-spacing: .04em;
 }
 
 .track-vu--clipped .track-vu-fill {
     background: #ff5e68;
+}
+
+.track-vu--clipped .track-vu-clip-zone {
+    background: #ff263f;
+    color: #fff;
+    box-shadow: 0 0 6px #ff263fbb;
 }
 
 .track-vu--clipped .track-vu-value {
@@ -1737,11 +1788,11 @@ input[type="range"] {
     }
 
     .track-row {
-        grid-template-columns: 2.4rem minmax(0, 1fr) 2.3rem 3rem 2.3rem;
+        grid-template-columns: 2.4rem minmax(0, 1fr) 2.3rem 3rem 3.5rem;
         grid-template-areas:
             "identity controls controls controls controls"
             "timeline timeline volume pan vu";
-        grid-template-rows: auto minmax(6.1rem, auto);
+        grid-template-rows: auto minmax(7.5rem, auto);
         gap: var(--gap-compact);
         padding: .55rem;
     }
@@ -1775,7 +1826,7 @@ input[type="range"] {
     }
 
     .track-row {
-        grid-template-columns: 2.25rem minmax(0, 1fr) 2.2rem 2.65rem 2.2rem;
+        grid-template-columns: 2.25rem minmax(0, 1fr) 2.2rem 2.65rem 3.5rem;
         gap: var(--gap-tight);
         padding: .3rem .35rem;
     }
