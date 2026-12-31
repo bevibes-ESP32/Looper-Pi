@@ -8,6 +8,7 @@ import socket
 import struct
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from secrets import token_hex
 
@@ -31,7 +32,12 @@ LOOP_CONTROLS = (
     "rec_thresh",
     "round_integer_tempo",
     "overdub_quantized",
+    "wet",
+    "pan_1",
+    "pan_2",
+    "channel_count",
 )
+SETTABLE_CONTROLS = frozenset({"wet", "pan_1", "pan_2"})
 HIT_COMMANDS = frozenset(
     {
         "record",
@@ -68,6 +74,10 @@ class LoopStatus:
     round_integer_tempo: bool
     overdub_quantized: bool
     out_peak_meter: float | None = None
+    wet: float = 1.0
+    pan_1: float = 0.0
+    pan_2: float = 1.0
+    channel_count: int = 2
 
 
 @dataclass(frozen=True)
@@ -580,6 +590,13 @@ class SooperLooperClient:
                     values[(index, "overdub_quantized")],
                     "overdub_quantized",
                 ),
+                wet=values[(index, "wet")],
+                pan_1=values[(index, "pan_1")],
+                pan_2=values[(index, "pan_2")],
+                channel_count=self._indexed_value(
+                    values[(index, "channel_count")],
+                    "channel_count",
+                ),
             )
             for index in range(TRACK_COUNT)
         )
@@ -636,3 +653,44 @@ class SooperLooperClient:
             raise SooperLooperError(
                 f"La commande OSC {command} n’a pas été envoyée intégralement."
             )
+
+    def set_controls(
+        self,
+        loop_index: int,
+        controls: Mapping[str, float],
+    ) -> None:
+        if type(loop_index) is not int or not 0 <= loop_index < TRACK_COUNT:
+            raise ValueError("L’index de piste doit être compris entre 0 et 3.")
+        if not controls:
+            raise ValueError("Au moins un contrôle SooperLooper est requis.")
+        packets: list[bytes] = []
+        for control, raw_value in controls.items():
+            if control not in SETTABLE_CONTROLS:
+                raise ValueError(f"Contrôle SooperLooper non autorisé : {control}.")
+            if (
+                isinstance(raw_value, bool)
+                or not isinstance(raw_value, (int, float))
+            ):
+                raise ValueError(f"La valeur OSC {control} doit être numérique.")
+            value = float(raw_value)
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(
+                    f"La valeur OSC {control} doit être comprise entre 0 et 1."
+                )
+            packets.append(
+                encode_osc_message(
+                    f"/sl/{loop_index}/set",
+                    (control, value),
+                )
+            )
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
+                for packet in packets:
+                    sent = connection.sendto(packet, (self.host, self.port))
+                    if sent != len(packet):
+                        raise OSError("écriture OSC envoyée partiellement")
+        except (OSError, ValueError, TypeError) as exc:
+            raise SooperLooperError(
+                f"Impossible d’écrire les contrôles OSC de la piste "
+                f"{loop_index + 1} : {exc}"
+            ) from exc

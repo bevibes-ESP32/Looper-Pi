@@ -89,6 +89,13 @@ localement, sans requête supplémentaire. L'amplitude 1 correspond à 0 dB et
 les valeurs supérieures indiquent une saturation. Cette mesure reste à valider
 sur le Raspberry Pi et avec l'interface audio réelle.
 
+Le volume de chaque piste utilise le contrôle OSC natif `wet`, limité à 0–100 %.
+Le PAN utilise les contrôles stéréo `pan_1` et `pan_2` selon un rotacteur
+normalisé : `pan_1=max(0, 2u-1)` et `pan_2=min(1, 2u)`. La position centrale
+conserve ainsi la séparation gauche/droite d'origine. Après chaque écriture,
+l'interface relit la valeur du moteur avant de la confirmer; aucun polling
+supplémentaire ni changement du routage JACK n'est introduit.
+
 Sur chaque piste, l'appui court du bouton principal sélectionne `record`,
 `overdub` ou `mute_off` d'après l'état OSC; son appui long alterne les requêtes
 natives `undo` et `redo`. Le bouton secondaire envoie `mute_on` en appui court

@@ -130,12 +130,12 @@ def _page_placeholders() -> str:
 </div>
 <div class="track-volume">
 <span class="track-control-label" aria-hidden="true">VOL</span>
-<div class="track-volume-slider" role="img" aria-label="Volume de piste indisponible" aria-disabled="true"></div>
-<span class="track-volume-value" aria-hidden="true">N/D</span>
+<div class="track-volume-slider" data-track-volume role="slider" tabindex="-1" aria-label="Volume de piste indisponible" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true"></div>
+<span class="track-volume-value" data-volume-value aria-hidden="true">N/D</span>
 </div>
 <div class="track-pan">
 <span class="track-control-label" aria-hidden="true">PAN</span>
-<button class="track-pan-knob" type="button" disabled aria-label="Panoramique de piste indisponible">
+<button class="track-pan-knob" data-track-pan type="button" disabled aria-label="Panoramique de piste indisponible">
 <span class="track-pan-marker" aria-hidden="true"></span>
 </button>
 <span class="track-pan-scale" aria-hidden="true"><span>L</span><span>C</span><span>R</span></span>

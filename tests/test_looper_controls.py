@@ -6,6 +6,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlsplit
 
 
@@ -16,6 +17,8 @@ from looper_controller import (
     LooperActionConflict,
     LooperController,
     LooperControlError,
+    pan_controls_to_position,
+    pan_position_to_controls,
 )
 from sooperlooper_client import (
     LoopStatus,
@@ -59,6 +62,10 @@ class FakeSooperLooper:
                 "rec_thresh": 0.0,
                 "round_integer_tempo": 0.0,
                 "overdub_quantized": 0.0,
+                "wet": 1.0,
+                "pan_1": 0.0,
+                "pan_2": 1.0,
+                "channel_count": 2.0,
             }
             for _ in range(4)
         ]
@@ -138,6 +145,12 @@ class FakeSooperLooper:
                 (loop_index, control, self.controls[loop_index][control]),
             )
             return
+        if path.startswith("/sl/") and path.endswith("/set"):
+            loop_index = int(path.split("/")[2])
+            control, value = arguments
+            self.controls[loop_index][control] = value
+            self.commands.put((path, arguments))
+            return
         self.commands.put((path, arguments))
 
     def send_peak_meter(self, loop_index, amplitude):
@@ -175,7 +188,8 @@ class FakeClock:
 def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
               loop_pos=0.0, sync=False, mute_quantized=False, quantize=0,
               rec_thresh=0.0, round_integer_tempo=False, overdub_quantized=False,
-              out_peak_meter=None):
+              out_peak_meter=None, wet=1.0, pan_1=0.0, pan_2=1.0,
+              channel_count=2):
     return LoopStatus(
         index=index,
         state=state,
@@ -190,6 +204,10 @@ def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
         round_integer_tempo=round_integer_tempo,
         overdub_quantized=overdub_quantized,
         out_peak_meter=out_peak_meter,
+        wet=wet,
+        pan_1=pan_1,
+        pan_2=pan_2,
+        channel_count=channel_count,
     )
 
 
@@ -481,6 +499,95 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.hit(0, "quit")
 
+    def test_set_controls_writes_native_volume_and_pan_values(self):
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+        )
+
+        client.set_controls(2, {"wet": 0.4, "pan_1": 0.0, "pan_2": 0.5})
+
+        writes = {
+            arguments[0]: arguments[1]
+            for _ in range(3)
+            for path, arguments in [self.engine.commands.get(timeout=1)]
+            if path == "/sl/2/set"
+        }
+        self.assertAlmostEqual(writes.pop("wet"), 0.4, places=6)
+        self.assertEqual(writes, {"pan_1": 0.0, "pan_2": 0.5})
+        self.assertAlmostEqual(self.engine.controls[2]["wet"], 0.4)
+
+    def test_status_reads_native_volume_pan_and_channel_controls(self):
+        self.engine.controls[1].update(
+            {
+                "wet": 0.65,
+                "pan_1": 0.5,
+                "pan_2": 1.0,
+                "channel_count": 2.0,
+            }
+        )
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+        )
+
+        track = client.status().loops[1]
+
+        self.assertAlmostEqual(track.wet, 0.65)
+        self.assertEqual(track.pan_1, 0.5)
+        self.assertEqual(track.pan_2, 1.0)
+        self.assertEqual(track.channel_count, 2)
+
+    def test_set_controls_rejects_invalid_ranges_and_controls(self):
+        client = SooperLooperClient()
+        for controls in (
+            {},
+            {"wet": 1.01},
+            {"wet": -0.01},
+            {"wet": float("nan")},
+            {"pan_1": True},
+            {"unsupported": 0.5},
+        ):
+            with self.subTest(controls=controls):
+                with self.assertRaises(ValueError):
+                    client.set_controls(0, controls)
+
+    def test_set_controls_reports_socket_errors(self):
+        connection = mock.MagicMock()
+        connection.__enter__.return_value = connection
+        connection.sendto.side_effect = OSError("fake send failure")
+        with mock.patch(
+            "sooperlooper_client.socket.socket",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                SooperLooperError,
+                "fake send failure",
+            ):
+                SooperLooperClient().set_controls(0, {"wet": 0.5})
+
+    def test_pan_position_conversion_preserves_stereo_width(self):
+        cases = (
+            (0.0, (0.0, 0.0)),
+            (0.25, (0.0, 0.5)),
+            (0.5, (0.0, 1.0)),
+            (0.75, (0.5, 1.0)),
+            (1.0, (1.0, 1.0)),
+        )
+        for position, expected in cases:
+            with self.subTest(position=position):
+                controls = pan_position_to_controls(position)
+                self.assertEqual(controls, expected)
+                self.assertAlmostEqual(
+                    pan_controls_to_position(*controls),
+                    position,
+                )
+        for position in (-0.01, 1.01, float("inf"), True):
+            with self.subTest(invalid=position):
+                with self.assertRaises(ValueError):
+                    pan_position_to_controls(position)
+
 
 class LooperControllerTests(unittest.TestCase):
     def setUp(self):
@@ -500,6 +607,7 @@ class LooperControllerTests(unittest.TestCase):
         self.transfer_overlaps = False
         self.pending_transfer = None
         self.exclusive_snapshots = []
+        self.mix_writes = []
         self.client = self.FakeClient(self)
 
     class FakeClient:
@@ -714,6 +822,15 @@ class LooperControllerTests(unittest.TestCase):
             if command == "record_exclusive":
                 self.parent.exclusive_snapshots.append(self.parent.snapshot)
 
+        def set_controls(self, loop_index, controls):
+            loops = list(self.parent.snapshot.loops)
+            loops[loop_index] = replace(loops[loop_index], **controls)
+            self.parent.snapshot = make_snapshot(
+                *loops,
+                sync_source=self.parent.snapshot.sync_source,
+            )
+            self.parent.mix_writes.append((loop_index, dict(controls)))
+
     def make_controller(self, transport_states=()):
         states = list(transport_states)
 
@@ -837,6 +954,67 @@ class LooperControllerTests(unittest.TestCase):
         self.assertEqual(failed_meter["peak_meter_error"], "récepteur indisponible")
         self.assertIsNone(failed_meter["tracks"][0]["out_peak_meter"])
         self.assertIsNone(failed_meter["tracks"][0]["out_peak_meter_db"])
+
+    def test_status_transmits_volume_and_pan_from_osc_controls(self):
+        controller = self.make_controller()
+        snapshot = make_snapshot(
+            make_loop(0, wet=0.25, pan_1=0.0, pan_2=0.5),
+            *self.loops[1:],
+        )
+
+        track = controller._serialize_status(snapshot)["tracks"][0]
+
+        self.assertEqual(track["wet"], 0.25)
+        self.assertEqual(track["volume_percent"], 25.0)
+        self.assertEqual(track["pan_1"], 0.0)
+        self.assertEqual(track["pan_2"], 0.5)
+        self.assertEqual(track["pan_position"], 0.25)
+
+    def test_set_volume_and_pan_confirm_native_osc_values(self):
+        controller = self.make_controller()
+
+        volume_result = controller.set_volume(2, 40)
+        pan_result = controller.set_pan(2, 0.75)
+
+        self.assertEqual(
+            self.mix_writes,
+            [
+                (2, {"wet": 0.4}),
+                (2, {"pan_1": 0.5, "pan_2": 1.0}),
+            ],
+        )
+        self.assertEqual(volume_result["tracks"][2]["volume_percent"], 40.0)
+        self.assertEqual(pan_result["tracks"][2]["pan_position"], 0.75)
+
+    def test_set_volume_and_pan_reject_invalid_values(self):
+        controller = self.make_controller()
+        for volume in (-1, 101, True, float("nan")):
+            with self.subTest(volume=volume):
+                with self.assertRaises(ValueError):
+                    controller.set_volume(0, volume)
+        for position in (-0.01, 1.01, True, float("inf")):
+            with self.subTest(position=position):
+                with self.assertRaises(ValueError):
+                    controller.set_pan(0, position)
+        self.assertEqual(self.mix_writes, [])
+
+    def test_mix_write_requires_osc_confirmation(self):
+        controller = self.make_controller()
+        self.client.set_controls = mock.Mock()
+
+        with self.assertRaisesRegex(LooperControlError, "n’a pas confirmé"):
+            controller.set_volume(0, 40)
+
+        self.client.set_controls.assert_called_once_with(0, {"wet": 0.4})
+
+    def test_non_stereo_track_is_rejected_for_mix_controls(self):
+        self.snapshot = make_snapshot(
+            make_loop(0, channel_count=1),
+            *self.loops[1:],
+        )
+
+        with self.assertRaisesRegex(LooperControlError, "incohérent"):
+            self.make_controller().status()
 
     def test_empty_state_20_status_exposes_record_action(self):
         controller = self.make_controller()

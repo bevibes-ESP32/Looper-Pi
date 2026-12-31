@@ -801,6 +801,15 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(page.count('class="track-vu" data-vu-meter'), 4)
         self.assertEqual(page.count('class="track-vu-fill" data-vu-fill'), 4)
         self.assertEqual(page.count('class="track-vu-value" data-vu-value'), 4)
+        self.assertEqual(page.count('data-track-volume role="slider"'), 4)
+        self.assertEqual(page.count('data-track-pan type="button"'), 4)
+        self.assertIn('postForm(path, values)', page)
+        self.assertIn('"/looper/volume"', page)
+        self.assertIn('"/looper/pan"', page)
+        self.assertIn('volume.addEventListener("pointermove"', page)
+        self.assertIn('pan.addEventListener("pointermove"', page)
+        self.assertIn('commitMixControl(volume, "volume"', page)
+        self.assertIn('commitMixControl(pan, "pan"', page)
         self.assertEqual(
             page.count('class="track-command-icon" data-primary-icon="record"'),
             4,
@@ -1018,6 +1027,14 @@ class TransportWebTests(unittest.TestCase):
             "message": "Commande envoyée.",
         }
         controller.set_mode.return_value = {**status_result, "mode": "multi"}
+        controller.set_volume.return_value = {
+            **status_result,
+            "volume_percent": 40.0,
+        }
+        controller.set_pan.return_value = {
+            **status_result,
+            "pan_position": 0.75,
+        }
 
         def post(path, values, token="valid-token"):
             form = {"csrf_token": token, **values}
@@ -1046,6 +1063,30 @@ class TransportWebTests(unittest.TestCase):
                 timeout=2,
             ) as response:
                 self.assertEqual(json.load(response)["mode"], "multi")
+            with urlopen(
+                post(
+                    "/looper/volume",
+                    {"track": "1", "volume": "40"},
+                ),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["volume_percent"], 40.0)
+            with urlopen(
+                post(
+                    "/looper/pan",
+                    {"track": "3", "position": "0.75"},
+                ),
+                timeout=2,
+            ) as response:
+                self.assertEqual(json.load(response)["pan_position"], 0.75)
+            for path, values in (
+                ("/looper/volume", {"track": "1", "volume": "101"}),
+                ("/looper/pan", {"track": "1", "position": "-0.1"}),
+            ):
+                with self.subTest(path=path):
+                    with self.assertRaises(HTTPError) as raised:
+                        urlopen(post(path, values), timeout=2)
+                    self.assertEqual(raised.exception.code, 400)
             with self.assertRaises(HTTPError) as raised:
                 urlopen(
                     post(
@@ -1060,6 +1101,8 @@ class TransportWebTests(unittest.TestCase):
         controller.status.assert_called_once_with()
         controller.dispatch.assert_called_once_with(2, "primary", "short")
         controller.set_mode.assert_called_once_with("multi")
+        controller.set_volume.assert_called_once_with(1, 40.0)
+        controller.set_pan.assert_called_once_with(3, 0.75)
 
     def test_transport_buttons_dispatch_commands_and_report_unavailable(self):
         def post(path):

@@ -65,6 +65,36 @@ TRANSPORT_BBT_FIELDS = (
 )
 
 
+def pan_position_to_controls(position: object) -> tuple[float, float]:
+    if (
+        isinstance(position, bool)
+        or not isinstance(position, (int, float))
+    ):
+        raise ValueError("La position PAN doit être numérique.")
+    value = float(position)
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise ValueError("La position PAN doit être comprise entre 0 et 1.")
+    return max(0.0, 2.0 * value - 1.0), min(1.0, 2.0 * value)
+
+
+def pan_controls_to_position(pan_1: object, pan_2: object) -> float:
+    values = (pan_1, pan_2)
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        for value in values
+    ):
+        raise ValueError("Les contrôles PAN doivent être numériques.")
+    left, right = (float(value) for value in values)
+    if (
+        not math.isfinite(left)
+        or not math.isfinite(right)
+        or not 0.0 <= left <= 1.0
+        or not 0.0 <= right <= 1.0
+    ):
+        raise ValueError("Les contrôles PAN doivent être compris entre 0 et 1.")
+    return (left + right) / 2.0
+
+
 class LooperControlError(RuntimeError):
     """Raised when a track action cannot be carried out safely."""
 
@@ -127,6 +157,74 @@ class LooperController:
                 snapshot = self._reconcile_single_audibility(snapshot)
             self._mode = mode
             return self._serialize_status(snapshot)
+
+    def set_volume(
+        self,
+        loop_index: int,
+        volume_percent: object,
+    ) -> dict[str, object]:
+        if type(loop_index) is not int or not 0 <= loop_index < 4:
+            raise ValueError("L’index de piste doit être compris entre 0 et 3.")
+        if (
+            isinstance(volume_percent, bool)
+            or not isinstance(volume_percent, (int, float))
+        ):
+            raise ValueError("Le volume doit être numérique.")
+        volume = float(volume_percent)
+        if not math.isfinite(volume) or not 0.0 <= volume <= 100.0:
+            raise ValueError("Le volume doit être compris entre 0 et 100 %.")
+        return self._set_loop_controls(
+            loop_index,
+            {"wet": volume / 100.0},
+        )
+
+    def set_pan(
+        self,
+        loop_index: int,
+        position: object,
+    ) -> dict[str, object]:
+        if type(loop_index) is not int or not 0 <= loop_index < 4:
+            raise ValueError("L’index de piste doit être compris entre 0 et 3.")
+        pan_1, pan_2 = pan_position_to_controls(position)
+        return self._set_loop_controls(
+            loop_index,
+            {"pan_1": pan_1, "pan_2": pan_2},
+        )
+
+    def _set_loop_controls(
+        self,
+        loop_index: int,
+        controls: dict[str, float],
+    ) -> dict[str, object]:
+        with self._lock:
+            self._read_valid_snapshot()
+            self.client.set_controls(loop_index, controls)
+            deadline = self.monotonic() + 1.0
+            snapshot: SooperLooperStatus | None = None
+            while self.monotonic() < deadline:
+                snapshot = self._read_valid_snapshot()
+                loop = snapshot.loops[loop_index]
+                actual = {
+                    "wet": loop.wet,
+                    "pan_1": loop.pan_1,
+                    "pan_2": loop.pan_2,
+                }
+                if all(
+                    math.isclose(
+                        actual[control],
+                        expected,
+                        rel_tol=0.0,
+                        abs_tol=0.002,
+                    )
+                    for control, expected in controls.items()
+                ):
+                    return self._serialize_status(snapshot)
+                self.sleep(min(0.03, deadline - self.monotonic()))
+            assert snapshot is not None
+            raise LooperControlError(
+                f"SooperLooper n’a pas confirmé les contrôles de la piste "
+                f"{loop_index + 1}."
+            )
 
     def dispatch(
         self,
@@ -458,6 +556,20 @@ class LooperController:
                 or not 0.0 <= loop.rec_thresh <= 1.0
                 or type(loop.round_integer_tempo) is not bool
                 or type(loop.overdub_quantized) is not bool
+                or type(loop.channel_count) is not int
+                or loop.channel_count != 2
+                or isinstance(loop.wet, bool)
+                or not isinstance(loop.wet, (int, float))
+                or not math.isfinite(float(loop.wet))
+                or not 0.0 <= loop.wet <= 1.0
+                or isinstance(loop.pan_1, bool)
+                or not isinstance(loop.pan_1, (int, float))
+                or not math.isfinite(float(loop.pan_1))
+                or not 0.0 <= loop.pan_1 <= 1.0
+                or isinstance(loop.pan_2, bool)
+                or not isinstance(loop.pan_2, (int, float))
+                or not math.isfinite(float(loop.pan_2))
+                or not 0.0 <= loop.pan_2 <= 1.0
             ):
                 raise LooperControlError(
                     f"État OSC incomplet ou incohérent pour la piste "
@@ -973,6 +1085,11 @@ class LooperController:
             track["transition_pending"] = self._is_transition_pending(loop)
             track["primary_action"] = self._primary_display_action(loop)
             track["next_history"] = self._next_history[loop.index]
+            track["volume_percent"] = loop.wet * 100.0
+            track["pan_position"] = pan_controls_to_position(
+                loop.pan_1,
+                loop.pan_2,
+            )
             tracks.append(track)
         return {
             "available": True,

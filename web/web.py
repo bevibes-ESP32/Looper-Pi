@@ -6,6 +6,7 @@ from __future__ import annotations
 import html
 import http.cookies
 import json
+import math
 import re
 import secrets
 import signal
@@ -500,6 +501,23 @@ def parse_integer(value: str, name: str, allowed: Collection[int]) -> int:
         raise WebConfigurationError(f"{name} must be an integer.") from exc
     if result not in allowed:
         raise WebConfigurationError(f"{name} is not supported.")
+    return result
+
+
+def parse_bounded_float(
+    value: str,
+    name: str,
+    minimum: float,
+    maximum: float,
+) -> float:
+    try:
+        result = float(value)
+    except ValueError as exc:
+        raise WebConfigurationError(f"{name} must be numeric.") from exc
+    if not math.isfinite(result) or not minimum <= result <= maximum:
+        raise WebConfigurationError(
+            f"{name} must be between {minimum:g} and {maximum:g}."
+        )
     return result
 
 
@@ -2654,6 +2672,8 @@ def looper_control_script(csrf_token: str) -> str:
     const modeButton = document.getElementById("single-multi");
     const rows = Array.from(document.querySelectorAll("[data-loop-index]"));
     const gestures = new WeakMap();
+    const mixEditing = new WeakSet();
+    const mixPending = new WeakSet();
     const busyTracks = new Set();
     const longPressMilliseconds = 650;
     const statusIntervalMilliseconds = 400;
@@ -2791,6 +2811,65 @@ def looper_control_script(csrf_token: str) -> str:
         setVuTarget(meter, level);
     }
 
+    function clamp(value, minimum, maximum) {
+        return Math.min(maximum, Math.max(minimum, value));
+    }
+
+    function setVolumeVisual(control, percent) {
+        const value = clamp(Number(percent) || 0, 0, 100);
+        control.dataset.value = String(value);
+        control.style.setProperty(
+            "--volume-position",
+            `${100 - value}%`
+        );
+        control.setAttribute("aria-valuenow", value.toFixed(1));
+        control.setAttribute(
+            "aria-valuetext",
+            `${value.toFixed(1).replace(".", ",")} pour cent`
+        );
+        control.closest(".track-volume")
+            .querySelector("[data-volume-value]")
+            .textContent = `${value.toFixed(1).replace(".", ",")} %`;
+    }
+
+    function setPanVisual(control, position) {
+        const value = clamp(Number(position) || 0, 0, 1);
+        control.dataset.value = String(value);
+        control.style.setProperty(
+            "--pan-angle",
+            `${(value - 0.5) * 270}deg`
+        );
+        const percent = Math.round(value * 100);
+        const side = percent === 50
+            ? "centre"
+            : `${Math.abs(percent - 50) * 2} pour cent ${
+                percent < 50 ? "gauche" : "droite"
+            }`;
+        control.setAttribute(
+            "aria-label",
+            `Panoramique piste ${Number(control.closest("[data-loop-index]").dataset.loopIndex) + 1} : ${side}`
+        );
+        control.title = `PAN : ${side}`;
+    }
+
+    function renderMixControls(row, track) {
+        const volume = row.querySelector("[data-track-volume]");
+        const pan = row.querySelector("[data-track-pan]");
+        volume.setAttribute("aria-disabled", "false");
+        volume.tabIndex = 0;
+        volume.setAttribute(
+            "aria-label",
+            `Volume piste ${track.index + 1}`
+        );
+        pan.disabled = false;
+        if (!mixEditing.has(volume) && !mixPending.has(volume)) {
+            setVolumeVisual(volume, track.volume_percent);
+        }
+        if (!mixEditing.has(pan) && !mixPending.has(pan)) {
+            setPanVisual(pan, track.pan_position);
+        }
+    }
+
     function renderTrack(track, meterError = "") {
         const row = rows.find(item => Number(item.dataset.loopIndex) === track.index);
         if (!row) return;
@@ -2841,6 +2920,7 @@ def looper_control_script(csrf_token: str) -> str:
             "aria-label",
             `Progression de piste ${track.index + 1} : ${label}`
         );
+        renderMixControls(row, track);
 
         const unavailableLabel =
             "SooperLooper indisponible; commandes de piste désactivées.";
@@ -2948,6 +3028,16 @@ def looper_control_script(csrf_token: str) -> str:
             renderVuMeter(row, null, errorText);
             row.querySelector(".track-length").textContent = "—";
             row.querySelector(".track-timeline-fill").style.width = "0%";
+            const volume = row.querySelector("[data-track-volume]");
+            volume.setAttribute("aria-disabled", "true");
+            volume.setAttribute("aria-label", "Volume de piste indisponible");
+            volume.tabIndex = -1;
+            row.querySelector("[data-volume-value]").textContent = "N/D";
+            row.querySelector("[data-track-pan]").disabled = true;
+            row.querySelector("[data-track-pan]").setAttribute(
+                "aria-label",
+                "Panoramique de piste indisponible"
+            );
             row.querySelectorAll("[data-track-button]").forEach(button => {
                 button.disabled = true;
                 button.querySelectorAll(
@@ -3016,6 +3106,135 @@ def looper_control_script(csrf_token: str) -> str:
             busyTracks.delete(index);
             if (available) await updateStatus();
         }
+    }
+
+    async function commitMixControl(control, kind, value) {
+        if (mixPending.has(control)) return;
+        mixPending.add(control);
+        control.setAttribute("aria-busy", "true");
+        const row = control.closest("[data-loop-index]");
+        const path = kind === "volume" ? "/looper/volume" : "/looper/pan";
+        const values = kind === "volume"
+            ? {track: String(row.dataset.loopIndex), volume: String(value)}
+            : {track: String(row.dataset.loopIndex), position: String(value)};
+        try {
+            renderStatus(await postForm(path, values));
+        } catch (error) {
+            setMessage(String(error.message || error), "error", "looper-mix");
+        } finally {
+            mixPending.delete(control);
+            control.removeAttribute("aria-busy");
+            if (available) updateStatus();
+        }
+    }
+
+    for (const row of rows) {
+        const volume = row.querySelector("[data-track-volume]");
+        let volumePointer = null;
+        volume.addEventListener("pointerdown", event => {
+            if (volume.getAttribute("aria-disabled") === "true" ||
+                mixPending.has(volume)) return;
+            volumePointer = event.pointerId;
+            mixEditing.add(volume);
+            volume.setPointerCapture(event.pointerId);
+            event.preventDefault();
+        });
+        volume.addEventListener("pointermove", event => {
+            if (event.pointerId !== volumePointer) return;
+            const bounds = volume.getBoundingClientRect();
+            const percent = clamp(
+                (1 - (event.clientY - bounds.top) / bounds.height) * 100,
+                0,
+                100
+            );
+            setVolumeVisual(volume, percent);
+            event.preventDefault();
+        });
+        volume.addEventListener("pointerup", event => {
+            if (event.pointerId !== volumePointer) return;
+            const bounds = volume.getBoundingClientRect();
+            const percent = clamp(
+                (1 - (event.clientY - bounds.top) / bounds.height) * 100,
+                0,
+                100
+            );
+            setVolumeVisual(volume, percent);
+            volumePointer = null;
+            mixEditing.delete(volume);
+            void commitMixControl(volume, "volume", Math.round(percent));
+            event.preventDefault();
+        });
+        volume.addEventListener("pointercancel", () => {
+            volumePointer = null;
+            mixEditing.delete(volume);
+            updateStatus();
+        });
+        volume.addEventListener("keydown", event => {
+            if (mixPending.has(volume)) return;
+            const current = Number(volume.dataset.value) || 0;
+            let next = current;
+            if (event.key === "ArrowUp" || event.key === "ArrowRight") next += 1;
+            else if (event.key === "ArrowDown" || event.key === "ArrowLeft") next -= 1;
+            else if (event.key === "PageUp") next += 10;
+            else if (event.key === "PageDown") next -= 10;
+            else if (event.key === "Home") next = 0;
+            else if (event.key === "End") next = 100;
+            else return;
+            event.preventDefault();
+            next = clamp(next, 0, 100);
+            setVolumeVisual(volume, next);
+            void commitMixControl(volume, "volume", next);
+        });
+
+        const pan = row.querySelector("[data-track-pan]");
+        let panPointer = null;
+        pan.addEventListener("pointerdown", event => {
+            if (pan.disabled || mixPending.has(pan)) return;
+            panPointer = event.pointerId;
+            mixEditing.add(pan);
+            pan.setPointerCapture(event.pointerId);
+            const bounds = pan.getBoundingClientRect();
+            setPanVisual(pan, clamp((event.clientX - bounds.left) / bounds.width, 0, 1));
+            event.preventDefault();
+        });
+        pan.addEventListener("pointermove", event => {
+            if (event.pointerId !== panPointer) return;
+            const bounds = pan.getBoundingClientRect();
+            setPanVisual(pan, clamp((event.clientX - bounds.left) / bounds.width, 0, 1));
+            event.preventDefault();
+        });
+        pan.addEventListener("pointerup", event => {
+            if (event.pointerId !== panPointer) return;
+            panPointer = null;
+            mixEditing.delete(pan);
+            void commitMixControl(
+                pan,
+                "pan",
+                Number(pan.dataset.value) || 0
+            );
+            event.preventDefault();
+        });
+        pan.addEventListener("pointercancel", () => {
+            panPointer = null;
+            mixEditing.delete(pan);
+            updateStatus();
+        });
+        pan.addEventListener("keydown", event => {
+            if (mixPending.has(pan)) return;
+            const current = Number(pan.dataset.value) || 0;
+            let next = current;
+            if (event.key === "ArrowUp" || event.key === "ArrowRight") next += 0.02;
+            else if (event.key === "ArrowDown" || event.key === "ArrowLeft") next -= 0.02;
+            else if (event.key === "PageUp") next += 0.1;
+            else if (event.key === "PageDown") next -= 0.1;
+            else if (event.key === "Home") next = 0;
+            else if (event.key === "End") next = 1;
+            else return;
+            event.preventDefault();
+            next = clamp(next, 0, 1);
+            setPanVisual(pan, next);
+            void commitMixControl(pan, "pan", next);
+        });
     }
 
     function beginGesture(button, pointerId = null) {
@@ -3116,6 +3335,10 @@ def looper_control_script(csrf_token: str) -> str:
             window.clearTimeout(timer);
             rows.forEach(row => {
                 row.querySelectorAll("[data-track-button]").forEach(cancelGesture);
+                const volume = row.querySelector("[data-track-volume]");
+                const pan = row.querySelector("[data-track-pan]");
+                mixEditing.delete(volume);
+                mixEditing.delete(pan);
             });
         } else {
             updateStatus();
@@ -3554,6 +3777,46 @@ class AudioWebHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path in {"/looper/volume", "/looper/pan"}:
+            try:
+                form = self.read_secure_form()
+                value_field = "volume" if path == "/looper/volume" else "position"
+                if set(form) != {"csrf_token", "track", value_field}:
+                    raise WebConfigurationError(
+                        "La commande de mixage Looper contient des champs "
+                        "manquants ou inattendus."
+                    )
+                track_value = field(form, "track")
+                if not re.fullmatch(r"[0-3]", track_value):
+                    raise WebConfigurationError("L’index de piste est invalide.")
+                if path == "/looper/volume":
+                    result = LOOPER_CONTROLLER.set_volume(
+                        int(track_value),
+                        parse_bounded_float(
+                            field(form, "volume"),
+                            "Track volume",
+                            0.0,
+                            100.0,
+                        ),
+                    )
+                else:
+                    result = LOOPER_CONTROLLER.set_pan(
+                        int(track_value),
+                        parse_bounded_float(
+                            field(form, "position"),
+                            "Track pan",
+                            0.0,
+                            1.0,
+                        ),
+                    )
+            except (UnicodeDecodeError, ValueError, WebConfigurationError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            except (LooperControlError, SooperLooperError) as exc:
+                self.send_json(503, {"error": str(exc)})
+                return
+            self.send_json(200, result)
+            return
         if path in {"/looper/action", "/looper/mode"}:
             try:
                 form = self.read_secure_form()

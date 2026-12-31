@@ -1242,6 +1242,8 @@ a {
     width: 1.5rem;
     height: 4.25rem;
     opacity: .9;
+    cursor: ns-resize;
+    touch-action: none;
 }
 
 .track-volume-slider::before {
@@ -1265,7 +1267,7 @@ a {
 
 .track-volume-slider::after {
     position: absolute;
-    top: 50%;
+    top: clamp(.34rem, var(--volume-position, 50%), calc(100% - .34rem));
     left: 50%;
     width: 1.4rem;
     height: .68rem;
@@ -1275,6 +1277,11 @@ a {
     box-shadow: 0 1px 3px #0009;
     content: "";
     transform: translate(-50%, -50%);
+}
+
+.track-volume-slider[aria-disabled="true"] {
+    cursor: default;
+    opacity: .5;
 }
 
 /* Track pan knob */
@@ -1295,7 +1302,13 @@ a {
 }
 
 .track-pan-knob:disabled {
+    cursor: default;
     opacity: 1;
+}
+
+.track-pan-knob:not(:disabled) {
+    cursor: ew-resize;
+    touch-action: none;
 }
 
 .track-pan-marker {
