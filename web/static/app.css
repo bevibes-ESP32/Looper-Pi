@@ -1110,41 +1110,42 @@ a {
     height: .72rem;
     border: 1px solid #798493;
     border-radius: 50%;
-    background: #3b434c;
-    box-shadow: inset 0 0 0 2px #202a38;
+    background: var(--track-color);
+    filter: brightness(.5);
+    box-shadow: 0 0 4px var(--track-color), inset 0 0 0 2px #202a38;
 }
 
 .track-led--playing {
-    background: #c7ccd2;
-    box-shadow: 0 0 7px #e5e8ecaa, inset 0 0 0 2px #707883;
+    filter: brightness(1.15);
+    box-shadow: 0 0 7px var(--track-color), inset 0 0 0 2px #707883;
 }
 
 .track-led--recording {
-    background: #f2f3f5;
-    box-shadow: 0 0 9px #f2f3f5cc, inset 0 0 0 2px #858b93;
+    filter: brightness(1.45);
+    box-shadow: 0 0 9px var(--track-color), inset 0 0 0 2px #858b93;
     animation: track-led-pulse .8s ease-in-out infinite alternate;
 }
 
 .track-led--overdubbing {
-    background: #e4e7eb;
-    box-shadow: 0 0 8px #e4e7ebbb, inset 0 0 0 2px #777e87;
+    filter: brightness(1.3);
+    box-shadow: 0 0 8px var(--track-color), inset 0 0 0 2px #777e87;
     animation: track-led-pulse .4s ease-in-out infinite alternate;
 }
 
 .track-led--muted {
-    background: #8b929b;
-    box-shadow: 0 0 3px #b7bdc588, inset 0 0 0 2px #454c55;
+    filter: brightness(.72);
+    box-shadow: 0 0 4px var(--track-color), inset 0 0 0 2px #454c55;
 }
 
 .track-led--pending {
-    background: #d4d8dd;
-    box-shadow: 0 0 7px #d4d8ddaa, inset 0 0 0 2px #717983;
+    filter: brightness(1.25);
+    box-shadow: 0 0 7px var(--track-color), inset 0 0 0 2px #717983;
     animation: track-led-pulse 1s ease-in-out infinite alternate;
 }
 
 .track-led--paused {
-    background: #7a818a;
-    box-shadow: inset 0 0 0 2px #454c55;
+    filter: brightness(.58);
+    box-shadow: 0 0 3px var(--track-color), inset 0 0 0 2px #454c55;
 }
 
 @keyframes track-led-pulse {

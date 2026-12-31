@@ -1,5 +1,6 @@
 import ctypes
 import json
+import re
 import socket
 import sys
 import tempfile
@@ -922,6 +923,38 @@ class TransportWebTests(unittest.TestCase):
             '"$app_dir/audio/sooperlooper_client.py"',
             installer,
         )
+
+    def test_track_led_uses_each_rows_color_in_every_visual_state(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+        styles = (ROOT / "web" / "static" / "app.css").read_text(
+            encoding="utf-8"
+        )
+        track_colors = re.findall(
+            r'class="track-row (track-tone--[^ "]+)"',
+            page,
+        )
+
+        self.assertEqual(len(track_colors), 4)
+        self.assertEqual(len(set(track_colors)), 4)
+        for selector in (
+            ".track-led",
+            ".track-led--playing",
+            ".track-led--recording",
+            ".track-led--overdubbing",
+            ".track-led--muted",
+            ".track-led--pending",
+            ".track-led--paused",
+        ):
+            with self.subTest(selector=selector):
+                rule = styles.split(selector, 1)[1].split("}", 1)[0]
+                self.assertIn("var(--track-color)", rule)
+                self.assertNotIn("#c7ccd2", rule)
+                self.assertNotIn("#f2f3f5", rule)
+                self.assertNotIn("#e4e7eb", rule)
 
     def test_shared_shell_separates_pages_and_keeps_audio_settings_in_setup(self):
         page = web.render_page(
