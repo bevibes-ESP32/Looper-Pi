@@ -176,6 +176,7 @@ class LooperController:
             self._desired_sync_enabled is not None
         )
         self._sync_operation_error: str | None = None
+        self._sync_ambiguous = False
         self._sync_change_lock = threading.Lock()
 
     def status(self) -> dict[str, object]:
@@ -261,6 +262,7 @@ class LooperController:
             raise LooperActionConflict("Une modification SYNC est déjà en cours.")
         try:
             with self._lock:
+                self._sync_ambiguous = False
                 snapshot = self._read_valid_snapshot()
                 if any(
                     loop.state in {2, 5}
@@ -279,13 +281,15 @@ class LooperController:
                 except (LooperControlError, SooperLooperError) as exc:
                     self._sync_reconciliation_pending = False
                     self._sync_operation_error = str(exc)
+                    self._sync_ambiguous = True
                     try:
-                        self._read_valid_snapshot()
+                        snapshot = self._read_valid_snapshot()
                     except (LooperControlError, SooperLooperError):
                         pass
                     raise
                 self._desired_sync_enabled = enabled
                 self._sync_reconciliation_pending = False
+                self._sync_ambiguous = False
                 self._sync_operation_error = None
                 try:
                     self._persist_sync_preference(enabled)
@@ -750,7 +754,11 @@ class LooperController:
         if snapshot is None:
             snapshot = self._read_valid_snapshot()
         snapshot = self._wait_for_stable_snapshot(snapshot)
-        if not sync_configured and self._desired_sync_enabled is not None:
+        if (
+            not sync_configured
+            and self._desired_sync_enabled is not None
+            and not self._sync_ambiguous
+        ):
             snapshot = self._reconcile_sync_preference(
                 snapshot,
                 strict=strict_sync,
@@ -876,7 +884,7 @@ class LooperController:
         strict: bool = True,
     ) -> SooperLooperStatus:
         desired = self._desired_sync_enabled
-        if desired is None:
+        if desired is None or self._sync_ambiguous:
             self._sync_reconciliation_pending = False
             return snapshot
         state = self.confirmed_sync_state(snapshot)
@@ -1438,6 +1446,7 @@ class LooperController:
             "sync_state": sync_state,
             "desired_sync_enabled": self._desired_sync_enabled,
             "sync_error": sync_error,
+            "sync_ambiguous": self._sync_ambiguous,
             "sync_persistence_error": self._sync_persistence_error,
             "peak_meter_error": snapshot.peak_meter_error,
             "mode": self._mode,

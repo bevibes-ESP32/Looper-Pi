@@ -1320,6 +1320,26 @@ class LooperControllerTests(unittest.TestCase):
             self.assertFalse(result["sync_enabled"])
             self.assertEqual(result["sync_state"], "off")
 
+    def test_recovery_reapplies_persisted_preference_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            preference = Path(directory) / "sync.json"
+            preference.write_text('{"enabled":false}', encoding="utf-8")
+            controller = self.make_controller(
+                sync_preferences_path=preference
+            )
+            self.snapshot = make_snapshot(
+                *self.loops,
+                sync_source=-1.0,
+            )
+
+            first = controller.status()
+            second = controller.status()
+
+            self.assertEqual(first["sync_state"], "off")
+            self.assertEqual(second["sync_state"], "off")
+            self.assertEqual(len(self.global_writes), 1)
+            self.assertEqual(len(self.mix_writes), 4)
+
     def test_invalid_sync_preference_is_reported_without_false_success(self):
         with tempfile.TemporaryDirectory() as directory:
             preference = Path(directory) / "sync.json"
@@ -1482,6 +1502,71 @@ class LooperControllerTests(unittest.TestCase):
         self.assertIsNone(result["sync_enabled"])
         self.assertEqual(result["sync_state"], "mixed")
         self.assertIn("partial write", result["sync_error"])
+
+    def test_complete_sync_write_timeout_does_not_reapply_old_preference(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            *[
+                make_loop(
+                    index,
+                    sync=False,
+                    playback_sync=False,
+                    quantize=0,
+                )
+                for index in range(4)
+            ],
+            sync_source=0.0,
+        )
+        original_apply = self.client.apply_sync_configuration
+        applied = False
+
+        def timeout_after_complete(snapshot, eighth_per_cycle, enabled=True):
+            nonlocal applied
+            original_apply(snapshot, eighth_per_cycle, enabled=enabled)
+            applied = True
+            raise LooperControlError("fake confirmation timeout")
+
+        self.client.apply_sync_configuration = timeout_after_complete
+        with self.assertRaisesRegex(LooperControlError, "confirmation timeout"):
+            controller.set_sync_enabled(True)
+        self.assertTrue(applied)
+
+        self.client.apply_sync_configuration = mock.Mock(
+            wraps=original_apply
+        )
+        result = controller.status()
+        self.assertTrue(result["sync_enabled"])
+        self.assertEqual(result["sync_state"], "on")
+        self.assertTrue(result["sync_ambiguous"])
+        self.client.apply_sync_configuration.assert_not_called()
+
+        self.client.apply_sync_configuration.reset_mock()
+        result = controller.set_sync_enabled(False)
+        self.assertFalse(result["sync_enabled"])
+        self.assertEqual(result["sync_state"], "off")
+        self.assertFalse(result["sync_ambiguous"])
+        self.client.apply_sync_configuration.assert_called_once()
+
+    def test_complete_sync_off_write_timeout_does_not_reapply_old_preference(self):
+        controller = self.make_controller()
+        original_apply = self.client.apply_sync_configuration
+
+        def timeout_after_complete(snapshot, eighth_per_cycle, enabled=True):
+            original_apply(snapshot, eighth_per_cycle, enabled=enabled)
+            raise LooperControlError("fake confirmation timeout")
+
+        self.client.apply_sync_configuration = timeout_after_complete
+        with self.assertRaisesRegex(LooperControlError, "confirmation timeout"):
+            controller.set_sync_enabled(False)
+
+        self.client.apply_sync_configuration = mock.Mock(
+            wraps=original_apply
+        )
+        result = controller.status()
+        self.assertFalse(result["sync_enabled"])
+        self.assertEqual(result["sync_state"], "off")
+        self.assertTrue(result["sync_ambiguous"])
+        self.client.apply_sync_configuration.assert_not_called()
 
     def test_unavailable_jack_exposes_unknown_confirmed_sync_state(self):
         from transport_client import TransportClientError
