@@ -96,6 +96,14 @@ conserve ainsi la séparation gauche/droite d'origine. Après chaque écriture,
 l'interface relit la valeur du moteur avant de la confirmer; aucun polling
 supplémentaire ni changement du routage JACK n'est introduit.
 
+Avant toute commande de piste, Looper-Pi vérifie et centralise la configuration
+temporelle SooperLooper en modes SINGLE et MULTI : source JACK, `sync` et
+`playback_sync` actifs, Quantize Cycle, Relative Sync et Round désactivés.
+`eighth_per_cycle` est recalculé depuis la signature BBT JACK
+(`beats_per_bar × 8 / beat_type`) plutôt que fixé à 8. Les contrôles ne sont
+réécrits que lorsqu'une lecture OSC préalable montre un écart; la configuration
+est ensuite relue et doit être confirmée avant la commande.
+
 Sur chaque piste, l'appui court du bouton principal sélectionne `record`,
 `overdub` ou `mute_off` d'après l'état OSC; son appui long alterne les requêtes
 natives `undo` et `redo`. Le bouton secondaire envoie `mute_on` en appui court

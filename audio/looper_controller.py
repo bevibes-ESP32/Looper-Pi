@@ -95,6 +95,36 @@ def pan_controls_to_position(pan_1: object, pan_2: object) -> float:
     return (left + right) / 2.0
 
 
+def jack_bar_eighths(beats_per_bar: object, beat_type: object) -> int:
+    if (
+        isinstance(beats_per_bar, bool)
+        or isinstance(beat_type, bool)
+        or not isinstance(beats_per_bar, (int, float))
+        or not isinstance(beat_type, (int, float))
+    ):
+        raise ValueError("La signature JACK doit être numérique.")
+    beats = float(beats_per_bar)
+    denominator = float(beat_type)
+    if (
+        not math.isfinite(beats)
+        or not math.isfinite(denominator)
+        or beats <= 0.0
+        or denominator <= 0.0
+    ):
+        raise ValueError("La signature JACK est invalide.")
+    eighths = beats * 8.0 / denominator
+    if (
+        eighths < 1.0
+        or eighths > 2048.0
+        or not math.isclose(eighths, round(eighths), abs_tol=0.001)
+    ):
+        raise ValueError(
+            "La signature JACK ne correspond pas à un nombre entier "
+            "de croches par mesure."
+        )
+    return int(round(eighths))
+
+
 class LooperControlError(RuntimeError):
     """Raised when a track action cannot be carried out safely."""
 
@@ -143,6 +173,7 @@ class LooperController:
             if mode == MULTI and not self._initialized:
                 snapshot = self._read_valid_snapshot()
                 snapshot = self._wait_for_stable_snapshot(snapshot)
+                snapshot = self._ensure_sync_configuration(snapshot)
                 self._mode = MULTI
                 self._initialized = True
                 self._reconcile_reservations(snapshot)
@@ -254,16 +285,27 @@ class LooperController:
                     "attendez sa confirmation avant une autre commande."
                 )
             initial_transfer_source: LoopStatus | None = None
-            if button == "primary" and gesture == "short" and preview.state == 4:
-                self._ensure_single_mode_available(snapshot, loop_index)
-            elif empty_record_request and self._mode == SINGLE:
+            if empty_record_request and self._mode == SINGLE:
+                if any(
+                    self._is_transition_pending(loop)
+                    for loop in snapshot.loops
+                ):
+                    self._single_transfer_source(snapshot, loop_index)
+                snapshot = self._wait_for_stable_snapshot(snapshot)
+                snapshot = self._ensure_sync_configuration(snapshot)
                 initial_transfer_source = self._single_transfer_source(
                     snapshot,
                     loop_index,
                 )
             snapshot = self._prepare_snapshot(
                 snapshot=snapshot,
+                sync_configured=(
+                    empty_record_request and self._mode == SINGLE
+                ),
             )
+            preview = snapshot.loops[loop_index]
+            if button == "primary" and gesture == "short" and preview.state == 4:
+                self._ensure_single_mode_available(snapshot, loop_index)
             self._reconcile_reservations(snapshot)
             self._reconcile_history(snapshot)
             loop = snapshot.loops[loop_index]
@@ -525,6 +567,8 @@ class LooperController:
             or isinstance(snapshot.sync_source, bool)
             or not isinstance(snapshot.sync_source, (int, float))
             or not math.isfinite(float(snapshot.sync_source))
+            or type(snapshot.eighth_per_cycle) is not int
+            or not 1 <= snapshot.eighth_per_cycle <= 2048
         ):
             raise LooperControlError(
                 "État OSC SooperLooper incomplet ou non vérifié."
@@ -548,6 +592,9 @@ class LooperController:
                 or type(loop.waiting) is not bool
                 or type(loop.sync) is not bool
                 or type(loop.mute_quantized) is not bool
+                or type(loop.playback_sync) is not bool
+                or type(loop.relative_sync) is not bool
+                or type(loop.round_mode) is not bool
                 or type(loop.quantize) is not int
                 or loop.quantize not in range(4)
                 or isinstance(loop.rec_thresh, bool)
@@ -581,15 +628,61 @@ class LooperController:
         self,
         *,
         snapshot: SooperLooperStatus | None = None,
+        sync_configured: bool = False,
     ) -> SooperLooperStatus:
         if snapshot is None:
             snapshot = self._read_valid_snapshot()
         snapshot = self._wait_for_stable_snapshot(snapshot)
+        if not sync_configured:
+            snapshot = self._ensure_sync_configuration(snapshot)
         if not self._initialized:
             if self._mode == SINGLE:
                 snapshot = self._reconcile_single_audibility(snapshot)
             self._initialized = True
         return snapshot
+
+    @staticmethod
+    def _sync_configuration_matches(
+        snapshot: SooperLooperStatus,
+        eighth_per_cycle: int,
+    ) -> bool:
+        if (
+            not math.isclose(snapshot.sync_source, -1.0, abs_tol=0.001)
+            or snapshot.eighth_per_cycle != eighth_per_cycle
+        ):
+            return False
+        return all(
+            loop.sync
+            and loop.playback_sync
+            and loop.quantize == 1
+            and not loop.relative_sync
+            and not loop.round_mode
+            for loop in snapshot.loops
+        )
+
+    def _ensure_sync_configuration(
+        self,
+        snapshot: SooperLooperStatus,
+    ) -> SooperLooperStatus:
+        transport = self._transport_status()
+        self._validate_transport_status(transport)
+        eighth_per_cycle = jack_bar_eighths(
+            transport["beats_per_bar"],
+            transport["beat_type"],
+        )
+        if self._sync_configuration_matches(snapshot, eighth_per_cycle):
+            return snapshot
+
+        self.client.apply_sync_configuration(snapshot, eighth_per_cycle)
+        deadline = self.monotonic() + 1.0
+        while self.monotonic() < deadline:
+            snapshot = self._read_valid_snapshot()
+            if self._sync_configuration_matches(snapshot, eighth_per_cycle):
+                return snapshot
+            self.sleep(min(0.03, deadline - self.monotonic()))
+        raise LooperControlError(
+            "SooperLooper n’a pas confirmé la configuration synchronisée JACK."
+        )
 
     def _wait_for_stable_snapshot(
         self,
@@ -1096,6 +1189,7 @@ class LooperController:
             "version": snapshot.version,
             "loop_count": snapshot.loop_count,
             "sync_source": snapshot.sync_source,
+            "eighth_per_cycle": snapshot.eighth_per_cycle,
             "peak_meter_error": snapshot.peak_meter_error,
             "mode": self._mode,
             "tracks": tracks,

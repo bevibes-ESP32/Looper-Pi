@@ -27,6 +27,9 @@ LOOP_CONTROLS = (
     "loop_len",
     "loop_pos",
     "sync",
+    "playback_sync",
+    "relative_sync",
+    "round",
     "mute_quantized",
     "quantize",
     "rec_thresh",
@@ -37,7 +40,19 @@ LOOP_CONTROLS = (
     "pan_2",
     "channel_count",
 )
-SETTABLE_CONTROLS = frozenset({"wet", "pan_1", "pan_2"})
+GLOBAL_CONTROLS = ("sync_source", "eighth_per_cycle")
+SETTABLE_CONTROLS = frozenset(
+    {
+        "wet",
+        "pan_1",
+        "pan_2",
+        "sync",
+        "playback_sync",
+        "quantize",
+        "relative_sync",
+        "round",
+    }
+)
 HIT_COMMANDS = frozenset(
     {
         "record",
@@ -78,6 +93,9 @@ class LoopStatus:
     pan_1: float = 0.0
     pan_2: float = 1.0
     channel_count: int = 2
+    playback_sync: bool = True
+    relative_sync: bool = False
+    round_mode: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,6 +105,7 @@ class SooperLooperStatus:
     sync_source: float
     loops: tuple[LoopStatus, ...]
     peak_meter_error: str | None = None
+    eighth_per_cycle: int = 8
 
 
 def amplitude_to_db(amplitude: object) -> float | None:
@@ -499,7 +518,7 @@ class SooperLooperClient:
             for index in range(TRACK_COUNT)
             for control in LOOP_CONTROLS
         }
-        expected_global = {("sync_source",)}
+        expected_global = set(GLOBAL_CONTROLS)
         values: dict[tuple[object, ...], float] = {}
         for index, control in sorted(expected):
             connection.sendto(
@@ -509,10 +528,11 @@ class SooperLooperClient:
                 ),
                 (self.host, self.port),
             )
-        connection.sendto(
-            encode_osc_message("/get", ("sync_source", return_url, reply_path)),
-            (self.host, self.port),
-        )
+        for control in GLOBAL_CONTROLS:
+            connection.sendto(
+                encode_osc_message("/get", (control, return_url, reply_path)),
+                (self.host, self.port),
+            )
 
         deadline = time.monotonic() + self.timeout
         pending = set(expected)
@@ -529,7 +549,7 @@ class SooperLooperClient:
                 continue
             if path != reply_path:
                 continue
-            if len(arguments) == 3 and arguments[1] == "sync_source":
+            if len(arguments) == 3 and arguments[1] in expected_global:
                 if (
                     type(arguments[0]) is not int
                     or arguments[0] != -2
@@ -538,14 +558,15 @@ class SooperLooperClient:
                     or not math.isfinite(float(arguments[2]))
                 ):
                     raise SooperLooperError(
-                        "Réponse OSC globale sync_source invalide; "
+                        f"Réponse OSC globale {arguments[1]} invalide; "
                         "instance -2 et valeur numérique finie requises."
                     )
-                global_pending.clear()
-                values[("sync_source",)] = float(arguments[2])
-            elif len(arguments) == 2 and arguments[0] == "sync_source":
+                control = arguments[1]
+                global_pending.discard(control)
+                values[(control,)] = float(arguments[2])
+            elif len(arguments) == 2 and arguments[0] in expected_global:
                 raise SooperLooperError(
-                    "Réponse OSC globale sync_source invalide; "
+                    f"Réponse OSC globale {arguments[0]} invalide; "
                     "le format SooperLooper à trois arguments est requis."
                 )
             elif (
@@ -561,7 +582,7 @@ class SooperLooperClient:
 
         if pending or global_pending:
             missing = sorted(f"{index}:{control}" for index, control in pending)
-            missing.extend(control[0] for control in global_pending)
+            missing.extend(sorted(global_pending))
             raise SooperLooperError(
                 "État OSC SooperLooper incomplet : " + ", ".join(missing)
             )
@@ -578,6 +599,18 @@ class SooperLooperClient:
                 loop_pos=values[(index, "loop_pos")],
                 sync=values[(index, "sync")] != 0.0,
                 mute_quantized=values[(index, "mute_quantized")] != 0.0,
+                playback_sync=self._boolean_value(
+                    values[(index, "playback_sync")],
+                    "playback_sync",
+                ),
+                relative_sync=self._boolean_value(
+                    values[(index, "relative_sync")],
+                    "relative_sync",
+                ),
+                round_mode=self._boolean_value(
+                    values[(index, "round")],
+                    "round",
+                ),
                 quantize=self._indexed_value(
                     values[(index, "quantize")], "quantize"
                 ),
@@ -605,6 +638,10 @@ class SooperLooperClient:
             loop_count=loop_count,
             sync_source=values[("sync_source",)],
             loops=loops,
+            eighth_per_cycle=self._indexed_value(
+                values[("eighth_per_cycle",)],
+                "eighth_per_cycle",
+            ),
         )
 
     @staticmethod
@@ -673,7 +710,17 @@ class SooperLooperClient:
             ):
                 raise ValueError(f"La valeur OSC {control} doit être numérique.")
             value = float(raw_value)
-            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            if not math.isfinite(value):
+                raise ValueError(f"La valeur OSC {control} doit être finie.")
+            if control == "quantize":
+                if (
+                    value not in {0.0, 1.0, 2.0, 3.0}
+                    or not math.isclose(value, round(value), abs_tol=0.001)
+                ):
+                    raise ValueError(
+                        "quantize doit valoir 0, 1, 2 ou 3."
+                    )
+            elif not 0.0 <= value <= 1.0:
                 raise ValueError(
                     f"La valeur OSC {control} doit être comprise entre 0 et 1."
                 )
@@ -694,3 +741,88 @@ class SooperLooperClient:
                 f"Impossible d’écrire les contrôles OSC de la piste "
                 f"{loop_index + 1} : {exc}"
             ) from exc
+
+    def set_global_controls(
+        self,
+        controls: Mapping[str, float],
+    ) -> None:
+        if not controls:
+            raise ValueError("Au moins un contrôle global SooperLooper est requis.")
+        packets: list[bytes] = []
+        for control, raw_value in controls.items():
+            if control not in GLOBAL_CONTROLS:
+                raise ValueError(
+                    f"Contrôle global SooperLooper non autorisé : {control}."
+                )
+            if (
+                isinstance(raw_value, bool)
+                or not isinstance(raw_value, (int, float))
+            ):
+                raise ValueError(f"La valeur OSC {control} doit être numérique.")
+            value = float(raw_value)
+            if not math.isfinite(value):
+                raise ValueError(f"La valeur OSC {control} doit être finie.")
+            if control == "sync_source" and value != -1.0:
+                raise ValueError("sync_source doit être JACK (-1).")
+            if control == "eighth_per_cycle":
+                if (
+                    not 1.0 <= value <= 2048.0
+                    or not math.isclose(value, round(value), abs_tol=0.001)
+                ):
+                    raise ValueError(
+                        "eighth_per_cycle doit être un entier entre 1 et 2048."
+                    )
+            packets.append(encode_osc_message("/set", (control, value)))
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
+                for packet in packets:
+                    sent = connection.sendto(packet, (self.host, self.port))
+                    if sent != len(packet):
+                        raise OSError("écriture OSC globale envoyée partiellement")
+        except (OSError, ValueError, TypeError) as exc:
+            raise SooperLooperError(
+                f"Impossible d’écrire les contrôles OSC globaux : {exc}"
+            ) from exc
+
+    def apply_sync_configuration(
+        self,
+        snapshot: SooperLooperStatus,
+        eighth_per_cycle: int,
+    ) -> bool:
+        if type(eighth_per_cycle) is not int or not 1 <= eighth_per_cycle <= 2048:
+            raise ValueError("eighth_per_cycle doit être un entier valide.")
+
+        changed = False
+        global_changes: dict[str, float] = {}
+        if not math.isclose(snapshot.sync_source, -1.0, abs_tol=0.001):
+            global_changes["sync_source"] = -1.0
+        if snapshot.eighth_per_cycle != eighth_per_cycle:
+            global_changes["eighth_per_cycle"] = float(eighth_per_cycle)
+        if global_changes:
+            self.set_global_controls(global_changes)
+            changed = True
+
+        target = {
+            "sync": 1.0,
+            "playback_sync": 1.0,
+            "quantize": 1.0,
+            "relative_sync": 0.0,
+            "round": 0.0,
+        }
+        for loop in snapshot.loops:
+            actual = {
+                "sync": float(loop.sync),
+                "playback_sync": float(loop.playback_sync),
+                "quantize": float(loop.quantize),
+                "relative_sync": float(loop.relative_sync),
+                "round": float(loop.round_mode),
+            }
+            changes = {
+                control: expected
+                for control, expected in target.items()
+                if not math.isclose(actual[control], expected, abs_tol=0.001)
+            }
+            if changes:
+                self.set_controls(loop.index, changes)
+                changed = True
+        return changed

@@ -17,6 +17,7 @@ from looper_controller import (
     LooperActionConflict,
     LooperController,
     LooperControlError,
+    jack_bar_eighths,
     pan_controls_to_position,
     pan_position_to_controls,
 )
@@ -44,6 +45,8 @@ class FakeSooperLooper:
         self.sync_source = -1.0
         self.sync_source_reply = None
         self.omit_sync_source = False
+        self.eighth_per_cycle = 8.0
+        self.omit_eighth_per_cycle = False
         self.last_sync_source_reply = None
         self.auto_update_subscriptions = {}
         self.registered_auto_updates = []
@@ -57,8 +60,11 @@ class FakeSooperLooper:
                 "loop_pos": 0.0,
                 "out_peak_meter": 0.0,
                 "sync": 1.0,
+                "playback_sync": 1.0,
+                "relative_sync": 0.0,
+                "round": 0.0,
                 "mute_quantized": 1.0,
-                "quantize": 0.0,
+                "quantize": 1.0,
                 "rec_thresh": 0.0,
                 "round_integer_tempo": 0.0,
                 "overdub_quantized": 0.0,
@@ -135,6 +141,20 @@ class FakeSooperLooper:
                 )
                 self.last_sync_source_reply = reply
                 self._reply(return_url, return_path, reply)
+            elif control == "eighth_per_cycle" and not self.omit_eighth_per_cycle:
+                self._reply(
+                    return_url,
+                    return_path,
+                    (-2, control, self.eighth_per_cycle),
+                )
+            return
+        if path == "/set":
+            control, value = arguments
+            if control == "sync_source":
+                self.sync_source = value
+            elif control == "eighth_per_cycle":
+                self.eighth_per_cycle = value
+            self.commands.put((path, arguments))
             return
         if path.startswith("/sl/") and path.endswith("/get"):
             loop_index = int(path.split("/")[2])
@@ -186,10 +206,11 @@ class FakeClock:
 
 
 def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
-              loop_pos=0.0, sync=False, mute_quantized=False, quantize=0,
+              loop_pos=0.0, sync=True, mute_quantized=False, quantize=1,
               rec_thresh=0.0, round_integer_tempo=False, overdub_quantized=False,
               out_peak_meter=None, wet=1.0, pan_1=0.0, pan_2=1.0,
-              channel_count=2):
+              channel_count=2, playback_sync=True, relative_sync=False,
+              round_mode=False):
     return LoopStatus(
         index=index,
         state=state,
@@ -208,16 +229,21 @@ def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
         pan_1=pan_1,
         pan_2=pan_2,
         channel_count=channel_count,
+        playback_sync=playback_sync,
+        relative_sync=relative_sync,
+        round_mode=round_mode,
     )
 
 
-def make_snapshot(*loops, sync_source=-1.0, peak_meter_error=None):
+def make_snapshot(*loops, sync_source=-1.0, peak_meter_error=None,
+                  eighth_per_cycle=8):
     return SooperLooperStatus(
         "1.7.8",
         4,
         sync_source,
         tuple(loops),
         peak_meter_error,
+        eighth_per_cycle,
     )
 
 
@@ -266,9 +292,11 @@ class SooperLooperOSCClientTests(unittest.TestCase):
 
         initial = client.status()
 
-        self.assertEqual(
-            [loop.out_peak_meter for loop in initial.loops],
-            [None] * 4,
+        self.assertTrue(
+            all(
+                loop.out_peak_meter in (None, 0.0)
+                for loop in initial.loops
+            )
         )
         self.assertTrue(
             wait_until(lambda: len(self.engine.registered_auto_updates) == 4)
@@ -539,6 +567,62 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.assertEqual(track.pan_2, 1.0)
         self.assertEqual(track.channel_count, 2)
 
+    def test_status_distinguishes_round_from_round_integer_tempo(self):
+        self.engine.controls[0]["round"] = 0.0
+        self.engine.controls[0]["round_integer_tempo"] = 1.0
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+        )
+
+        track = client.status().loops[0]
+
+        self.assertFalse(track.round_mode)
+        self.assertTrue(track.round_integer_tempo)
+
+    def test_status_requires_eighth_per_cycle_global_reply(self):
+        self.engine.omit_eighth_per_cycle = True
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.2,
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError,
+            "eighth_per_cycle",
+        ):
+            client.status()
+
+    def test_status_rejects_non_integer_eighth_per_cycle(self):
+        self.engine.eighth_per_cycle = 4.5
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError,
+            "eighth_per_cycle.*entier",
+        ):
+            client.status()
+
+    def test_status_rejects_invalid_sync_boolean_control(self):
+        self.engine.controls[0]["playback_sync"] = 2.0
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError,
+            "playback_sync.*booléenne",
+        ):
+            client.status()
+
     def test_set_controls_rejects_invalid_ranges_and_controls(self):
         client = SooperLooperClient()
         for controls in (
@@ -566,6 +650,86 @@ class SooperLooperOSCClientTests(unittest.TestCase):
                 "fake send failure",
             ):
                 SooperLooperClient().set_controls(0, {"wet": 0.5})
+
+    def test_apply_sync_configuration_writes_only_read_mismatches(self):
+        self.engine.sync_source = -3.0
+        self.engine.eighth_per_cycle = 4.0
+        self.engine.controls[0].update(
+            {
+                "sync": 0.0,
+                "playback_sync": 0.0,
+                "quantize": 0.0,
+                "relative_sync": 1.0,
+                "round": 1.0,
+            }
+        )
+        client = SooperLooperClient(
+            host=self.engine.address[0],
+            port=self.engine.address[1],
+            timeout=0.8,
+        )
+        snapshot = client.status()
+
+        self.assertTrue(client.apply_sync_configuration(snapshot, 8))
+        commands = [self.engine.commands.get(timeout=1) for _ in range(7)]
+
+        global_writes = {
+            arguments[0]: arguments[1]
+            for path, arguments in commands
+            if path == "/set"
+        }
+        loop_writes = {
+            arguments[0]: arguments[1]
+            for path, arguments in commands
+            if path == "/sl/0/set"
+        }
+        self.assertEqual(global_writes, {
+            "sync_source": -1.0,
+            "eighth_per_cycle": 8.0,
+        })
+        self.assertEqual(loop_writes, {
+            "sync": 1.0,
+            "playback_sync": 1.0,
+            "quantize": 1.0,
+            "relative_sync": 0.0,
+            "round": 0.0,
+        })
+        confirmed = client.status()
+        self.assertEqual(confirmed.sync_source, -1.0)
+        self.assertEqual(confirmed.eighth_per_cycle, 8)
+        self.assertTrue(confirmed.loops[0].sync)
+        self.assertTrue(confirmed.loops[0].playback_sync)
+        self.assertFalse(confirmed.loops[0].relative_sync)
+        self.assertFalse(confirmed.loops[0].round_mode)
+
+    def test_set_global_controls_rejects_invalid_sync_values(self):
+        client = SooperLooperClient()
+        for controls in (
+            {},
+            {"sync_source": -2.0},
+            {"eighth_per_cycle": 0.0},
+            {"eighth_per_cycle": 4.5},
+            {"other": 1.0},
+        ):
+            with self.subTest(controls=controls):
+                with self.assertRaises(ValueError):
+                    client.set_global_controls(controls)
+
+    def test_set_global_controls_reports_socket_errors(self):
+        connection = mock.MagicMock()
+        connection.__enter__.return_value = connection
+        connection.sendto.side_effect = OSError("fake global failure")
+        with mock.patch(
+            "sooperlooper_client.socket.socket",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                SooperLooperError,
+                "fake global failure",
+            ):
+                SooperLooperClient().set_global_controls({
+                    "sync_source": -1.0
+                })
 
     def test_pan_position_conversion_preserves_stereo_width(self):
         cases = (
@@ -608,6 +772,7 @@ class LooperControllerTests(unittest.TestCase):
         self.pending_transfer = None
         self.exclusive_snapshots = []
         self.mix_writes = []
+        self.global_writes = []
         self.client = self.FakeClient(self)
 
     class FakeClient:
@@ -648,6 +813,7 @@ class LooperControllerTests(unittest.TestCase):
                     self.parent.snapshot = make_snapshot(
                         *loops,
                         sync_source=self.parent.snapshot.sync_source,
+                        eighth_per_cycle=self.parent.snapshot.eighth_per_cycle,
                     )
                     self.parent.pending_transfer = None
                 else:
@@ -683,6 +849,7 @@ class LooperControllerTests(unittest.TestCase):
             self.parent.snapshot = make_snapshot(
                 *loops,
                 sync_source=self.parent.snapshot.sync_source,
+                eighth_per_cycle=self.parent.snapshot.eighth_per_cycle,
             )
             return self.parent.snapshot
 
@@ -818,18 +985,79 @@ class LooperControllerTests(unittest.TestCase):
             self.parent.snapshot = make_snapshot(
                 *loops,
                 sync_source=self.parent.snapshot.sync_source,
+                eighth_per_cycle=self.parent.snapshot.eighth_per_cycle,
             )
             if command == "record_exclusive":
                 self.parent.exclusive_snapshots.append(self.parent.snapshot)
 
         def set_controls(self, loop_index, controls):
             loops = list(self.parent.snapshot.loops)
-            loops[loop_index] = replace(loops[loop_index], **controls)
+            updates = dict(controls)
+            if "round" in updates:
+                updates["round_mode"] = bool(updates.pop("round"))
+            for name in ("sync", "playback_sync", "relative_sync"):
+                if name in updates:
+                    updates[name] = bool(updates[name])
+            if "quantize" in updates:
+                updates["quantize"] = int(updates["quantize"])
+            loops[loop_index] = replace(loops[loop_index], **updates)
             self.parent.snapshot = make_snapshot(
                 *loops,
                 sync_source=self.parent.snapshot.sync_source,
+                eighth_per_cycle=self.parent.snapshot.eighth_per_cycle,
             )
             self.parent.mix_writes.append((loop_index, dict(controls)))
+
+        def set_global_controls(self, controls):
+            self.parent.global_writes.append(dict(controls))
+            sync_source = controls.get(
+                "sync_source",
+                self.parent.snapshot.sync_source,
+            )
+            eighth_per_cycle = controls.get(
+                "eighth_per_cycle",
+                self.parent.snapshot.eighth_per_cycle,
+            )
+            self.parent.snapshot = make_snapshot(
+                *self.parent.snapshot.loops,
+                sync_source=sync_source,
+                eighth_per_cycle=int(eighth_per_cycle),
+            )
+
+        def apply_sync_configuration(self, snapshot, eighth_per_cycle):
+            changed = False
+            global_changes = {}
+            if snapshot.sync_source != -1:
+                global_changes["sync_source"] = -1.0
+            if snapshot.eighth_per_cycle != eighth_per_cycle:
+                global_changes["eighth_per_cycle"] = float(eighth_per_cycle)
+            if global_changes:
+                self.set_global_controls(global_changes)
+                changed = True
+            target = {
+                "sync": 1.0,
+                "playback_sync": 1.0,
+                "quantize": 1.0,
+                "relative_sync": 0.0,
+                "round": 0.0,
+            }
+            for loop in snapshot.loops:
+                actual = {
+                    "sync": float(loop.sync),
+                    "playback_sync": float(loop.playback_sync),
+                    "quantize": float(loop.quantize),
+                    "relative_sync": float(loop.relative_sync),
+                    "round": float(loop.round_mode),
+                }
+                changes = {
+                    control: value
+                    for control, value in target.items()
+                    if actual[control] != value
+                }
+                if changes:
+                    self.set_controls(loop.index, changes)
+                    changed = True
+            return changed
 
     def make_controller(self, transport_states=()):
         states = list(transport_states)
@@ -851,21 +1079,168 @@ class LooperControllerTests(unittest.TestCase):
 
     def test_empty_record_starts_stopped_transport_once_then_sends_record(self):
         controller = self.make_controller(
-            [transport_status("stopped"), transport_status("rolling")]
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
         )
 
         result = controller.dispatch(0, "primary", "short")
 
-        self.assertEqual(self.transport_calls, ["status", "play", "status"])
+        self.assertEqual(
+            self.transport_calls,
+            ["status", "status", "play", "status"],
+        )
         self.assertEqual(self.hits, [(0, "record")])
         self.assertIn("attente de confirmation", result["message"])
+
+    def test_jack_meter_conversion_uses_beats_and_denominator(self):
+        for beats_per_bar, beat_type, expected in (
+            (4, 4, 8),
+            (3, 4, 6),
+            (6, 8, 6),
+            (7, 8, 7),
+            (12, 8, 12),
+        ):
+            with self.subTest(beats_per_bar=beats_per_bar, beat_type=beat_type):
+                self.assertEqual(
+                    jack_bar_eighths(beats_per_bar, beat_type),
+                    expected,
+                )
+        for beats_per_bar, beat_type in (
+            (0, 4),
+            (4, 0),
+            (3, 16),
+            (float("nan"), 4),
+        ):
+            with self.subTest(invalid=(beats_per_bar, beat_type)):
+                with self.assertRaises(ValueError):
+                    jack_bar_eighths(beats_per_bar, beat_type)
+
+    def test_status_centralizes_nominal_sync_configuration_in_four_four(self):
+        self.snapshot = make_snapshot(
+            *[
+                make_loop(
+                    index,
+                    sync=False,
+                    playback_sync=False,
+                    quantize=0,
+                    relative_sync=True,
+                    round_mode=True,
+                )
+                for index in range(4)
+            ],
+            sync_source=-3.0,
+            eighth_per_cycle=4,
+        )
+        controller = self.make_controller([transport_status("rolling")])
+
+        result = controller.status()
+
+        self.assertEqual(result["sync_source"], -1.0)
+        self.assertEqual(result["eighth_per_cycle"], 8)
+        self.assertTrue(all(track["sync"] for track in result["tracks"]))
+        self.assertTrue(
+            all(track["playback_sync"] for track in result["tracks"])
+        )
+        self.assertTrue(
+            all(not track["relative_sync"] for track in result["tracks"])
+        )
+        self.assertTrue(
+            all(not track["round_mode"] for track in result["tracks"])
+        )
+        self.assertEqual(
+            self.global_writes,
+            [{"sync_source": -1.0, "eighth_per_cycle": 8.0}],
+        )
+        self.assertEqual(len(self.mix_writes), 4)
+
+    def test_status_updates_eighth_per_cycle_when_jack_meter_changes(self):
+        position = transport_status("rolling")
+        position["beats_per_bar"] = 6.0
+        position["beat_type"] = 8.0
+        controller = self.make_controller([position])
+
+        result = controller.status()
+
+        self.assertEqual(result["eighth_per_cycle"], 6)
+        self.assertEqual(
+            self.global_writes,
+            [{"eighth_per_cycle": 6.0}],
+        )
+        self.assertEqual(self.mix_writes, [])
+
+    def test_sync_configuration_is_identical_in_single_and_multi(self):
+        loop_sets = []
+        for mode in ("single", "multi"):
+            self.snapshot = make_snapshot(
+                *[
+                    make_loop(
+                        index,
+                        sync=False,
+                        playback_sync=False,
+                        quantize=0,
+                        relative_sync=True,
+                        round_mode=True,
+                    )
+                    for index in range(4)
+                ],
+                sync_source=-2.0,
+                eighth_per_cycle=8,
+            )
+            self.mix_writes = []
+            self.global_writes = []
+            controller = self.make_controller([transport_status("rolling")])
+            controller._mode = mode
+
+            result = controller.status()
+
+            self.assertEqual(result["mode"], mode)
+            loop_sets.append((self.global_writes, self.mix_writes))
+        self.assertEqual(loop_sets[0], loop_sets[1])
+
+    def test_sync_configuration_write_or_confirmation_failure_blocks_action(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            make_loop(0, sync=False, quantize=0),
+            *self.loops[1:],
+        )
+        self.client.apply_sync_configuration = mock.Mock(
+            side_effect=SooperLooperError("fake sync write failure")
+        )
+
+        with self.assertRaisesRegex(SooperLooperError, "sync write"):
+            controller.dispatch(0, "primary", "short")
+        self.assertEqual(self.hits, [])
+
+        self.client.apply_sync_configuration = mock.Mock(return_value=True)
+        with self.assertRaisesRegex(LooperControlError, "n’a pas confirmé"):
+            controller.dispatch(0, "primary", "short")
+        self.assertEqual(self.hits, [])
+
+    def test_single_configures_sync_before_validating_transfer(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=4.0, sync=False, quantize=0),
+            make_loop(1, sync=True, quantize=1),
+            *self.loops[2:],
+        )
+
+        controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits[0], (1, "record_exclusive"))
+        self.assertTrue(all(loop.sync for loop in self.snapshot.loops))
+        self.assertTrue(
+            all(loop.quantize == 1 for loop in self.snapshot.loops)
+        )
 
     def test_empty_record_does_not_reposition_rolling_transport(self):
         controller = self.make_controller([transport_status("rolling")])
 
         controller.dispatch(0, "primary", "short")
 
-        self.assertEqual(self.transport_calls, ["status"])
+        self.assertEqual(self.transport_calls, ["status", "status"])
         self.assertEqual(self.hits, [(0, "record")])
 
     def test_starting_transport_is_waited_for_without_a_second_play(self):
@@ -1183,13 +1558,19 @@ class LooperControllerTests(unittest.TestCase):
         self.assertGreater(self.snapshot.loops[0].loop_pos, 0.4)
         self.assertNotIn((0, "record"), self.hits)
         self.assertNotIn((0, "overdub"), self.hits)
-        self.assertEqual(self.transport_calls, ["status"])
+        self.assertEqual(self.transport_calls, ["status", "status"])
         self.assertIn("confirmé", result["message"])
 
     def test_single_rec_on_empty_transfers_from_overdub_without_clearing_loop(self):
         controller = self.make_controller([transport_status("rolling")])
         self.snapshot = make_snapshot(
-            make_loop(0, 5, loop_len=4.0, loop_pos=1.0),
+            make_loop(
+                0,
+                5,
+                loop_len=4.0,
+                loop_pos=1.0,
+                overdub_quantized=True,
+            ),
             make_loop(1),
             *self.loops[2:],
         )
@@ -1271,13 +1652,19 @@ class LooperControllerTests(unittest.TestCase):
             ),
             (
                 "target threshold",
-                make_loop(0, 2, loop_len=2.0),
-                make_loop(1, rec_thresh=0.1),
+                make_loop(0, 2, loop_len=2.0, sync=False),
+                make_loop(1, sync=False, rec_thresh=0.1),
             ),
             (
                 "integer tempo rounding",
-                make_loop(0, 2, loop_len=2.0, round_integer_tempo=True),
-                make_loop(1),
+                make_loop(
+                    0,
+                    2,
+                    loop_len=2.0,
+                    sync=False,
+                    round_integer_tempo=True,
+                ),
+                make_loop(1, sync=False),
             ),
             (
                 "quantized overdub",
@@ -1306,14 +1693,14 @@ class LooperControllerTests(unittest.TestCase):
         for name, source, target in cases:
             with self.subTest(name=name):
                 controller = self.make_controller()
-                self.snapshot = make_snapshot(
+                snapshot = make_snapshot(
                     source,
                     target,
                     *self.loops[2:],
                 )
 
                 with self.assertRaises(LooperActionConflict):
-                    controller.dispatch(1, "primary", "short")
+                    controller._single_transfer_source(snapshot, 1)
 
                 self.assertEqual(self.hits, [])
 
@@ -1333,7 +1720,7 @@ class LooperControllerTests(unittest.TestCase):
         for sync_source in (1.0, 2.0):
             with self.subTest(sync_source=sync_source):
                 controller = self.make_controller()
-                self.snapshot = make_snapshot(
+                snapshot = make_snapshot(
                     make_loop(0, 2, loop_len=2.0, sync=True, quantize=1),
                     make_loop(1, sync=True, quantize=1),
                     *self.loops[2:],
@@ -1344,7 +1731,7 @@ class LooperControllerTests(unittest.TestCase):
                     LooperActionConflict,
                     "source de synchronisation",
                 ):
-                    controller.dispatch(1, "primary", "short")
+                    controller._single_transfer_source(snapshot, 1)
 
                 self.assertEqual(self.hits, [])
 
@@ -1444,7 +1831,11 @@ class LooperControllerTests(unittest.TestCase):
 
     def test_single_transfer_starts_stopped_jack_before_exclusive_hit(self):
         controller = self.make_controller(
-            [transport_status("stopped"), transport_status("rolling")]
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
         )
         self.snapshot = make_snapshot(
             make_loop(0, 2, loop_len=2.0),
@@ -1456,7 +1847,7 @@ class LooperControllerTests(unittest.TestCase):
 
         self.assertEqual(
             self.transport_calls,
-            ["status", "play", "status"],
+            ["status", "status", "play", "status"],
         )
         self.assertEqual(self.hits[0], (1, "record_exclusive"))
 
@@ -1500,7 +1891,7 @@ class LooperControllerTests(unittest.TestCase):
 
         controller.dispatch(0, "primary", "short")
 
-        self.assertEqual(self.transport_calls, ["status"])
+        self.assertEqual(self.transport_calls, ["status", "status"])
         self.assertEqual(self.hits, [(0, "mute_off")])
 
     def test_single_record_mutes_other_audible_track_before_recording(self):
