@@ -946,6 +946,137 @@ class TransportWebTests(unittest.TestCase):
             installer,
         )
 
+    def test_loop_counters_reuse_looper_and_transport_status_without_polling(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+        transport_script = page.split("function transport_control_script", 1)[0]
+        looper_script = page.split("function secondsPerBar", 1)[1].split(
+            "function renderSyncControl", 1
+        )[0]
+
+        self.assertEqual(page.count('fetch("/transport/status"'), 1)
+        self.assertEqual(page.count('fetch("/looper/status"'), 1)
+        self.assertIn("window.looperPiTransportBbt", page)
+        self.assertIn("beatsPerBar: Number(result.beats_per_bar)", page)
+        self.assertIn("beatType: Number(result.beat_type)", page)
+        self.assertIn("tempo: Number(result.beats_per_minute)", page)
+        self.assertIn("window.looperPiMusicalLoopValue", looper_script)
+        self.assertIn("window.looperPiLoopCounterPosition", looper_script)
+        self.assertIn(
+            "beatsPerBar * 60 / tempo * 4 / beatType",
+            looper_script,
+        )
+        self.assertIn(
+            "Math.abs(totalBars - roundedBars) > 0.01",
+            looper_script,
+        )
+        self.assertIn(
+            "barIndex + 1}.${beat}/${roundedBars}",
+            looper_script,
+        )
+        self.assertIn(
+            "((Math.max(0, position) % length) + length) % length",
+            looper_script,
+        )
+        self.assertIn(
+            'track.state === 10',
+            looper_script,
+        )
+        self.assertIn(
+            '!track.transition_pending',
+            looper_script,
+        )
+        self.assertIn(
+            'transport.state === "rolling"',
+            looper_script,
+        )
+        self.assertIn(
+            'track.state === 14',
+            looper_script,
+        )
+        self.assertNotIn("fetch(", looper_script)
+        self.assertNotIn("setInterval(", looper_script)
+        self.assertIn(
+            "window.requestAnimationFrame(animateTrackCounters)",
+            looper_script,
+        )
+        self.assertNotIn("transport-status-inline", transport_script)
+
+    def test_loop_counter_selects_seconds_only_for_sync_off(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+        render = page.split("function renderTrackCounter", 1)[1].split(
+            "function animateTrackCounters", 1
+        )[0]
+        update = page.split("function updateTrackCounter", 1)[1].split(
+            "function renderTrack", 1
+        )[0]
+
+        self.assertIn('anchor.syncState !== "on"', render)
+        self.assertIn(
+            'anchor.syncState === "off" && anchor.length > 0',
+            render,
+        )
+        self.assertIn("syncState,", update)
+        self.assertIn("track.state === 4", update)
+        self.assertIn("track.state === 5", update)
+        self.assertIn("track.state === 10", update)
+        self.assertNotIn('track.state === 2', update)
+        self.assertNotIn('track.state === 14', update)
+        self.assertIn("result.sync_state", page)
+        self.assertIn(
+            'anchor.syncState === "off" && anchor.length > 0',
+            render,
+        )
+        self.assertIn('"—"', render)
+        self.assertIn(
+            "length: hasLength ? length : 0",
+            update,
+        )
+
+    def test_loop_counter_handle_states_without_extra_audio_behavior(self):
+        page = web.render_page(
+            {"capture_devices": [], "playback_devices": [], "capture_sources": {}},
+            minimal_audio_settings(),
+            "token",
+        )
+        looper_script = page.split("function secondsPerBar", 1)[1].split(
+            "function renderSyncControl", 1
+        )[0]
+
+        self.assertIn(
+            "const advancing = (",
+            looper_script,
+        )
+        self.assertIn(
+            "track.state === 4 ||",
+            looper_script,
+        )
+        self.assertIn(
+            "track.state === 5 ||",
+            looper_script,
+        )
+        self.assertIn(
+            "track.state === 10",
+            looper_script,
+        )
+        self.assertIn(
+            "&& !track.transition_pending;",
+            looper_script,
+        )
+        self.assertIn(
+            'output.textContent = value || "—";',
+            looper_script,
+        )
+        self.assertIn("result.sync_state", page)
+        self.assertNotIn("/looper/hit", looper_script)
+
     def test_track_led_uses_each_rows_color_in_every_visual_state(self):
         page = web.render_page(
             {"capture_devices": [], "playback_devices": [], "capture_sources": {}},

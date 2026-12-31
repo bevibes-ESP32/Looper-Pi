@@ -1210,7 +1210,7 @@ a {
 }
 
 .track-length {
-    min-width: 1.25rem;
+    min-width: 4.25rem;
     color: var(--muted);
     font-size: .68rem;
     font-weight: 800;

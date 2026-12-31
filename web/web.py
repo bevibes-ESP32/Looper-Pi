@@ -2334,6 +2334,14 @@ def transport_control_script(csrf_token: str) -> str:
         barLabel.textContent = String(timelineAnchor.bar).padStart(3, "0");
         beatLabel.textContent = String(result.beat).padStart(2, "0");
         renderTimeline(count, progress);
+        window.looperPiTransportBbt = {
+            tempo: Number(result.beats_per_minute),
+            beatsPerBar: Number(result.beats_per_bar),
+            beatType: Number(result.beat_type),
+            state: result.state,
+            available: true,
+            receivedAt: performance.now()
+        };
         scheduleTimelineFrame();
     }
 
@@ -2410,6 +2418,11 @@ def transport_control_script(csrf_token: str) -> str:
             nextDelay = result.running ? 100 : 1000;
         } catch (error) {
             const errorText = String(error.message || error);
+            window.looperPiTransportBbt = {
+                ...(window.looperPiTransportBbt || {}),
+                available: false,
+                receivedAt: performance.now()
+            };
             stopTimelineAnimation();
             timelineAnchor = null;
             renderMetronome(null, errorText);
@@ -2687,6 +2700,8 @@ def looper_control_script(csrf_token: str) -> str:
     let suppressNextClick = false;
     let vuAnimationFrame = 0;
     let previousVuFrame = 0;
+    let trackCounterAnimationFrame = 0;
+    const trackCounters = new WeakMap();
 
     const stateLabels = {
         "-1": "État inconnu",
@@ -2875,7 +2890,139 @@ def looper_control_script(csrf_token: str) -> str:
         }
     }
 
-    function renderTrack(track, meterError = "") {
+    function secondsPerBar(bbt) {
+        const tempo = Number(bbt?.tempo);
+        const beatsPerBar = Number(bbt?.beatsPerBar);
+        const beatType = Number(bbt?.beatType);
+        if (
+            !Number.isFinite(tempo) || tempo <= 0 ||
+            !Number.isFinite(beatsPerBar) || beatsPerBar <= 0 ||
+            !Number.isFinite(beatType) || beatType <= 0
+        ) return null;
+        return beatsPerBar * 60 / tempo * 4 / beatType;
+    }
+
+    function musicalLoopValue(length, position, bbt) {
+        const barSeconds = secondsPerBar(bbt);
+        if (
+            !bbt?.available ||
+            !Number.isFinite(length) || length <= 0 ||
+            !Number.isFinite(position) ||
+            barSeconds === null || barSeconds <= 0
+        ) return null;
+        const totalBars = length / barSeconds;
+        const roundedBars = Math.round(totalBars);
+        if (
+            roundedBars < 1 ||
+            Math.abs(totalBars - roundedBars) > 0.01
+        ) return null;
+        const wrappedPosition = ((Math.max(0, position) % length) + length) % length;
+        const barIndex = Math.floor(wrappedPosition / barSeconds);
+        const positionInBar = wrappedPosition - barIndex * barSeconds;
+        const beat = Math.min(
+            bbt.beatsPerBar,
+            Math.floor(positionInBar / (barSeconds / bbt.beatsPerBar)) + 1
+        );
+        return `${barIndex + 1}.${beat}/${roundedBars} BAR`;
+    }
+    window.looperPiMusicalLoopValue = musicalLoopValue;
+
+    function loopCounterPosition(anchor, now) {
+        if (!anchor || !anchor.length) return 0;
+        const transport = window.looperPiTransportBbt;
+        const moving = anchor.advancing &&
+            transport?.available === true &&
+            transport.state === "rolling";
+        const elapsed = moving
+            ? Math.max(0, now - anchor.receivedAt) / 1000
+            : 0;
+        const position = anchor.position + elapsed;
+        return position % anchor.length;
+    }
+    window.looperPiLoopCounterPosition = loopCounterPosition;
+
+    function renderTrackCounter(row, now = performance.now()) {
+        const anchor = trackCounters.get(row);
+        const output = row.querySelector(".track-length");
+        if (!anchor) return;
+        if (anchor.syncState !== "on") {
+            output.textContent = anchor.syncState === "off" && anchor.length > 0
+                ? `${anchor.length.toFixed(1)} s`
+                : "—";
+            output.setAttribute(
+                "aria-label",
+                output.textContent === "—"
+                    ? "Position de boucle indisponible"
+                    : `Longueur de boucle ${anchor.length.toFixed(1)} secondes`
+            );
+            return;
+        }
+        const value = musicalLoopValue(
+            anchor.length,
+            loopCounterPosition(anchor, now),
+            window.looperPiTransportBbt
+        );
+        output.textContent = value || "—";
+        output.setAttribute(
+            "aria-label",
+            value
+                ? `Position musicale : ${value}`
+                : "Position musicale indisponible"
+        );
+    }
+
+    function animateTrackCounters(now) {
+        let animating = false;
+        rows.forEach(row => {
+            renderTrackCounter(row, now);
+            const anchor = trackCounters.get(row);
+            if (
+                anchor?.syncState === "on" &&
+                anchor.advancing &&
+                window.looperPiTransportBbt?.available === true &&
+                window.looperPiTransportBbt.state === "rolling"
+            ) {
+                animating = true;
+            }
+        });
+        if (animating) {
+            trackCounterAnimationFrame =
+                window.requestAnimationFrame(animateTrackCounters);
+        } else {
+            trackCounterAnimationFrame = 0;
+        }
+    }
+
+    function updateTrackCounter(row, track, syncState) {
+        const length = Number(track.loop_len);
+        const position = Number(track.loop_pos);
+        const hasLength = Number.isFinite(length) && length > 0;
+        const advancing = (
+            track.state === 4 ||
+            track.state === 5 ||
+            track.state === 10
+        ) && !track.transition_pending;
+        trackCounters.set(row, {
+            syncState,
+            length: hasLength ? length : 0,
+            position: Number.isFinite(position) ? position : 0,
+            advancing,
+            receivedAt: performance.now()
+        });
+        renderTrackCounter(row);
+        if (
+            syncState === "on" &&
+            advancing &&
+            window.looperPiTransportBbt?.available === true &&
+            window.looperPiTransportBbt.state === "rolling" &&
+            !trackCounterAnimationFrame
+        ) {
+            trackCounterAnimationFrame =
+                window.requestAnimationFrame(animateTrackCounters);
+        }
+    }
+
+    function renderTrack(track, meterError = "", syncState = "unknown") {
         const row = rows.find(item => Number(item.dataset.loopIndex) === track.index);
         if (!row) return;
         renderVuMeter(row, track, meterError);
@@ -2910,13 +3057,13 @@ def looper_control_script(csrf_token: str) -> str:
         led.className = `track-led track-led--${visualState}`;
         led.setAttribute("aria-label", `Piste ${track.index + 1} : ${label}`);
         led.title = label;
-        lengthOutput.textContent = hasLength ? `${length.toFixed(1)} s` : "—";
         lengthOutput.setAttribute(
             "aria-label",
             hasLength
                 ? `Longueur de boucle ${length.toFixed(1)} secondes`
                 : "Aucune longueur de boucle active"
         );
+        updateTrackCounter(row, track, syncState);
         const progress = hasLength && Number.isFinite(position)
             ? Math.max(0, Math.min(1, position / length))
             : 0;
@@ -3043,7 +3190,11 @@ def looper_control_script(csrf_token: str) -> str:
                     label.textContent.toLowerCase() === result.mode
                 );
             });
-        result.tracks.forEach(track => renderTrack(track, result.peak_meter_error || ""));
+        result.tracks.forEach(track => renderTrack(
+            track,
+            result.peak_meter_error || "",
+            result.sync_state
+        ));
         if (result.peak_meter_error) {
             setMessage(
                 `VU-mètres indisponibles : ${result.peak_meter_error}`,
@@ -3083,6 +3234,7 @@ def looper_control_script(csrf_token: str) -> str:
             "Synchronisation Looper indisponible"
         );
         rows.forEach(row => {
+            trackCounters.delete(row);
             row.dataset.loopState = "unavailable";
             const led = row.querySelector(".track-led");
             led.className = "track-led track-led--unavailable";
@@ -3452,6 +3604,10 @@ def looper_control_script(csrf_token: str) -> str:
                 mixEditing.delete(volume);
                 mixEditing.delete(pan);
             });
+            if (trackCounterAnimationFrame) {
+                window.cancelAnimationFrame(trackCounterAnimationFrame);
+                trackCounterAnimationFrame = 0;
+            }
         } else {
             updateStatus();
         }
