@@ -2702,6 +2702,7 @@ def looper_control_script(csrf_token: str) -> str:
     let previousVuFrame = 0;
     let trackCounterAnimationFrame = 0;
     const trackCounters = new WeakMap();
+    let trackCounterTransportState = null;
 
     const stateLabels = {
         "-1": "État inconnu",
@@ -2899,7 +2900,7 @@ def looper_control_script(csrf_token: str) -> str:
             !Number.isFinite(beatsPerBar) || beatsPerBar <= 0 ||
             !Number.isFinite(beatType) || beatType <= 0
         ) return null;
-        return beatsPerBar * 60 / tempo * 4 / beatType;
+        return beatsPerBar * 60 / tempo;
     }
 
     function musicalLoopValue(length, position, bbt) {
@@ -2972,6 +2973,18 @@ def looper_control_script(csrf_token: str) -> str:
     }
 
     function animateTrackCounters(now) {
+        const transportState = window.looperPiTransportBbt?.available
+            ? window.looperPiTransportBbt.state
+            : "unavailable";
+        if (transportState !== trackCounterTransportState) {
+            if (transportState === "rolling") {
+                rows.forEach(row => {
+                    const anchor = trackCounters.get(row);
+                    if (anchor) anchor.receivedAt = now;
+                });
+            }
+            trackCounterTransportState = transportState;
+        }
         let animating = false;
         rows.forEach(row => {
             renderTrackCounter(row, now);

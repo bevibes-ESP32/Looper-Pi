@@ -966,7 +966,7 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn("window.looperPiMusicalLoopValue", looper_script)
         self.assertIn("window.looperPiLoopCounterPosition", looper_script)
         self.assertIn(
-            "beatsPerBar * 60 / tempo * 4 / beatType",
+            "beatsPerBar * 60 / tempo",
             looper_script,
         )
         self.assertIn(
@@ -991,6 +991,14 @@ class TransportWebTests(unittest.TestCase):
         )
         self.assertIn(
             'transport.state === "rolling"',
+            looper_script,
+        )
+        self.assertIn(
+            "transportState !== trackCounterTransportState",
+            looper_script,
+        )
+        self.assertIn(
+            "anchor.receivedAt = now",
             looper_script,
         )
         self.assertIn(
