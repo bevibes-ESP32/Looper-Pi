@@ -2849,6 +2849,8 @@ def looper_control_script(csrf_token: str) -> str:
             "aria-label",
             `Panoramique piste ${Number(control.closest("[data-loop-index]").dataset.loopIndex) + 1} : ${side}`
         );
+        control.setAttribute("aria-valuenow", (value * 100).toFixed(1));
+        control.setAttribute("aria-valuetext", side);
         control.title = `PAN : ${side}`;
     }
 
@@ -2862,6 +2864,7 @@ def looper_control_script(csrf_token: str) -> str:
             `Volume piste ${track.index + 1}`
         );
         pan.disabled = false;
+        pan.setAttribute("aria-disabled", "false");
         if (!mixEditing.has(volume) && !mixPending.has(volume)) {
             setVolumeVisual(volume, track.volume_percent);
         }
@@ -3034,10 +3037,13 @@ def looper_control_script(csrf_token: str) -> str:
             volume.tabIndex = -1;
             row.querySelector("[data-volume-value]").textContent = "N/D";
             row.querySelector("[data-track-pan]").disabled = true;
-            row.querySelector("[data-track-pan]").setAttribute(
+            const pan = row.querySelector("[data-track-pan]");
+            pan.setAttribute("aria-disabled", "true");
+            pan.setAttribute(
                 "aria-label",
                 "Panoramique de piste indisponible"
             );
+            pan.setAttribute("aria-valuetext", "indisponible");
             row.querySelectorAll("[data-track-button]").forEach(button => {
                 button.disabled = true;
                 button.querySelectorAll(
@@ -3169,8 +3175,20 @@ def looper_control_script(csrf_token: str) -> str:
             mixEditing.delete(volume);
             updateStatus();
         });
+        volume.addEventListener("lostpointercapture", () => {
+            if (volumePointer === null) return;
+            volumePointer = null;
+            mixEditing.delete(volume);
+            updateStatus();
+        });
         volume.addEventListener("keydown", event => {
-            if (mixPending.has(volume)) return;
+            const supported = [
+                "ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft",
+                "PageUp", "PageDown", "Home", "End"
+            ];
+            if (!supported.includes(event.key)) return;
+            event.preventDefault();
+            if (event.repeat || mixPending.has(volume)) return;
             const current = Number(volume.dataset.value) || 0;
             let next = current;
             if (event.key === "ArrowUp" || event.key === "ArrowRight") next += 1;
@@ -3180,7 +3198,6 @@ def looper_control_script(csrf_token: str) -> str:
             else if (event.key === "Home") next = 0;
             else if (event.key === "End") next = 100;
             else return;
-            event.preventDefault();
             next = clamp(next, 0, 100);
             setVolumeVisual(volume, next);
             void commitMixControl(volume, "volume", next);
@@ -3219,8 +3236,20 @@ def looper_control_script(csrf_token: str) -> str:
             mixEditing.delete(pan);
             updateStatus();
         });
+        pan.addEventListener("lostpointercapture", () => {
+            if (panPointer === null) return;
+            panPointer = null;
+            mixEditing.delete(pan);
+            updateStatus();
+        });
         pan.addEventListener("keydown", event => {
-            if (mixPending.has(pan)) return;
+            const supported = [
+                "ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft",
+                "PageUp", "PageDown", "Home", "End"
+            ];
+            if (!supported.includes(event.key)) return;
+            event.preventDefault();
+            if (event.repeat || mixPending.has(pan)) return;
             const current = Number(pan.dataset.value) || 0;
             let next = current;
             if (event.key === "ArrowUp" || event.key === "ArrowRight") next += 0.02;
@@ -3230,7 +3259,6 @@ def looper_control_script(csrf_token: str) -> str:
             else if (event.key === "Home") next = 0;
             else if (event.key === "End") next = 1;
             else return;
-            event.preventDefault();
             next = clamp(next, 0, 1);
             setPanVisual(pan, next);
             void commitMixControl(pan, "pan", next);

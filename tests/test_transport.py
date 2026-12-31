@@ -802,7 +802,11 @@ class TransportWebTests(unittest.TestCase):
         self.assertEqual(page.count('class="track-vu-fill" data-vu-fill'), 4)
         self.assertEqual(page.count('class="track-vu-value" data-vu-value'), 4)
         self.assertEqual(page.count('data-track-volume role="slider"'), 4)
+        self.assertEqual(page.count('data-track-volume role="slider" tabindex="-1" aria-orientation="vertical"'), 4)
         self.assertEqual(page.count('data-track-pan type="button"'), 4)
+        self.assertEqual(page.count('data-track-pan type="button" role="slider"'), 4)
+        self.assertIn('aria-orientation="horizontal"', page)
+        self.assertIn('aria-valuemin="0" aria-valuemax="100"', page)
         self.assertIn('postForm(path, values)', page)
         self.assertIn('"/looper/volume"', page)
         self.assertIn('"/looper/pan"', page)
@@ -810,6 +814,14 @@ class TransportWebTests(unittest.TestCase):
         self.assertIn('pan.addEventListener("pointermove"', page)
         self.assertIn('commitMixControl(volume, "volume"', page)
         self.assertIn('commitMixControl(pan, "pan"', page)
+        self.assertIn('volume.addEventListener("lostpointercapture"', page)
+        self.assertIn('pan.addEventListener("lostpointercapture"', page)
+        self.assertIn('if (event.repeat || mixPending.has(volume)) return;', page)
+        self.assertIn('if (event.repeat || mixPending.has(pan)) return;', page)
+        self.assertIn(
+            'control.setAttribute("aria-valuenow", (value * 100).toFixed(1));',
+            page,
+        )
         self.assertEqual(
             page.count('class="track-command-icon" data-primary-icon="record"'),
             4,
