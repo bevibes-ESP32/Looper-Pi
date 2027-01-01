@@ -206,6 +206,20 @@ class ServiceGuardTests(unittest.TestCase):
                 [],
             )
 
+    def test_preflight_ignores_process_lookup_error_during_inspection(self):
+        self._add_process(123, command="sooperlooper")
+
+        with mock.patch.object(
+            Path,
+            "read_text",
+            autospec=True,
+            side_effect=ProcessLookupError("process gone"),
+        ):
+            self.assertEqual(
+                guard._same_user_process_pids(proc_root=self.proc_root),
+                [],
+            )
+
     def test_preflight_reports_process_permission_error(self):
         self._add_process(123, command="sooperlooper")
 
@@ -218,6 +232,21 @@ class ServiceGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 guard.GuardInternalError,
                 "Permission refusée.*123",
+            ):
+                guard._same_user_process_pids(proc_root=self.proc_root)
+
+    def test_preflight_reports_process_os_error(self):
+        self._add_process(123, command="sooperlooper")
+
+        with mock.patch.object(
+            Path,
+            "read_text",
+            autospec=True,
+            side_effect=OSError("read failed"),
+        ):
+            with self.assertRaisesRegex(
+                guard.GuardInternalError,
+                "Impossible.*123.*read failed",
             ):
                 guard._same_user_process_pids(proc_root=self.proc_root)
 
@@ -322,6 +351,21 @@ class ServiceGuardTests(unittest.TestCase):
         )
         self.assertEqual(client.status_calls, 1)
         self.assertEqual(client.writes, [])
+
+    def test_proc_start_time_reports_disappeared_process_as_unavailable(self):
+        self._add_process(123)
+
+        with mock.patch.object(
+            Path,
+            "read_text",
+            autospec=True,
+            side_effect=FileNotFoundError("process disappeared"),
+        ):
+            with self.assertRaisesRegex(
+                guard.GuardUnavailable,
+                "processus SooperLooper 123 a disparu",
+            ):
+                guard._proc_start_time(123, self.proc_root)
 
     def test_ready_rejects_socket_owned_by_another_process(self):
         process_path = self._add_process(123)
