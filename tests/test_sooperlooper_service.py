@@ -105,18 +105,31 @@ class ServiceGuardTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _stat_text(start_time):
-        fields = ["S"]
+    def _stat_text(start_time, state="S", process_name="sooperlooper"):
+        fields = [state]
         fields.extend("0" for _ in range(18))
         fields.append(str(start_time))
-        return "123 (sooperlooper) " + " ".join(fields) + "\n"
+        return f"123 ({process_name}) " + " ".join(fields) + "\n"
 
-    def _add_process(self, pid, *, command="sleep", start_time=100):
+    def _add_process(
+        self,
+        pid,
+        *,
+        command="sleep",
+        start_time=100,
+        state="S",
+        process_name="sooperlooper",
+    ):
         process_path = self.proc_root / str(pid)
         process_path.mkdir()
         (process_path / "comm").write_text(command + "\n", encoding="utf-8")
         (process_path / "stat").write_text(
-            self._stat_text(start_time), encoding="ascii"
+            self._stat_text(
+                start_time,
+                state=state,
+                process_name=process_name,
+            ),
+            encoding="ascii",
         )
         return process_path
 
@@ -157,10 +170,56 @@ class ServiceGuardTests(unittest.TestCase):
         guard.preflight(proc_root=self.proc_root)
 
     def test_preflight_rejects_existing_sooperlooper(self):
-        self._add_process(123, command="sooperlooper")
+        self._add_process(
+            123,
+            command="sooperlooper",
+            process_name="sooper looper (active)",
+        )
 
         with self.assertRaisesRegex(guard.GuardConflict, "instance.*existe"):
             guard.preflight(proc_root=self.proc_root)
+
+    def test_preflight_ignores_zombie_sooperlooper(self):
+        self._add_process(
+            123,
+            command="sooperlooper",
+            state="Z",
+            process_name="sooper looper (zombie)",
+        )
+
+        self.assertEqual(
+            guard._same_user_process_pids(proc_root=self.proc_root),
+            [],
+        )
+
+    def test_preflight_ignores_process_disappearing_during_inspection(self):
+        self._add_process(123, command="sooperlooper")
+
+        with mock.patch.object(
+            Path,
+            "read_text",
+            autospec=True,
+            side_effect=FileNotFoundError("process disappeared"),
+        ):
+            self.assertEqual(
+                guard._same_user_process_pids(proc_root=self.proc_root),
+                [],
+            )
+
+    def test_preflight_reports_process_permission_error(self):
+        self._add_process(123, command="sooperlooper")
+
+        with mock.patch.object(
+            Path,
+            "read_text",
+            autospec=True,
+            side_effect=PermissionError("denied"),
+        ):
+            with self.assertRaisesRegex(
+                guard.GuardInternalError,
+                "Permission refusée.*123",
+            ):
+                guard._same_user_process_pids(proc_root=self.proc_root)
 
     def test_preflight_ignores_other_users_processes(self):
         self._add_process(123, command="sooperlooper")

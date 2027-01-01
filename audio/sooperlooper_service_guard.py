@@ -57,19 +57,34 @@ class SooperLooperClientLike(Protocol):
 ClientFactory = Callable[..., SooperLooperClientLike]
 
 
-def _proc_start_time(pid: int, proc_root: Path = PROC_ROOT) -> int:
+def _read_proc_stat_fields(pid: int, proc_root: Path = PROC_ROOT) -> list[str]:
+    path = proc_root / str(pid) / "stat"
     try:
-        stat = (proc_root / str(pid) / "stat").read_text(encoding="ascii")
-    except FileNotFoundError as exc:
-        raise GuardUnavailable(f"Le processus SooperLooper {pid} a disparu.") from exc
+        stat = path.read_text(encoding="ascii")
+    except (FileNotFoundError, ProcessLookupError):
+        raise
+    except PermissionError as exc:
+        raise GuardInternalError(
+            f"Permission refusée pour lire {path} du processus {pid} : {exc}"
+        ) from exc
     except OSError as exc:
         raise GuardInternalError(
-            f"Impossible de lire l'identité du processus {pid} : {exc}"
+            f"Impossible de lire {path} du processus {pid} : {exc}"
         ) from exc
     close_parenthesis = stat.rfind(")")
     if close_parenthesis < 0:
         raise GuardInternalError(f"Statut /proc invalide pour le PID {pid}.")
     fields = stat[close_parenthesis + 2 :].split()
+    if not fields:
+        raise GuardInternalError(f"Statut /proc incomplet pour le PID {pid}.")
+    return fields
+
+
+def _proc_start_time(pid: int, proc_root: Path = PROC_ROOT) -> int:
+    try:
+        fields = _read_proc_stat_fields(pid, proc_root)
+    except (FileNotFoundError, ProcessLookupError) as exc:
+        raise GuardUnavailable(f"Le processus SooperLooper {pid} a disparu.") from exc
     if len(fields) <= 19:
         raise GuardInternalError(f"Statut /proc incomplet pour le PID {pid}.")
     try:
@@ -107,15 +122,27 @@ def _same_user_process_pids(
         try:
             if expected_uid is not None and entry.stat().st_uid != expected_uid:
                 continue
+            state = _read_proc_stat_fields(int(entry.name), proc_root)[0]
+            if state == "Z":
+                continue
             names = {
                 (entry / "comm").read_text(encoding="utf-8").strip()
             }
             try:
                 names.add((entry / "exe").resolve().name)
-            except (FileNotFoundError, PermissionError):
+            except (FileNotFoundError, ProcessLookupError):
                 pass
-        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            except PermissionError as exc:
+                raise GuardInternalError(
+                    f"Permission refusée pour examiner {entry}/exe : {exc}"
+                ) from exc
+        except (FileNotFoundError, ProcessLookupError):
             continue
+        except PermissionError as exc:
+            raise GuardInternalError(
+                f"Permission refusée pour examiner le processus "
+                f"{entry.name} : {exc}"
+            ) from exc
         except OSError as exc:
             raise GuardInternalError(
                 f"Impossible d'examiner le processus {entry.name} : {exc}"
