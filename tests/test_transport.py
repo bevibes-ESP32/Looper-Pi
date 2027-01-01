@@ -141,6 +141,58 @@ class TransportProtocolTests(unittest.TestCase):
         self.assertEqual(client.transport_frame, 24000)
         self.assertEqual(client.transport_stop.call_count, 2)
 
+    def test_prepare_play_and_start_are_separate_transport_phases(self):
+        client = SimpleNamespace(
+            transport_frame=24000,
+            transport_start=mock.Mock(),
+            transport_stop=mock.Mock(),
+        )
+        transport_api = SimpleNamespace(
+            query=mock.Mock(
+                side_effect=[
+                    (0, make_position(frame=24000)),
+                    (0, make_position(frame=0)),
+                    (0, make_position(frame=0)),
+                ]
+            ),
+        )
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = client
+        coordinator.clock = transport_coordinator.TransportClock(
+            SimpleNamespace(POSITION_BBT=16),
+            transport_coordinator.TransportSettings.create(120, "4/4"),
+        )
+        coordinator.transport_api = transport_api
+        coordinator.jack_module = SimpleNamespace(STOPPED=0, POSITION_BBT=16)
+
+        coordinator.prepare_play()
+
+        self.assertEqual(client.transport_frame, 0)
+        client.transport_stop.assert_called_once_with()
+        client.transport_start.assert_not_called()
+
+        coordinator.start()
+
+        client.transport_start.assert_called_once_with()
+
+    def test_start_refuses_transport_no_longer_prepared_at_frame_zero(self):
+        client = SimpleNamespace(transport_start=mock.Mock())
+        coordinator = transport_coordinator.TransportCoordinator()
+        coordinator.client = client
+        coordinator.clock = SimpleNamespace()
+        coordinator.transport_api = SimpleNamespace(
+            query=mock.Mock(return_value=(0, make_position(frame=128)))
+        )
+        coordinator.jack_module = SimpleNamespace(STOPPED=0, POSITION_BBT=16)
+
+        with self.assertRaisesRegex(
+            transport_coordinator.TransportUnavailable,
+            "frame zéro",
+        ):
+            coordinator.start()
+
+        client.transport_start.assert_not_called()
+
     def test_metronome_command_changes_only_metronome_state(self):
         player = SimpleNamespace(
             sound="Ableton",

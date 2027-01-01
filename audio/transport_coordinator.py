@@ -401,7 +401,7 @@ class TransportCoordinator:
         clock.active_settings = pending.settings
         clock.pending_settings = None
 
-    def play(self) -> dict[str, object]:
+    def prepare_play(self) -> dict[str, object]:
         client, clock, jack_module, transport_api = self._require_client()
         self._promote_pending(clock)
         client.transport_stop()
@@ -416,6 +416,21 @@ class TransportCoordinator:
                     "JACK n'a pas confirmé le retour à la frame zéro; lecture non démarrée."
                 )
             time.sleep(POSITION_CONFIRM_INTERVAL)
+        return {"message": "Transport préparé à la frame zéro."}
+
+    def start(self) -> dict[str, object]:
+        client, _, jack_module, transport_api = self._require_client()
+        state, position = query_transport(transport_api, jack_module)
+        if state != jack_module.STOPPED or int(position.get("frame", -1)) != 0:
+            raise TransportUnavailable(
+                "JACK n'était plus arrêté à la frame zéro; lecture non démarrée."
+            )
+        client.transport_start()
+        return {"message": "Transport démarré depuis la frame zéro."}
+
+    def play(self) -> dict[str, object]:
+        self.prepare_play()
+        client, _, _, _ = self._require_client()
         client.transport_start()
         return {"message": "Transport démarré depuis le début."}
 
@@ -597,6 +612,10 @@ class TransportCoordinator:
             result = self.status()
         elif command == "play":
             result = self.play()
+        elif command == "prepare_play":
+            result = self.prepare_play()
+        elif command == "start":
+            result = self.start()
         elif command == "stop":
             result = self.stop()
         elif command == "set_settings":

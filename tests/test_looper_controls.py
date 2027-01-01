@@ -1039,7 +1039,12 @@ class LooperControllerTests(unittest.TestCase):
         self.snapshot = make_snapshot(*self.loops)
         self.hits = []
         self.transport_calls = []
+        self.events = []
         self.failed_commands = set()
+        self.failed_transport_commands = set()
+        self.prearm_records = False
+        self.prearmed_track = None
+        self.transport_start_observations = []
         self.mute_delay_reads = {}
         self.deferred_mutes = {}
         self.status_failures = 0
@@ -1134,6 +1139,7 @@ class LooperControllerTests(unittest.TestCase):
 
         def hit(self, loop_index, command):
             self.parent.hits.append((loop_index, command))
+            self.parent.events.append(f"osc:{command}")
             if (loop_index, command) in self.parent.failed_commands:
                 raise SooperLooperError("fake échec d’envoi OSC")
 
@@ -1178,13 +1184,26 @@ class LooperControllerTests(unittest.TestCase):
                     waiting=False,
                 )
             elif command == "record":
-                target_state = 4 if loop.state == 2 else 2
-                loops[loop_index] = replace(
-                    loop,
-                    state=target_state,
-                    next_state=target_state,
-                    waiting=False,
-                )
+                if (
+                    self.parent.prearm_records
+                    and loop.state in {0, 20}
+                    and loop.loop_len == 0.0
+                ):
+                    loops[loop_index] = replace(
+                        loop,
+                        state=1,
+                        next_state=2,
+                        waiting=True,
+                    )
+                    self.parent.prearmed_track = loop_index
+                else:
+                    target_state = 4 if loop.state == 2 else 2
+                    loops[loop_index] = replace(
+                        loop,
+                        state=target_state,
+                        next_state=target_state,
+                        waiting=False,
+                    )
             elif command == "overdub":
                 target_state = 4 if loop.state == 5 else 5
                 loops[loop_index] = replace(
@@ -1279,6 +1298,14 @@ class LooperControllerTests(unittest.TestCase):
                     updates[name] = bool(updates[name])
             if "quantize" in updates:
                 updates["quantize"] = int(updates["quantize"])
+            if updates.get("sync") is False and loops[loop_index].state == 1:
+                updates.update(
+                    {
+                        "state": 2,
+                        "next_state": 2,
+                        "waiting": False,
+                    }
+                )
             loops[loop_index] = replace(loops[loop_index], **updates)
             self.parent.snapshot = make_snapshot(
                 *loops,
@@ -1352,8 +1379,33 @@ class LooperControllerTests(unittest.TestCase):
         states = list(transport_states)
 
         def request(command):
+            from transport_client import TransportClientError
+
             self.transport_calls.append(command)
-            if command == "play":
+            self.events.append(f"transport:{command}")
+            if command in self.failed_transport_commands:
+                raise TransportClientError(f"fake échec {command}")
+            if command == "start":
+                track = self.prearmed_track
+                if track is not None:
+                    loop = self.snapshot.loops[track]
+                    self.transport_start_observations.append(
+                        (loop.state, loop.waiting, loop.loop_len)
+                    )
+                    loops = list(self.snapshot.loops)
+                    loops[track] = replace(
+                        loop,
+                        state=2,
+                        next_state=2,
+                        waiting=False,
+                    )
+                    self.snapshot = make_snapshot(
+                        *loops,
+                        sync_source=self.snapshot.sync_source,
+                        eighth_per_cycle=self.snapshot.eighth_per_cycle,
+                    )
+                return {"ok": True}
+            if command in {"play", "prepare_play", "stop"}:
                 return {"ok": True}
             if states:
                 return states.pop(0)
@@ -1372,8 +1424,10 @@ class LooperControllerTests(unittest.TestCase):
         return controller
 
     def test_empty_record_starts_stopped_transport_once_then_sends_record(self):
+        self.prearm_records = True
         controller = self.make_controller(
             [
+                transport_status("stopped"),
                 transport_status("stopped"),
                 transport_status("stopped"),
                 transport_status("rolling"),
@@ -1384,10 +1438,183 @@ class LooperControllerTests(unittest.TestCase):
 
         self.assertEqual(
             self.transport_calls,
-            ["status", "status", "play", "status"],
+            ["status", "status", "prepare_play", "status", "start", "status"],
         )
         self.assertEqual(self.hits, [(0, "record")])
+        self.assertLess(
+            self.events.index("transport:prepare_play"),
+            self.events.index("osc:record"),
+        )
+        self.assertLess(
+            self.events.index("osc:record"),
+            self.events.index("transport:start"),
+        )
+        self.assertEqual(self.transport_start_observations, [(1, True, 0.0)])
+        self.assertEqual(self.snapshot.loops[0].state, 2)
         self.assertIn("attente de confirmation", result["message"])
+
+    def test_quantized_first_record_prearms_all_supported_meters(self):
+        for meter, tempo, beats_per_bar, beat_type, expected_eighths in (
+            ("4/4", 60.0, 4.0, 4.0, 8),
+            ("3/4", 90.0, 3.0, 4.0, 6),
+            ("6/8", 90.0, 6.0, 8.0, 12),
+            ("12/8", 120.0, 12.0, 8.0, 24),
+        ):
+            with self.subTest(meter=meter, tempo=tempo):
+                self.snapshot = make_snapshot(
+                    *[make_loop(index) for index in range(4)],
+                    eighth_per_cycle=expected_eighths,
+                )
+                self.hits = []
+                self.transport_calls = []
+                self.events = []
+                self.transport_start_observations = []
+                self.prearm_records = True
+                self.prearmed_track = None
+                stopped = transport_status("stopped")
+                stopped.update(
+                    {
+                        "beats_per_bar": beats_per_bar,
+                        "beat_type": beat_type,
+                        "beats_per_minute": tempo,
+                    }
+                )
+                controller = self.make_controller(
+                    [
+                        stopped,
+                        stopped,
+                        stopped,
+                        transport_status("rolling"),
+                    ]
+                )
+
+                controller.dispatch(0, "primary", "short")
+
+                self.assertEqual(
+                    self.transport_calls,
+                    [
+                        "status",
+                        "status",
+                        "prepare_play",
+                        "status",
+                        "start",
+                        "status",
+                    ],
+                )
+                self.assertEqual(
+                    self.events.index("osc:record"),
+                    self.events.index("transport:prepare_play") + 1,
+                )
+                self.assertLess(
+                    self.events.index("osc:record"),
+                    self.events.index("transport:start"),
+                )
+                self.assertEqual(
+                    self.transport_start_observations,
+                    [(1, True, 0.0)],
+                )
+                self.assertEqual(self.snapshot.loops[0].state, 2)
+                self.assertEqual(
+                    self.snapshot.eighth_per_cycle,
+                    expected_eighths,
+                )
+
+    def test_sync_off_preserves_start_then_record_order(self):
+        self.snapshot = make_snapshot(
+            *[
+                make_loop(
+                    index,
+                    sync=False,
+                    playback_sync=False,
+                    quantize=0,
+                )
+                for index in range(4)
+            ],
+            sync_source=0.0,
+        )
+        controller = self.make_controller(
+            [
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
+        )
+        controller._desired_sync_enabled = False
+        controller._sync_reconciliation_pending = True
+
+        controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(
+            self.transport_calls,
+            ["status", "play", "status"],
+        )
+        self.assertLess(
+            self.events.index("transport:play"),
+            self.events.index("osc:record"),
+        )
+        self.assertEqual(self.transport_start_observations, [])
+
+    def test_quantized_record_on_rolling_transport_keeps_existing_order(self):
+        controller = self.make_controller(
+            [
+                transport_status("rolling"),
+                transport_status("rolling"),
+            ]
+        )
+
+        controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.transport_calls, ["status", "status"])
+        self.assertNotIn("transport:prepare_play", self.events)
+        self.assertNotIn("transport:start", self.events)
+        self.assertNotIn("transport:play", self.events)
+        self.assertEqual(self.hits, [(0, "record")])
+
+    def test_failed_start_cancels_only_new_empty_prearmed_record(self):
+        self.prearm_records = True
+        self.failed_transport_commands.add("start")
+        self.snapshot = make_snapshot(
+            make_loop(0, state=4, loop_len=4.0, loop_pos=1.0),
+            *self.loops[1:],
+        )
+        controller = self.make_controller(
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+            ]
+        )
+        controller._mode = "multi"
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "armement REC a été annulé",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(
+            self.transport_calls,
+            [
+                "status",
+                "status",
+                "prepare_play",
+                "status",
+                "start",
+                "stop",
+            ],
+        )
+        self.assertEqual(
+            self.hits,
+            [(1, "record"), (1, "undo_all")],
+        )
+        self.assertEqual(self.snapshot.loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.snapshot.loops[1].state, 0)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertEqual(
+            self.mix_writes[-2:],
+            [(1, {"sync": 0.0}), (1, {"sync": 1.0})],
+        )
 
     def test_sooperlooper_cycle_units_preserve_jack_bar_duration(self):
         for beats_per_bar, beat_type, expected in (

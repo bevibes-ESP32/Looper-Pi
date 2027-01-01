@@ -526,7 +526,26 @@ class LooperController:
                         "l’arbitrage SINGLE; aucune commande n’a été envoyée."
                     )
 
-            if command in {"record", "record_exclusive"} and reserve_target == 2:
+            prearm_candidate = (
+                command == "record"
+                and reserve_target == 2
+                and empty_record_request
+                and loop.sync
+                and loop.quantize == 1
+                and math.isclose(
+                    snapshot.sync_source,
+                    -1.0,
+                    abs_tol=0.001,
+                )
+            )
+            prearmed_record = False
+            if prearm_candidate:
+                prearmed_record = self._prepare_transport_for_prearmed_record()
+            if (
+                command in {"record", "record_exclusive"}
+                and reserve_target == 2
+                and not prearm_candidate
+            ):
                 self._ensure_transport_rolling()
             elif command == "mute_off" and loop.sync and loop.mute_quantized:
                 if math.isclose(snapshot.sync_source, -1.0, abs_tol=0.001):
@@ -553,6 +572,32 @@ class LooperController:
 
             self.client.hit(loop_index, command)
             sent_at = self.monotonic()
+
+            if prearmed_record:
+                transport_start_attempted = False
+                try:
+                    self._wait_for_prearmed_record(loop_index)
+                    transport_start_attempted = True
+                    self._ensure_transport_rolling("start")
+                    self._wait_for_recording_confirmation(loop_index)
+                except (LooperControlError, SooperLooperError) as exc:
+                    rollback_error: LooperControlError | None = None
+                    try:
+                        self._cancel_prearmed_record(
+                            loop_index,
+                            stop_transport=transport_start_attempted,
+                        )
+                    except LooperControlError as cancellation_exc:
+                        rollback_error = cancellation_exc
+                    detail = (
+                        f" Échec de l’annulation : {rollback_error}"
+                        if rollback_error is not None
+                        else " L’armement REC a été annulé."
+                    )
+                    raise LooperControlError(
+                        f"Le premier REC synchronisé n’a pas pu démarrer : "
+                        f"{exc}.{detail}"
+                    ) from exc
 
             if reserve_target is not None:
                 self._reservations[loop_index] = (
@@ -1306,7 +1351,138 @@ class LooperController:
             ("mute_off", 4): "unmute",
         }.get((command, reserve_target))
 
-    def _ensure_transport_rolling(self) -> None:
+    def _prepare_transport_for_prearmed_record(self) -> bool:
+        with self.transport_lock:
+            status = self._transport_status()
+            self._validate_transport_status(status)
+            if status["state"] == "stopped" and status["running"] is False:
+                try:
+                    self.transport_request("prepare_play")
+                except TransportClientError as exc:
+                    raise LooperControlError(str(exc)) from exc
+                return True
+            if status["state"] == "rolling" and status["running"] is True:
+                return False
+        self._ensure_transport_rolling()
+        return False
+
+    def _wait_for_prearmed_record(
+        self,
+        loop_index: int,
+    ) -> SooperLooperStatus:
+        deadline = self.monotonic() + RECONCILE_TIMEOUT
+        while True:
+            snapshot = self._read_valid_snapshot()
+            loop = snapshot.loops[loop_index]
+            if loop.state == 1 and loop.waiting and loop.loop_len == 0.0:
+                return snapshot
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                raise LooperControlError(
+                    "SooperLooper n’a pas confirmé l’armement REC en WaitStart."
+                )
+            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+    def _wait_for_recording_confirmation(
+        self,
+        loop_index: int,
+    ) -> SooperLooperStatus:
+        deadline = self.monotonic() + RECONCILE_TIMEOUT
+        while True:
+            snapshot = self._read_valid_snapshot()
+            loop = snapshot.loops[loop_index]
+            if loop.state == 2 and not self._engine_transition_pending(loop):
+                return snapshot
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                raise LooperControlError(
+                    "SooperLooper n’a pas confirmé le passage REC en Recording."
+                )
+            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+    def _cancel_prearmed_record(
+        self,
+        loop_index: int,
+        *,
+        stop_transport: bool,
+    ) -> None:
+        if stop_transport:
+            try:
+                self.transport_request("stop")
+            except TransportClientError as exc:
+                logger.warning(
+                    "JACK n’a pas pu être arrêté pendant l’annulation REC : %s",
+                    exc,
+                )
+
+        try:
+            snapshot = self._read_valid_snapshot()
+            loop = snapshot.loops[loop_index]
+        except (LooperControlError, SooperLooperError):
+            loop = None
+
+        if loop is not None and loop.state in {0, 20} and loop.loop_len == 0.0:
+            return
+
+        try:
+            if loop is None or (
+                loop.state == 1
+                and loop.waiting
+                and loop.loop_len == 0.0
+            ):
+                self.client.set_controls(loop_index, {"sync": 0.0})
+                deadline = self.monotonic() + RECONCILE_TIMEOUT
+                while True:
+                    snapshot = self._read_valid_snapshot()
+                    loop = snapshot.loops[loop_index]
+                    if loop.state == 2 and not loop.waiting:
+                        break
+                    remaining = deadline - self.monotonic()
+                    if remaining <= 0.0:
+                        raise LooperControlError(
+                            "La désynchronisation d’annulation n’a pas libéré "
+                            "le REC préarmé."
+                        )
+                    self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+            self.client.hit(loop_index, "undo_all")
+        except (LooperControlError, SooperLooperError) as exc:
+            if isinstance(exc, LooperControlError):
+                raise
+            raise LooperControlError(
+                f"Impossible d’annuler le REC préarmé : {exc}"
+            ) from exc
+
+        deadline = self.monotonic() + RECONCILE_TIMEOUT
+        while True:
+            try:
+                snapshot = self._read_valid_snapshot()
+                loop = snapshot.loops[loop_index]
+                if loop.state in {0, 20} and loop.loop_len == 0.0:
+                    break
+            except (LooperControlError, SooperLooperError):
+                pass
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                raise LooperControlError(
+                    "Le REC préarmé n’a pas confirmé son annulation."
+                )
+            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+        self.client.set_controls(loop_index, {"sync": 1.0})
+        deadline = self.monotonic() + RECONCILE_TIMEOUT
+        while True:
+            snapshot = self._read_valid_snapshot()
+            loop = snapshot.loops[loop_index]
+            if loop.sync and loop.state in {0, 20} and loop.loop_len == 0.0:
+                return
+            remaining = deadline - self.monotonic()
+            if remaining <= 0.0:
+                raise LooperControlError(
+                    "La piste annulée n’a pas restauré sa configuration SYNC."
+                )
+            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+    def _ensure_transport_rolling(self, start_command: str = "play") -> None:
         timeout = 5.0
         interval = 0.1
         deadline = self.monotonic() + timeout
@@ -1322,10 +1498,13 @@ class LooperController:
                 if state == "stopped" and running is False:
                     if not play_requested:
                         try:
-                            self.transport_request("play")
+                            self.transport_request(start_command)
                         except TransportClientError as exc:
                             raise LooperControlError(str(exc)) from exc
                         play_requested = True
+                        status = self._transport_status()
+                        self._validate_transport_status(status)
+                        continue
                 elif state in {"starting", "network-starting"} and running is True:
                     pass
                 else:
@@ -1337,7 +1516,7 @@ class LooperController:
                 if remaining <= 0:
                     raise LooperControlError(
                         "JACK n’a pas confirmé l’état rolling avec BBT valide; "
-                        "aucune commande REC n’a été envoyée."
+                        "le REC n’a pas été confirmé."
                     )
                 self.sleep(min(interval, remaining))
                 status = self._transport_status()
@@ -1348,7 +1527,7 @@ class LooperController:
             return self.transport_request("status")
         except TransportClientError as exc:
             raise LooperControlError(
-                f"Transport JACK indisponible; aucune commande REC n’a été envoyée. {exc}"
+                f"Transport JACK indisponible; action REC bloquée. {exc}"
             ) from exc
 
     @staticmethod
@@ -1362,7 +1541,7 @@ class LooperController:
             ):
                 raise LooperControlError(
                     f"JACK n’a pas publié un BBT valide ({field}); "
-                    "aucune commande REC n’a été envoyée."
+                    "action REC bloquée."
                 )
         if type(status.get("bar")) is not int or status["bar"] < 1:
             raise LooperControlError("Position de mesure BBT JACK invalide.")
