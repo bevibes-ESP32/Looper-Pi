@@ -527,7 +527,7 @@ class LooperController:
                     )
 
             prearm_candidate = (
-                command == "record"
+                command in {"record", "record_exclusive"}
                 and reserve_target == 2
                 and empty_record_request
                 and loop.sync

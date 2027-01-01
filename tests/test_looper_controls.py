@@ -1045,6 +1045,7 @@ class LooperControllerTests(unittest.TestCase):
         self.failed_control_writes = set()
         self.prearm_records = False
         self.prearmed_track = None
+        self.prearmed_transfer_source = None
         self.transport_start_observations = []
         self.undo_all_result_state = 0
         self.undo_all_disables_sync = False
@@ -1225,7 +1226,16 @@ class LooperControllerTests(unittest.TestCase):
                 if len(sources) != 1:
                     raise AssertionError("record_exclusive requires one source")
                 source = sources[0]
-                if self.parent.transfer_never_completes:
+                if self.parent.prearm_records and loop.loop_len == 0.0:
+                    loops[loop_index] = replace(
+                        loop,
+                        state=1,
+                        next_state=2,
+                        waiting=True,
+                    )
+                    self.parent.prearmed_track = loop_index
+                    self.parent.prearmed_transfer_source = source.index
+                elif self.parent.transfer_never_completes:
                     loops[source.index] = replace(
                         source,
                         state=3,
@@ -1411,6 +1421,21 @@ class LooperControllerTests(unittest.TestCase):
                         sync_source=self.snapshot.sync_source,
                         eighth_per_cycle=self.snapshot.eighth_per_cycle,
                     )
+                    source = self.prearmed_transfer_source
+                    if source is not None:
+                        loops = list(self.snapshot.loops)
+                        source_loop = loops[source]
+                        loops[source] = replace(
+                            source_loop,
+                            state=4,
+                            next_state=4,
+                            waiting=False,
+                        )
+                        self.snapshot = make_snapshot(
+                            *loops,
+                            sync_source=self.snapshot.sync_source,
+                            eighth_per_cycle=self.snapshot.eighth_per_cycle,
+                        )
                 return {"ok": True}
             if command in {"play", "prepare_play", "stop"}:
                 return {"ok": True}
@@ -1557,6 +1582,52 @@ class LooperControllerTests(unittest.TestCase):
         self.assertLess(
             self.events.index("transport:play"),
             self.events.index("osc:record"),
+        )
+        self.assertEqual(self.transport_start_observations, [])
+
+    def test_single_transfer_sync_off_preserves_start_then_record_order(self):
+        self.snapshot = make_snapshot(
+            make_loop(
+                0,
+                2,
+                loop_len=4.0,
+                sync=False,
+                playback_sync=False,
+                quantize=0,
+            ),
+            *[
+                make_loop(
+                    index,
+                    sync=False,
+                    playback_sync=False,
+                    quantize=0,
+                )
+                for index in range(1, 4)
+            ],
+            sync_source=0.0,
+        )
+        controller = self.make_controller(
+            [
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
+        )
+        controller._desired_sync_enabled = False
+        controller._sync_reconciliation_pending = True
+
+        controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(
+            self.transport_calls,
+            ["status", "play", "status"],
+        )
+        self.assertLess(
+            self.events.index("transport:play"),
+            self.events.index("osc:record_exclusive"),
+        )
+        self.assertEqual(
+            self.hits,
+            [(1, "record_exclusive"), (0, "mute_on")],
         )
         self.assertEqual(self.transport_start_observations, [])
 
@@ -3018,7 +3089,10 @@ class LooperControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(LooperControlError, "Délai dépassé"):
             controller.dispatch(1, "primary", "short")
 
-        self.assertEqual(self.hits, [(1, "record_exclusive")])
+        self.assertEqual(
+            self.hits,
+            [(1, "record_exclusive")],
+        )
 
     def test_single_transfer_incomplete_status_does_not_resend_exclusive_hit(self):
         controller = self.make_controller([transport_status("rolling")])
@@ -3050,9 +3124,11 @@ class LooperControllerTests(unittest.TestCase):
 
         self.assertEqual(self.hits, [(1, "record_exclusive")])
 
-    def test_single_transfer_starts_stopped_jack_before_exclusive_hit(self):
+    def test_single_transfer_prearms_stopped_jack_before_exclusive_hit(self):
+        self.prearm_records = True
         controller = self.make_controller(
             [
+                transport_status("stopped"),
                 transport_status("stopped"),
                 transport_status("stopped"),
                 transport_status("rolling"),
@@ -3068,9 +3144,138 @@ class LooperControllerTests(unittest.TestCase):
 
         self.assertEqual(
             self.transport_calls,
-            ["status", "status", "play", "status"],
+            ["status", "status", "prepare_play", "status", "start", "status"],
         )
-        self.assertEqual(self.hits[0], (1, "record_exclusive"))
+        self.assertEqual(
+            self.hits,
+            [(1, "record_exclusive"), (0, "mute_on")],
+        )
+        self.assertLess(
+            self.events.index("transport:prepare_play"),
+            self.events.index("osc:record_exclusive"),
+        )
+        self.assertLess(
+            self.events.index("osc:record_exclusive"),
+            self.events.index("transport:start"),
+        )
+        self.assertEqual(
+            self.transport_start_observations,
+            [(1, True, 0.0)],
+        )
+        self.assertEqual(self.snapshot.loops[0].state, 10)
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+
+    def test_single_transfer_prearms_all_supported_meters(self):
+        for meter, tempo, beats_per_bar, beat_type, expected_eighths in (
+            ("4/4", 60.0, 4.0, 4.0, 8),
+            ("3/4", 90.0, 3.0, 4.0, 6),
+            ("6/8", 90.0, 6.0, 8.0, 12),
+            ("12/8", 90.0, 12.0, 8.0, 24),
+        ):
+            with self.subTest(meter=meter, tempo=tempo):
+                self.snapshot = make_snapshot(
+                    make_loop(0, 2, loop_len=2.0),
+                    make_loop(1),
+                    *[make_loop(index) for index in range(2, 4)],
+                    eighth_per_cycle=expected_eighths,
+                )
+                self.hits = []
+                self.transport_calls = []
+                self.events = []
+                self.transport_start_observations = []
+                self.prearm_records = True
+                self.prearmed_track = None
+                self.prearmed_transfer_source = None
+                stopped = transport_status("stopped")
+                stopped.update(
+                    {
+                        "beats_per_bar": beats_per_bar,
+                        "beat_type": beat_type,
+                        "beats_per_minute": tempo,
+                    }
+                )
+                controller = self.make_controller(
+                    [
+                        stopped,
+                        stopped,
+                        stopped,
+                        transport_status("rolling"),
+                    ]
+                )
+
+                controller.dispatch(1, "primary", "short")
+
+                self.assertEqual(
+                    self.transport_calls,
+                    [
+                        "status",
+                        "status",
+                        "prepare_play",
+                        "status",
+                        "start",
+                        "status",
+                    ],
+                )
+                self.assertLess(
+                    self.events.index("transport:prepare_play"),
+                    self.events.index("osc:record_exclusive"),
+                )
+                self.assertLess(
+                    self.events.index("osc:record_exclusive"),
+                    self.events.index("transport:start"),
+                )
+                self.assertEqual(
+                    self.transport_start_observations,
+                    [(1, True, 0.0)],
+                )
+                self.assertEqual(self.snapshot.loops[0].state, 10)
+                self.assertEqual(
+                    self.snapshot.loops[0].loop_len,
+                    2.0,
+                )
+                self.assertEqual(self.snapshot.loops[1].state, 2)
+                self.assertEqual(
+                    self.snapshot.eighth_per_cycle,
+                    expected_eighths,
+                )
+
+    def test_single_transfer_start_failure_preserves_existing_loops(self):
+        self.prearm_records = True
+        self.failed_transport_commands.add("start")
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=4.0, loop_pos=1.0),
+            make_loop(1),
+            make_loop(2, 10, loop_len=6.0, loop_pos=2.0),
+            make_loop(3, 10, loop_len=8.0, loop_pos=3.0),
+        )
+        controller = self.make_controller(
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+            ]
+        )
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "armement REC a été annulé",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(
+            self.hits,
+            [(1, "record_exclusive"), (1, "undo_all")],
+        )
+        self.assertEqual(self.snapshot.loops[0].state, 2)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.snapshot.loops[1].state, 0)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertEqual(self.snapshot.loops[2].state, 10)
+        self.assertEqual(self.snapshot.loops[2].loop_len, 6.0)
+        self.assertEqual(self.snapshot.loops[3].state, 10)
+        self.assertEqual(self.snapshot.loops[3].loop_len, 8.0)
 
     def test_status_does_not_expose_transfer_only_controls_to_interface(self):
         controller = self.make_controller()
