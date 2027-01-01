@@ -219,12 +219,26 @@ class SooperLooperClient:
         self._peak_meter_needs_registration = False
         self._closed = False
 
-    def status(self) -> SooperLooperStatus:
+    def status(
+        self,
+        *,
+        deadline: float | None = None,
+    ) -> SooperLooperStatus:
+        if (
+            deadline is not None
+            and (
+                isinstance(deadline, bool)
+                or not isinstance(deadline, (int, float))
+                or not math.isfinite(deadline)
+            )
+        ):
+            raise ValueError("Le délai OSC doit être un instant monotonic fini.")
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
                 connection.bind(("127.0.0.1", 0))
-                connection.settimeout(self.timeout)
-                snapshot = self._read_status(connection)
+                if deadline is None:
+                    connection.settimeout(self.timeout)
+                snapshot = self._read_status(connection, deadline)
         except SooperLooperError as exc:
             self._invalidate_peak_meter_updates(exc)
             raise
@@ -464,24 +478,81 @@ class SooperLooperClient:
     def _reset_peak_meter_values_locked(self) -> None:
         self._peak_meter_values = [None] * TRACK_COUNT
 
-    def _read_status(self, connection: socket.socket) -> SooperLooperStatus:
+    def _prepare_deadline_operation(
+        self,
+        connection: socket.socket,
+        deadline: float,
+    ) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise SooperLooperError("Délai OSC global dépassé.")
+        connection.settimeout(remaining)
+
+    def _raise_if_deadline_expired(self, deadline: float) -> None:
+        if deadline - time.monotonic() <= 0.0:
+            raise SooperLooperError("Délai OSC global dépassé.")
+
+    def _sendto_before_deadline(
+        self,
+        connection: socket.socket,
+        packet: bytes,
+        address: tuple[str, int],
+        deadline: float | None,
+    ) -> int:
+        if deadline is not None:
+            self._prepare_deadline_operation(connection, deadline)
+        sent = connection.sendto(packet, address)
+        if deadline is not None:
+            self._raise_if_deadline_expired(deadline)
+        return sent
+
+    def _prepare_receive(
+        self,
+        connection: socket.socket,
+        deadline: float,
+        *,
+        strict_deadline: bool,
+    ) -> bool:
+        if strict_deadline:
+            self._prepare_deadline_operation(connection, deadline)
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return False
+        connection.settimeout(max(0.001, remaining))
+        return True
+
+    def _read_status(
+        self,
+        connection: socket.socket,
+        deadline: float | None = None,
+    ) -> SooperLooperStatus:
         return_url = f"osc.udp://127.0.0.1:{connection.getsockname()[1]}/"
         ping_path = f"/looper-pi/ping/{token_hex(8)}"
-        connection.sendto(
+        self._sendto_before_deadline(
+            connection,
             encode_osc_message("/ping", (return_url, ping_path)),
             (self.host, self.port),
+            deadline,
         )
 
-        deadline = time.monotonic() + self.timeout
+        receive_deadline = (
+            deadline if deadline is not None else time.monotonic() + self.timeout
+        )
         version = ""
         loop_count = 0
         ping_received = False
-        while time.monotonic() < deadline:
-            connection.settimeout(max(0.001, deadline - time.monotonic()))
+        while self._prepare_receive(
+            connection,
+            receive_deadline,
+            strict_deadline=deadline is not None,
+        ):
             try:
                 packet, _address = connection.recvfrom(OSC_MAX_DATAGRAM)
             except socket.timeout:
                 break
+            if deadline is not None:
+                self._raise_if_deadline_expired(deadline)
             try:
                 path, arguments = decode_osc_message(packet)
             except ValueError:
@@ -521,28 +592,42 @@ class SooperLooperClient:
         expected_global = set(GLOBAL_CONTROLS)
         values: dict[tuple[object, ...], float] = {}
         for index, control in sorted(expected):
-            connection.sendto(
+            self._sendto_before_deadline(
+                connection,
                 encode_osc_message(
                     f"/sl/{index}/get",
                     (control, return_url, reply_path),
                 ),
                 (self.host, self.port),
+                deadline,
             )
         for control in GLOBAL_CONTROLS:
-            connection.sendto(
-                encode_osc_message("/get", (control, return_url, reply_path)),
+            self._sendto_before_deadline(
+                connection,
+                encode_osc_message(
+                    "/get",
+                    (control, return_url, reply_path),
+                ),
                 (self.host, self.port),
+                deadline,
             )
 
-        deadline = time.monotonic() + self.timeout
+        receive_deadline = (
+            deadline if deadline is not None else time.monotonic() + self.timeout
+        )
         pending = set(expected)
         global_pending = set(expected_global)
-        while (pending or global_pending) and time.monotonic() < deadline:
-            connection.settimeout(max(0.001, deadline - time.monotonic()))
+        while (pending or global_pending) and self._prepare_receive(
+            connection,
+            receive_deadline,
+            strict_deadline=deadline is not None,
+        ):
             try:
                 packet, _address = connection.recvfrom(OSC_MAX_DATAGRAM)
             except socket.timeout:
                 break
+            if deadline is not None:
+                self._raise_if_deadline_expired(deadline)
             try:
                 path, arguments = decode_osc_message(packet)
             except ValueError:

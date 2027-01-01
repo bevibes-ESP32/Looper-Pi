@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "audio"))
 
+import sooperlooper_client
 from looper_controller import (
     LooperActionConflict,
     LooperController,
@@ -23,6 +25,8 @@ from looper_controller import (
     pan_position_to_controls,
 )
 from sooperlooper_client import (
+    GLOBAL_CONTROLS,
+    LOOP_CONTROLS,
     LoopStatus,
     SooperLooperClient,
     SooperLooperError,
@@ -204,6 +208,95 @@ class FakeClock:
 
     def advance(self, duration=0.2):
         self.now += duration
+
+
+class ScriptedStatusSocket:
+    def __init__(
+        self,
+        clock,
+        *,
+        send_delay=0.0,
+        receive_delay=0.0,
+        reply_to_ping=True,
+    ):
+        self.clock = clock
+        self.send_delay = send_delay
+        self.receive_delay = receive_delay
+        self.reply_to_ping = reply_to_ping
+        self.responses = deque()
+        self.timeout_values = []
+        self.sent_paths = []
+        self.receive_calls = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def bind(self, _address):
+        return None
+
+    def getsockname(self):
+        return ("127.0.0.1", 24680)
+
+    def settimeout(self, timeout):
+        self.timeout_values.append(timeout)
+
+    @staticmethod
+    def _delay(value, *args):
+        return value(*args) if callable(value) else value
+
+    @staticmethod
+    def _control_value(control):
+        if control == "channel_count":
+            return 2.0
+        if control == "eighth_per_cycle":
+            return 8.0
+        return 0.0
+
+    def sendto(self, packet, _address):
+        path, arguments = decode_osc_message(packet)
+        self.sent_paths.append(path)
+        self.clock.advance(self._delay(self.send_delay, path, arguments))
+        if path == "/ping":
+            if self.reply_to_ping:
+                return_url, reply_path = arguments
+                self.responses.append(
+                    encode_osc_message(
+                        reply_path,
+                        (return_url, "1.7.8", 4),
+                    )
+                )
+        else:
+            if path == "/get":
+                control, _return_url, reply_path = arguments
+                response = (
+                    -2,
+                    control,
+                    self._control_value(control),
+                )
+            else:
+                loop_index = int(path.split("/")[2])
+                control, _return_url, reply_path = arguments
+                response = (
+                    loop_index,
+                    control,
+                    self._control_value(control),
+                )
+            self.responses.append(encode_osc_message(reply_path, response))
+        return len(packet)
+
+    def recvfrom(self, _buffer_size):
+        self.receive_calls += 1
+        packet = self.responses[0] if self.responses else None
+        self.clock.advance(
+            self._delay(self.receive_delay, self.receive_calls, packet)
+        )
+        if packet is None:
+            raise socket.timeout
+        self.responses.popleft()
+        return packet, ("127.0.0.1", 9951)
 
 
 def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
@@ -468,6 +561,154 @@ class SooperLooperOSCClientTests(unittest.TestCase):
         self.assertEqual(result.loops[0].rec_thresh, 0.25)
         self.assertTrue(result.loops[0].round_integer_tempo)
         self.assertTrue(result.loops[0].overdub_quantized)
+
+    def _run_scripted_status(
+        self,
+        connection,
+        clock,
+        *,
+        deadline=mock.DEFAULT,
+        timeout=0.35,
+    ):
+        client = SooperLooperClient(timeout=timeout)
+        with (
+            mock.patch.object(
+                sooperlooper_client.socket,
+                "socket",
+                return_value=connection,
+            ),
+            mock.patch.object(
+                sooperlooper_client.time,
+                "monotonic",
+                side_effect=clock.monotonic,
+            ),
+        ):
+            if deadline is mock.DEFAULT:
+                return client.status()
+            return client.status(deadline=deadline)
+
+    def test_status_deadline_expires_during_ping_wait(self):
+        clock = FakeClock()
+        connection = ScriptedStatusSocket(
+            clock,
+            receive_delay=0.6,
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError,
+            "Délai OSC global dépassé",
+        ):
+            self._run_scripted_status(connection, clock, deadline=0.5)
+
+        self.assertEqual(connection.sent_paths, ["/ping"])
+        self.assertEqual(connection.receive_calls, 1)
+
+    def test_status_deadline_expires_during_status_sends(self):
+        clock = FakeClock()
+        connection = ScriptedStatusSocket(
+            clock,
+            send_delay=lambda path, _arguments: (
+                0.0 if path == "/ping" else 0.02
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError,
+            "Délai OSC global dépassé",
+        ):
+            self._run_scripted_status(connection, clock, deadline=1.0)
+
+        status_sends = connection.sent_paths[1:]
+        self.assertLess(len(status_sends), 4 * len(LOOP_CONTROLS) + len(GLOBAL_CONTROLS))
+        self.assertEqual(connection.receive_calls, 1)
+
+    def test_status_deadline_expires_during_status_responses(self):
+        clock = FakeClock()
+        connection = ScriptedStatusSocket(
+            clock,
+            receive_delay=lambda count, _packet: (
+                0.0 if count == 1 else 0.02
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError,
+            "Délai OSC global dépassé",
+        ):
+            self._run_scripted_status(connection, clock, deadline=1.0)
+
+        self.assertEqual(
+            len(connection.sent_paths) - 1,
+            4 * len(LOOP_CONTROLS) + len(GLOBAL_CONTROLS),
+        )
+        self.assertLess(
+            connection.receive_calls - 1,
+            4 * len(LOOP_CONTROLS) + len(GLOBAL_CONTROLS),
+        )
+
+    def test_status_deadline_is_not_extended_after_slow_sends(self):
+        clock = FakeClock()
+        connection = ScriptedStatusSocket(
+            clock,
+            send_delay=lambda path, _arguments: (
+                0.0 if path == "/ping" else 0.01
+            ),
+            receive_delay=lambda count, _packet: (
+                0.0 if count == 1 else 0.01
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            SooperLooperError,
+            "Délai OSC global dépassé",
+        ):
+            self._run_scripted_status(connection, clock, deadline=1.0)
+
+        self.assertGreaterEqual(clock.monotonic(), 1.0)
+        self.assertTrue(all(timeout <= 1.0 for timeout in connection.timeout_values))
+
+    def test_status_deadline_accepts_complete_exchange_before_expiration(self):
+        clock = FakeClock()
+        connection = ScriptedStatusSocket(
+            clock,
+            send_delay=0.002,
+            receive_delay=0.002,
+        )
+
+        result = self._run_scripted_status(
+            connection,
+            clock,
+            deadline=1.0,
+        )
+
+        self.assertEqual(result.loop_count, 4)
+        self.assertEqual(len(result.loops), 4)
+        self.assertLess(clock.monotonic(), 1.0)
+        self.assertTrue(
+            all(timeout <= 1.0 for timeout in connection.timeout_values)
+        )
+
+    def test_status_without_deadline_preserves_two_phase_timeouts(self):
+        clock = FakeClock()
+        connection = ScriptedStatusSocket(
+            clock,
+            send_delay=lambda path, _arguments: (
+                0.1 if path == "/ping" else 0.001
+            ),
+            receive_delay=lambda count, _packet: (
+                0.3 if count == 1 else 0.004
+            ),
+        )
+
+        result = self._run_scripted_status(
+            connection,
+            clock,
+            timeout=0.35,
+        )
+
+        self.assertEqual(result.loop_count, 4)
+        self.assertGreater(clock.monotonic(), 0.7)
+        self.assertEqual(connection.timeout_values[0], 0.35)
 
     def test_status_errors_when_no_valid_global_sync_source_reply_arrives(self):
         self.engine.omit_sync_source = True
