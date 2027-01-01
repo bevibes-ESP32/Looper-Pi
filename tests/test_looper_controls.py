@@ -1042,9 +1042,12 @@ class LooperControllerTests(unittest.TestCase):
         self.events = []
         self.failed_commands = set()
         self.failed_transport_commands = set()
+        self.failed_control_writes = set()
         self.prearm_records = False
         self.prearmed_track = None
         self.transport_start_observations = []
+        self.undo_all_result_state = 0
+        self.undo_all_disables_sync = False
         self.mute_delay_reads = {}
         self.deferred_mutes = {}
         self.status_failures = 0
@@ -1274,11 +1277,16 @@ class LooperControllerTests(unittest.TestCase):
             elif command == "undo_all":
                 loops[loop_index] = replace(
                     loop,
-                    state=0,
-                    next_state=0,
+                    state=self.parent.undo_all_result_state,
+                    next_state=self.parent.undo_all_result_state,
                     waiting=False,
                     loop_len=0.0,
                     loop_pos=0.0,
+                    sync=(
+                        False
+                        if self.parent.undo_all_disables_sync
+                        else loop.sync
+                    ),
                 )
             self.parent.snapshot = make_snapshot(
                 *loops,
@@ -1289,6 +1297,13 @@ class LooperControllerTests(unittest.TestCase):
                 self.parent.exclusive_snapshots.append(self.parent.snapshot)
 
         def set_controls(self, loop_index, controls):
+            for control, value in controls.items():
+                if (
+                    loop_index,
+                    control,
+                    float(value),
+                ) in self.parent.failed_control_writes:
+                    raise SooperLooperError("fake échec d’écriture OSC")
             loops = list(self.parent.snapshot.loops)
             updates = dict(controls)
             if "round" in updates:
@@ -1298,14 +1313,6 @@ class LooperControllerTests(unittest.TestCase):
                     updates[name] = bool(updates[name])
             if "quantize" in updates:
                 updates["quantize"] = int(updates["quantize"])
-            if updates.get("sync") is False and loops[loop_index].state == 1:
-                updates.update(
-                    {
-                        "state": 2,
-                        "next_state": 2,
-                        "waiting": False,
-                    }
-                )
             loops[loop_index] = replace(loops[loop_index], **updates)
             self.parent.snapshot = make_snapshot(
                 *loops,
@@ -1574,10 +1581,13 @@ class LooperControllerTests(unittest.TestCase):
         self.failed_transport_commands.add("start")
         self.snapshot = make_snapshot(
             make_loop(0, state=4, loop_len=4.0, loop_pos=1.0),
-            *self.loops[1:],
+            self.loops[1],
+            make_loop(2, state=10, loop_len=6.0, loop_pos=2.0),
+            make_loop(3, state=4, loop_len=8.0, loop_pos=3.0),
         )
         controller = self.make_controller(
             [
+                transport_status("stopped"),
                 transport_status("stopped"),
                 transport_status("stopped"),
                 transport_status("stopped"),
@@ -1601,6 +1611,8 @@ class LooperControllerTests(unittest.TestCase):
                 "status",
                 "start",
                 "stop",
+                "status",
+                "status",
             ],
         )
         self.assertEqual(
@@ -1609,11 +1621,381 @@ class LooperControllerTests(unittest.TestCase):
         )
         self.assertEqual(self.snapshot.loops[0].state, 4)
         self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.snapshot.loops[2].state, 10)
+        self.assertEqual(self.snapshot.loops[2].loop_len, 6.0)
+        self.assertEqual(self.snapshot.loops[3].state, 4)
+        self.assertEqual(self.snapshot.loops[3].loop_len, 8.0)
         self.assertEqual(self.snapshot.loops[1].state, 0)
         self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertEqual(self.mix_writes, [])
+
+    def _failed_start_controller(self, transport_states=None):
+        self.prearm_records = True
+        self.failed_transport_commands.add("start")
+        self.snapshot = make_snapshot(
+            make_loop(0, state=4, loop_len=4.0, loop_pos=1.0),
+            self.loops[1],
+            make_loop(2, state=10, loop_len=6.0, loop_pos=2.0),
+            make_loop(3, state=4, loop_len=8.0, loop_pos=3.0),
+        )
+        controller = self.make_controller(
+            transport_states
+            or [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+            ]
+        )
+        controller._mode = "multi"
+        return controller
+
+    def test_prearm_rechecks_target_emptiness_before_record(self):
+        self.prearm_records = True
+        controller = self.make_controller(
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+            ]
+        )
+        original_request = controller.transport_request
+
+        def mutate_after_prepare(command):
+            result = original_request(command)
+            if command == "prepare_play":
+                loops = list(self.snapshot.loops)
+                loops[0] = replace(
+                    loops[0],
+                    state=4,
+                    next_state=4,
+                    loop_len=4.0,
+                )
+                self.snapshot = make_snapshot(*loops)
+            return result
+
+        controller.transport_request = mutate_after_prepare
+
+        with self.assertRaisesRegex(
+            LooperActionConflict,
+            "plus vide et synchronisée",
+        ):
+            controller.dispatch(0, "primary", "short")
+
+        self.assertEqual(self.hits, [])
+        self.assertEqual(self.snapshot.loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_rechecks_target_before_undo_all(self):
+        controller = self._failed_start_controller()
+        original_request = controller.transport_request
+
+        def mutate_during_stop(command):
+            result = original_request(command)
+            if command == "stop":
+                loops = list(self.snapshot.loops)
+                loops[1] = replace(
+                    loops[1],
+                    state=4,
+                    next_state=4,
+                    loop_len=8.0,
+                )
+                self.snapshot = make_snapshot(*loops)
+            return result
+
+        controller.transport_request = mutate_during_stop
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "propriété de l’armement",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 4)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 8.0)
+        self.assertTrue(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_reports_undo_all_failure_and_restores_sync(self):
+        controller = self._failed_start_controller()
+        self.failed_commands.add((1, "undo_all"))
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "Impossible d’annuler le WaitStart",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record"), (1, "undo_all")])
+        self.assertEqual(self.snapshot.loops[1].state, 1)
+        self.assertTrue(self.snapshot.loops[1].waiting)
+        self.assertTrue(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.mix_writes, [])
+
+    def test_rollback_reports_sync_restore_failure(self):
+        controller = self._failed_start_controller()
+        self.undo_all_disables_sync = True
+        self.failed_control_writes.add((1, "sync", 1.0))
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "restauration SYNC",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record"), (1, "undo_all")])
+        self.assertEqual(self.snapshot.loops[1].state, 0)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertFalse(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_does_not_act_destructively_when_jack_stop_fails(self):
+        controller = self._failed_start_controller()
+        self.failed_transport_commands.add("stop")
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "aucun nettoyage destructif",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 1)
+        self.assertTrue(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.mix_writes, [])
+
+    def test_rollback_requires_confirmed_stopped_transport(self):
+        controller = self._failed_start_controller(
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
+        )
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "JACK n’est pas confirmé arrêté",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 1)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.mix_writes, [])
+
+    def test_rollback_rechecks_transport_immediately_before_undo_all(self):
+        controller = self._failed_start_controller(
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
+        )
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "changé d’état avant l’annulation",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 1)
+        self.assertTrue(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.mix_writes, [])
+
+    def test_rollback_rechecks_target_immediately_before_undo_all(self):
+        controller = self._failed_start_controller()
+        original_request = controller.transport_request
+
+        def mutate_after_final_transport_check(command):
+            result = original_request(command)
+            if command == "status" and self.transport_calls.count("status") == 5:
+                loops = list(self.snapshot.loops)
+                loops[1] = replace(
+                    loops[1],
+                    state=4,
+                    next_state=4,
+                    loop_len=9.0,
+                )
+                self.snapshot = make_snapshot(*loops)
+            return result
+
+        controller.transport_request = mutate_after_final_transport_check
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "changé juste avant l’annulation",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 4)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 9.0)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_reports_osc_failure_before_destructive_action(self):
+        controller = self._failed_start_controller()
+        original_request = controller.transport_request
+
+        def fail_status_after_stop(command):
+            result = original_request(command)
+            if command == "stop":
+                self.status_failures = 2
+            return result
+
+        controller.transport_request = fail_status_after_stop
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "Rollback REC incomplet",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 1)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_reports_undo_confirmation_failure(self):
+        controller = self._failed_start_controller()
+        original_hit = self.client.hit
+
+        def fail_status_after_undo(loop_index, command):
+            original_hit(loop_index, command)
+            if command == "undo_all":
+                self.status_failures = 2
+
+        self.client.hit = fail_status_after_undo
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "Rollback REC incomplet",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record"), (1, "undo_all")])
+        self.assertEqual(self.snapshot.loops[1].state, 0)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertTrue(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_cancels_confirmed_waitstart_after_status_failure(self):
+        controller = self._failed_start_controller()
+        self.failed_transport_commands.discard("start")
+        original_hit = self.client.hit
+
+        def fail_first_wait_read(loop_index, command):
+            original_hit(loop_index, command)
+            if command == "record":
+                self.status_failures = 1
+
+        self.client.hit = fail_first_wait_read
+        self.failed_transport_commands.clear()
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "fake SooperLooper indisponible",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record"), (1, "undo_all")])
+        self.assertEqual(self.snapshot.loops[1].state, 0)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertTrue(self.snapshot.loops[1].sync)
+
+    def test_rollback_preserves_recording_when_start_may_have_executed(self):
+        controller = self._failed_start_controller()
+        self.failed_transport_commands.discard("start")
+        original_request = controller.transport_request
+
+        def lost_start_response(command):
+            if command == "start":
+                loops = list(self.snapshot.loops)
+                loops[1] = replace(
+                    loops[1],
+                    state=2,
+                    next_state=2,
+                    waiting=False,
+                )
+                self.snapshot = make_snapshot(*loops)
+                from transport_client import TransportClientError
+
+                raise TransportClientError("response lost after start")
+            return original_request(command)
+
+        controller.transport_request = lost_start_response
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "propriété de l’armement",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertTrue(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_rejects_non_off_empty_result(self):
+        controller = self._failed_start_controller()
+        self.undo_all_result_state = 10
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "n’a pas confirmé une piste vide",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record"), (1, "undo_all")])
+        self.assertEqual(self.snapshot.loops[1].state, 10)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertTrue(self.snapshot.loops[1].sync)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+
+    def test_rollback_restores_sync_on_already_empty_track(self):
+        controller = self._failed_start_controller()
+        original_request = controller.transport_request
+
+        def clear_during_stop(command):
+            result = original_request(command)
+            if command == "stop":
+                loops = list(self.snapshot.loops)
+                loops[1] = replace(
+                    loops[1],
+                    state=20,
+                    next_state=20,
+                    waiting=False,
+                    loop_len=0.0,
+                    sync=False,
+                )
+                self.snapshot = make_snapshot(*loops)
+            return result
+
+        controller.transport_request = clear_during_stop
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "armement REC a été annulé",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record")])
+        self.assertEqual(self.snapshot.loops[1].state, 20)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
+        self.assertTrue(self.snapshot.loops[1].sync)
         self.assertEqual(
-            self.mix_writes[-2:],
-            [(1, {"sync": 0.0}), (1, {"sync": 1.0})],
+            self.mix_writes,
+            [(1, {"sync": 1.0})],
         )
 
     def test_sooperlooper_cycle_units_preserve_jack_bar_duration(self):

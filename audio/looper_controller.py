@@ -570,7 +570,10 @@ class LooperController:
                     )
                 snapshot = latest_snapshot
 
-            self.client.hit(loop_index, command)
+            if prearmed_record:
+                self._arm_prepared_record(loop_index, command)
+            else:
+                self.client.hit(loop_index, command)
             sent_at = self.monotonic()
 
             if prearmed_record:
@@ -581,13 +584,16 @@ class LooperController:
                     self._ensure_transport_rolling("start")
                     self._wait_for_recording_confirmation(loop_index)
                 except (LooperControlError, SooperLooperError) as exc:
-                    rollback_error: LooperControlError | None = None
+                    rollback_error: Exception | None = None
                     try:
                         self._cancel_prearmed_record(
                             loop_index,
                             stop_transport=transport_start_attempted,
                         )
-                    except LooperControlError as cancellation_exc:
+                    except (
+                        LooperControlError,
+                        SooperLooperError,
+                    ) as cancellation_exc:
                         rollback_error = cancellation_exc
                     detail = (
                         f" Échec de l’annulation : {rollback_error}"
@@ -1366,6 +1372,33 @@ class LooperController:
         self._ensure_transport_rolling()
         return False
 
+    def _arm_prepared_record(
+        self,
+        loop_index: int,
+        command: str,
+    ) -> None:
+        snapshot = self._read_valid_snapshot()
+        loop = snapshot.loops[loop_index]
+        if (
+            loop.state not in {0, 20}
+            or loop.loop_len != 0.0
+            or loop.waiting
+            or self._engine_transition_pending(loop)
+            or not loop.sync
+            or not loop.playback_sync
+            or loop.quantize != 1
+            or not math.isclose(
+                snapshot.sync_source,
+                -1.0,
+                abs_tol=0.001,
+            )
+        ):
+            raise LooperActionConflict(
+                "La piste n’est plus vide et synchronisée après la préparation "
+                "JACK; aucune commande REC n’a été envoyée."
+            )
+        self.client.hit(loop_index, command)
+
     def _wait_for_prearmed_record(
         self,
         loop_index: int,
@@ -1410,77 +1443,152 @@ class LooperController:
             try:
                 self.transport_request("stop")
             except TransportClientError as exc:
-                logger.warning(
-                    "JACK n’a pas pu être arrêté pendant l’annulation REC : %s",
-                    exc,
+                raise LooperControlError(
+                    "JACK n’a pas pu être arrêté; aucun nettoyage destructif "
+                    f"n’a été tenté : {exc}"
+                ) from exc
+
+        try:
+            transport = self._transport_status()
+            self._validate_transport_status(transport)
+            if transport["state"] != "stopped" or transport["running"] is not False:
+                raise LooperControlError(
+                    "JACK n’est pas confirmé arrêté; aucun nettoyage "
+                    f"destructif n’a été tenté (état {transport['state']!r})."
                 )
-
-        try:
-            snapshot = self._read_valid_snapshot()
-            loop = snapshot.loops[loop_index]
-        except (LooperControlError, SooperLooperError):
-            loop = None
-
-        if loop is not None and loop.state in {0, 20} and loop.loop_len == 0.0:
-            return
-
-        try:
-            if loop is None or (
-                loop.state == 1
-                and loop.waiting
-                and loop.loop_len == 0.0
-            ):
-                self.client.set_controls(loop_index, {"sync": 0.0})
-                deadline = self.monotonic() + RECONCILE_TIMEOUT
-                while True:
-                    snapshot = self._read_valid_snapshot()
-                    loop = snapshot.loops[loop_index]
-                    if loop.state == 2 and not loop.waiting:
-                        break
-                    remaining = deadline - self.monotonic()
-                    if remaining <= 0.0:
-                        raise LooperControlError(
-                            "La désynchronisation d’annulation n’a pas libéré "
-                            "le REC préarmé."
-                        )
-                    self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
-            self.client.hit(loop_index, "undo_all")
         except (LooperControlError, SooperLooperError) as exc:
             if isinstance(exc, LooperControlError):
                 raise
             raise LooperControlError(
-                f"Impossible d’annuler le REC préarmé : {exc}"
+                f"État JACK non vérifié pendant l’annulation : {exc}"
             ) from exc
 
-        deadline = self.monotonic() + RECONCILE_TIMEOUT
-        while True:
-            try:
-                snapshot = self._read_valid_snapshot()
-                loop = snapshot.loops[loop_index]
-                if loop.state in {0, 20} and loop.loop_len == 0.0:
-                    break
-            except (LooperControlError, SooperLooperError):
-                pass
-            remaining = deadline - self.monotonic()
-            if remaining <= 0.0:
-                raise LooperControlError(
-                    "Le REC préarmé n’a pas confirmé son annulation."
-                )
-            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
-
-        self.client.set_controls(loop_index, {"sync": 1.0})
-        deadline = self.monotonic() + RECONCILE_TIMEOUT
-        while True:
+        rollback_error: Exception | None = None
+        sync_restore_error: Exception | None = None
+        undo_attempted = False
+        empty_track_verified = False
+        try:
             snapshot = self._read_valid_snapshot()
             loop = snapshot.loops[loop_index]
-            if loop.sync and loop.state in {0, 20} and loop.loop_len == 0.0:
-                return
-            remaining = deadline - self.monotonic()
-            if remaining <= 0.0:
-                raise LooperControlError(
-                    "La piste annulée n’a pas restauré sa configuration SYNC."
+            if loop.state in {0, 20} and loop.loop_len == 0.0:
+                empty_track_verified = True
+            elif (
+                loop.state != 1
+                or not loop.waiting
+                or loop.loop_len != 0.0
+                or not loop.sync
+                or loop.quantize != 1
+                or not math.isclose(
+                    snapshot.sync_source,
+                    -1.0,
+                    abs_tol=0.001,
                 )
-            self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+            ):
+                raise LooperControlError(
+                    "La propriété de l’armement REC ne peut plus être démontrée; "
+                    "aucune commande destructive n’a été envoyée."
+                )
+            else:
+                try:
+                    transport = self._transport_status()
+                    self._validate_transport_status(transport)
+                    if (
+                        transport["state"] != "stopped"
+                        or transport["running"] is not False
+                    ):
+                        raise LooperControlError(
+                            "JACK a changé d’état avant l’annulation; aucune "
+                            "commande destructive n’a été envoyée."
+                        )
+                except (LooperControlError, SooperLooperError) as exc:
+                    if isinstance(exc, LooperControlError):
+                        raise
+                    raise LooperControlError(
+                        "État JACK non vérifié avant l’annulation : "
+                        f"{exc}"
+                    ) from exc
+                snapshot = self._read_valid_snapshot()
+                loop = snapshot.loops[loop_index]
+                if (
+                    loop.state != 1
+                    or not loop.waiting
+                    or loop.loop_len != 0.0
+                    or not loop.sync
+                    or loop.quantize != 1
+                    or not math.isclose(
+                        snapshot.sync_source,
+                        -1.0,
+                        abs_tol=0.001,
+                    )
+                ):
+                    raise LooperControlError(
+                        "L’état de la piste a changé juste avant l’annulation; "
+                        "aucune commande destructive n’a été envoyée."
+                    )
+                try:
+                    undo_attempted = True
+                    self.client.hit(loop_index, "undo_all")
+                except SooperLooperError as exc:
+                    raise LooperControlError(
+                        f"Impossible d’annuler le WaitStart REC : {exc}"
+                    ) from exc
+
+                deadline = self.monotonic() + RECONCILE_TIMEOUT
+                while True:
+                    snapshot = self._read_valid_snapshot()
+                    loop = snapshot.loops[loop_index]
+                    if (
+                        loop.state in {0, 20}
+                        and not loop.waiting
+                        and loop.loop_len == 0.0
+                    ):
+                        break
+                    remaining = deadline - self.monotonic()
+                    if remaining <= 0.0:
+                        raise LooperControlError(
+                            "L’annulation du WaitStart a été envoyée, mais "
+                            "SooperLooper n’a pas confirmé une piste vide."
+                        )
+                    self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+        except (LooperControlError, SooperLooperError) as exc:
+            rollback_error = exc
+        finally:
+            if undo_attempted or empty_track_verified:
+                try:
+                    snapshot = self._read_valid_snapshot()
+                    loop = snapshot.loops[loop_index]
+                    if not loop.sync:
+                        self.client.set_controls(loop_index, {"sync": 1.0})
+                        deadline = self.monotonic() + RECONCILE_TIMEOUT
+                        while True:
+                            snapshot = self._read_valid_snapshot()
+                            loop = snapshot.loops[loop_index]
+                            if loop.sync:
+                                break
+                            remaining = deadline - self.monotonic()
+                            if remaining <= 0.0:
+                                raise LooperControlError(
+                                    "SYNC n’a pas été confirmé après le "
+                                    "rollback REC."
+                                )
+                            self.sleep(
+                                min(
+                                    RECONCILE_POLL_INTERVAL,
+                                    remaining,
+                                )
+                            )
+                except (LooperControlError, SooperLooperError) as exc:
+                    sync_restore_error = exc
+
+        if rollback_error is not None or sync_restore_error is not None:
+            details = []
+            if rollback_error is not None:
+                details.append(f"annulation: {rollback_error}")
+            if sync_restore_error is not None:
+                details.append(f"restauration SYNC: {sync_restore_error}")
+            raise LooperControlError(
+                "Rollback REC incomplet; " + "; ".join(details) + "."
+            )
 
     def _ensure_transport_rolling(self, start_command: str = "play") -> None:
         timeout = 5.0
