@@ -1389,19 +1389,30 @@ class LooperControllerTests(unittest.TestCase):
         self.assertEqual(self.hits, [(0, "record")])
         self.assertIn("attente de confirmation", result["message"])
 
-    def test_jack_meter_conversion_uses_beats_and_denominator(self):
+    def test_sooperlooper_cycle_units_preserve_jack_bar_duration(self):
         for beats_per_bar, beat_type, expected in (
             (4, 4, 8),
             (3, 4, 6),
-            (6, 8, 6),
-            (7, 8, 7),
-            (12, 8, 12),
+            (5, 4, 10),
+            (6, 8, 12),
+            (7, 8, 14),
+            (9, 8, 18),
+            (12, 8, 24),
         ):
             with self.subTest(beats_per_bar=beats_per_bar, beat_type=beat_type):
                 self.assertEqual(
                     jack_bar_eighths(beats_per_bar, beat_type),
                     expected,
                 )
+                for tempo in (40.0, 60.0, 90.0, 123.5):
+                    with self.subTest(tempo=tempo):
+                        jack_bar_seconds = beats_per_bar * 60.0 / tempo
+                        sooperlooper_cycle_seconds = expected * 30.0 / tempo
+                        self.assertAlmostEqual(
+                            sooperlooper_cycle_seconds,
+                            jack_bar_seconds,
+                            places=10,
+                        )
         for beats_per_bar, beat_type in (
             (0, 4),
             (4, 0),
@@ -1456,10 +1467,10 @@ class LooperControllerTests(unittest.TestCase):
 
         result = controller.status()
 
-        self.assertEqual(result["eighth_per_cycle"], 6)
+        self.assertEqual(result["eighth_per_cycle"], 12)
         self.assertEqual(
             self.global_writes,
-            [{"eighth_per_cycle": 6.0}],
+            [{"eighth_per_cycle": 12.0}],
         )
         self.assertEqual(self.mix_writes, [])
 

@@ -24,6 +24,7 @@ import transport_client
 import transport_protocol
 import transport_coordinator
 import web
+from looper_controller import jack_bar_eighths
 
 
 class TransportProtocolTests(unittest.TestCase):
@@ -1012,6 +1013,25 @@ class TransportWebTests(unittest.TestCase):
             looper_script,
         )
         self.assertNotIn("transport-status-inline", transport_script)
+
+    def test_loop_counter_bar_duration_matches_sooperlooper_cycle(self):
+        for meter in transport_protocol.SUPPORTED_METERS:
+            beats_per_bar, beat_type = transport_protocol.meter_parts(meter)
+            eighths = jack_bar_eighths(beats_per_bar, beat_type)
+            for tempo in (40.0, 60.0, 90.0, 120.0):
+                with self.subTest(meter=meter, tempo=tempo):
+                    jack_bar_seconds = beats_per_bar * 60.0 / tempo
+                    sooperlooper_cycle_seconds = eighths * 30.0 / tempo
+                    self.assertAlmostEqual(
+                        sooperlooper_cycle_seconds,
+                        jack_bar_seconds,
+                        places=10,
+                    )
+                    self.assertAlmostEqual(
+                        sooperlooper_cycle_seconds / jack_bar_seconds,
+                        1.0,
+                        places=10,
+                    )
 
     def test_loop_counter_selects_seconds_only_for_sync_off(self):
         page = web.render_page(

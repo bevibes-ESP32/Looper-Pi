@@ -120,10 +120,14 @@ def jack_bar_eighths(beats_per_bar: object, beat_type: object) -> int:
         not math.isfinite(beats)
         or not math.isfinite(denominator)
         or beats <= 0.0
-        or denominator <= 0.0
+        or denominator not in {4.0, 8.0}
     ):
         raise ValueError("La signature JACK est invalide.")
-    eighths = beats * 8.0 / denominator
+    # SooperLooper interprets tempo as quarter-note BPM and advances each
+    # eighth_per_cycle unit in 30 / tempo seconds. The JACK transport tempo
+    # is expressed in the selected beat type, so a JACK bar always needs two
+    # SooperLooper eighth units per JACK beat.
+    eighths = beats * 2.0
     if (
         eighths < 1.0
         or eighths > 2048.0
