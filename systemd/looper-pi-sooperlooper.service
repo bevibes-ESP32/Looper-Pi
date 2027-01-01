@@ -1,0 +1,25 @@
+[Unit]
+Description=Looper Pi SooperLooper engine
+BindsTo=looper-pi-audio.service
+Wants=looper-pi-transport.service
+After=looper-pi-audio.service looper-pi-transport.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecCondition=/usr/bin/python3 %h/.local/share/looper-pi/audio/sooperlooper_service_guard.py preflight
+ExecStartPre=/usr/bin/python3 %h/.local/share/looper-pi/audio/sooperlooper_service_guard.py jack-ready
+ExecStart=/usr/bin/sooperlooper -l 4 -c 2 -t 40 -p 9951 -D yes -j sooperlooper
+ExecStartPost=/usr/bin/python3 %h/.local/share/looper-pi/audio/sooperlooper_service_guard.py ready $MAINPID
+Restart=on-failure
+RestartSec=3
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+NoNewPrivileges=true
+TimeoutStartSec=35
+TimeoutStopSec=10
+KillMode=control-group
+
+[Install]
+WantedBy=looper-pi-audio.service
