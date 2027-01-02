@@ -1468,8 +1468,8 @@ class LooperControllerTests(unittest.TestCase):
 
     def test_controller_boot_defaults_are_multi_and_sync_on(self):
         controller = LooperController(
-        client=self.client,
-        transport_request=lambda _command: transport_status("rolling"),
+            client=self.client,
+            transport_request=lambda _command: transport_status("rolling"),
         )
 
         self.assertEqual(controller._mode, "multi")
@@ -1479,6 +1479,12 @@ class LooperControllerTests(unittest.TestCase):
     def test_runtime_session_state_restores_mode_and_sync_after_web_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
             controller = LooperController(
                 client=self.client,
                 transport_request=lambda _command: transport_status("rolling"),
@@ -1498,18 +1504,23 @@ class LooperControllerTests(unittest.TestCase):
             self.assertFalse(restored._desired_sync_enabled)
             self.assertEqual(
                 json.loads(state_path.read_text(encoding="utf-8")),
-                {"mode": "single", "sync_enabled": False},
+                {
+                    "mode": "single",
+                    "sync_enabled": False,
+                    "sooperlooper_pid": 123,
+                    "sooperlooper_start_time": 100,
+                },
             )
 
     def test_reset_to_startup_defaults_clears_and_reconciles_all_loops(self):
         controller = self.make_controller([transport_status("rolling")])
         self.snapshot = make_snapshot(
-        make_loop(0, 4, loop_len=12.0, loop_pos=3.0),
-        make_loop(1, 2, loop_len=4.0, wet=0.5),
-        make_loop(2, 10, loop_len=6.0),
-        make_loop(3, 0, autoset_latency=False),
-        sync_source=0.0,
-        eighth_per_cycle=16,
+            make_loop(0, 4, loop_len=12.0, loop_pos=3.0),
+            make_loop(1, 2, loop_len=4.0, wet=0.5),
+            make_loop(2, 10, loop_len=6.0),
+            make_loop(3, 0, autoset_latency=False),
+            sync_source=0.0,
+            eighth_per_cycle=16,
         )
         result = controller.reset_to_startup_defaults()
 

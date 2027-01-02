@@ -32,8 +32,17 @@ class TransportProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             state_path = Path(temporary_directory) / "runtime.json"
             state_path.write_text(
-                '{"mode":"multi","sync_enabled":true}\n',
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
                 encoding="utf-8",
+            )
+            proc_root = Path(temporary_directory) / "proc"
+            (proc_root / "123").mkdir(parents=True)
+            fields = ["S"] + ["0"] * 18 + ["100"]
+            (proc_root / "123" / "stat").write_text(
+                "123 (sooperlooper) " + " ".join(fields) + "\n",
+                encoding="ascii",
             )
             with (
                 mock.patch.object(web, "request_transport") as request,
@@ -54,6 +63,7 @@ class TransportProtocolTests(unittest.TestCase):
             ):
                 web.wait_for_backend_initialization(
                     state_path=state_path,
+                    proc_root=proc_root,
                     timeout=0.01,
                 )
 
@@ -64,8 +74,17 @@ class TransportProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             state_path = Path(temporary_directory) / "runtime.json"
             state_path.write_text(
-                '{"mode":"single","sync_enabled":false}\n',
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":101}\n',
                 encoding="utf-8",
+            )
+            proc_root = Path(temporary_directory) / "proc"
+            (proc_root / "123").mkdir(parents=True)
+            fields = ["S"] + ["0"] * 18 + ["100"]
+            (proc_root / "123" / "stat").write_text(
+                "123 (sooperlooper) " + " ".join(fields) + "\n",
+                encoding="ascii",
             )
             with (
                 mock.patch.object(
@@ -81,10 +100,11 @@ class TransportProtocolTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(
                     web.WebConfigurationError,
-                    "n'a pas chargé",
+                    "ne correspond plus",
                 ):
                     web.wait_for_backend_initialization(
                         state_path=state_path,
+                        proc_root=proc_root,
                         timeout=0.001,
                     )
 

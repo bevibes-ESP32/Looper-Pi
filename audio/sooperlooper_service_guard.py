@@ -13,7 +13,11 @@ from pathlib import Path
 from typing import Protocol
 
 from audio_settings import REQUIRED_JACK_STEREO_PORTS
-from looper_controller import LooperControlError, LooperController
+from looper_controller import (
+    LooperControlError,
+    LooperController,
+    runtime_session_state_path,
+)
 from sooperlooper_client import (
     OSC_TIMEOUT,
     SOOPERLOOPER_HOST,
@@ -78,7 +82,21 @@ class SooperLooperClientLike(Protocol):
 
 ClientFactory = Callable[..., SooperLooperClientLike]
 TransportRequest = Callable[..., dict[str, object]]
-BackendInitializer = Callable[..., None]
+BackendInitializer = Callable[..., LooperController | None]
+
+
+def _invalidate_runtime_state(path: Path | None) -> None:
+    if path is None:
+        raise GuardUnavailable(
+            "XDG_RUNTIME_DIR est requis pour invalider l'état backend."
+        )
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise GuardInternalError(
+            "Impossible d'invalider l'ancien état runtime "
+            f"{path}: {exc}"
+        ) from exc
 
 
 def _validate_boot_transport(
@@ -116,7 +134,8 @@ def initialize_backend_defaults(
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     timeout: float = READY_TIMEOUT,
-) -> None:
+    runtime_state_path: Path | None = runtime_session_state_path(),
+) -> LooperController:
     try:
         transport_request("prepare_play")
         transport_request(
@@ -142,6 +161,7 @@ def initialize_backend_defaults(
             transport_request=transport_request,
             sleep=sleep,
             monotonic=monotonic,
+            runtime_state_path=runtime_state_path,
         )
         result = controller.reset_to_startup_defaults(timeout=timeout)
         final_transport = transport_request("status")
@@ -171,7 +191,7 @@ def initialize_backend_defaults(
             raise GuardUnavailable(
                 "Les pistes ne sont pas confirmées vides avec volume/pan de boot."
             )
-        controller.persist_runtime_state()
+        return controller
     except GuardUnavailable:
         raise
     except (
@@ -351,7 +371,9 @@ def preflight(
     proc_root: Path = PROC_ROOT,
     monotonic: Callable[[], float] = time.monotonic,
     timeout: float = PREFLIGHT_TIMEOUT,
+    runtime_state_path: Path | None = runtime_session_state_path(),
 ) -> None:
+    _invalidate_runtime_state(runtime_state_path)
     deadline = monotonic() + timeout
     pids = _same_user_process_pids(
         proc_root=proc_root,
@@ -465,9 +487,11 @@ def ready(
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     initializer: BackendInitializer = initialize_backend_defaults,
+    runtime_state_path: Path | None = runtime_session_state_path(),
     timeout: float = READY_TIMEOUT,
     poll_interval: float = READY_POLL_INTERVAL,
 ) -> None:
+    _invalidate_runtime_state(runtime_state_path)
     expected_start_time = _proc_start_time(main_pid, proc_root)
     deadline = monotonic() + timeout
     last_error = "SooperLooper n'a pas encore ouvert le port OSC attendu."
@@ -500,20 +524,41 @@ def ready(
             try:
                 snapshot = client.status()
                 _validate_snapshot(snapshot)
-                initializer(
+                controller = initializer(
                     client,
                     monotonic=monotonic,
                     sleep=sleep,
                     timeout=max(0.001, deadline - monotonic()),
+                    runtime_state_path=runtime_state_path,
                 )
+            except (
+                LooperControlError,
+                SooperLooperError,
+                GuardUnavailable,
+            ) as exc:
+                last_error = str(exc)
+            else:
+                if _proc_start_time(main_pid, proc_root) != expected_start_time:
+                    raise GuardUnavailable(
+                        f"Le PID principal {main_pid} a été recyclé pendant "
+                        "l'initialisation."
+                    )
                 if monotonic() > deadline:
                     raise GuardUnavailable(
                         "La confirmation OSC est arrivée après le délai de "
                         "démarrage."
                     )
+                if controller is not None:
+                    try:
+                        controller.persist_runtime_state(
+                            sooperlooper_pid=main_pid,
+                            sooperlooper_start_time=expected_start_time,
+                        )
+                    except LooperControlError as exc:
+                        raise GuardUnavailable(
+                            f"État runtime non publié : {exc}"
+                        ) from exc
                 return
-            except (SooperLooperError, GuardUnavailable) as exc:
-                last_error = str(exc)
         elif port_inodes:
             last_error = (
                 f"UDP {SOOPERLOOPER_PORT} appartient à un autre processus "

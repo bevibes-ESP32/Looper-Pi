@@ -85,6 +85,7 @@ class ServiceGuardTests(unittest.TestCase):
         self.temp_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_directory.cleanup)
         self.proc_root = Path(self.temp_directory.name)
+        self.runtime_state_path = self.proc_root / "looper-pi-session.json"
         (self.proc_root / "net").mkdir()
         (self.proc_root / "net" / "udp").write_text(
             "  sl  local_address rem_address st tx_queue rx_queue tr tm->when "
@@ -168,12 +169,36 @@ class ServiceGuardTests(unittest.TestCase):
                     if initializer is not None
                     else lambda *_args, **_kwargs: None
                 ),
+                runtime_state_path=self.proc_root / "looper-pi-session.json",
                 timeout=timeout,
             )
         return factory
 
     def test_preflight_accepts_no_process_and_free_port(self):
-        guard.preflight(proc_root=self.proc_root)
+        guard.preflight(
+            proc_root=self.proc_root,
+            runtime_state_path=self.runtime_state_path,
+        )
+
+    def test_preflight_invalidates_stale_runtime_state(self):
+        self.runtime_state_path.write_text(
+            '{"mode":"single","sync_enabled":false}\n',
+            encoding="utf-8",
+        )
+
+        guard.preflight(
+            proc_root=self.proc_root,
+            runtime_state_path=self.runtime_state_path,
+        )
+
+        self.assertFalse(self.runtime_state_path.exists())
+
+    def test_preflight_rejects_missing_runtime_directory(self):
+        with self.assertRaisesRegex(guard.GuardUnavailable, "XDG_RUNTIME_DIR"):
+            guard.preflight(
+                proc_root=self.proc_root,
+                runtime_state_path=None,
+            )
 
     def test_preflight_rejects_existing_sooperlooper(self):
         self._add_process(
@@ -183,7 +208,10 @@ class ServiceGuardTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(guard.GuardConflict, "instance.*existe"):
-            guard.preflight(proc_root=self.proc_root)
+            guard.preflight(
+                proc_root=self.proc_root,
+                runtime_state_path=self.runtime_state_path,
+            )
 
     def test_preflight_ignores_zombie_sooperlooper(self):
         self._add_process(
@@ -274,7 +302,10 @@ class ServiceGuardTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(guard.GuardConflict, "9951.*occup"):
-            guard.preflight(proc_root=self.proc_root)
+            guard.preflight(
+                proc_root=self.proc_root,
+                runtime_state_path=self.runtime_state_path,
+            )
 
     def test_preflight_rejects_ipv6_port_conflict(self):
         (self.proc_root / "net" / "udp6").write_text(
@@ -283,7 +314,10 @@ class ServiceGuardTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(guard.GuardConflict, "9951.*occup"):
-            guard.preflight(proc_root=self.proc_root)
+            guard.preflight(
+                proc_root=self.proc_root,
+                runtime_state_path=self.runtime_state_path,
+            )
 
     def test_preflight_timeout_is_internal_not_conflict(self):
         times = iter((0.0, 0.0, 3.0))
@@ -291,6 +325,7 @@ class ServiceGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(guard.GuardInternalError, "dépass"):
             guard.preflight(
                 proc_root=self.proc_root,
+                runtime_state_path=self.runtime_state_path,
                 monotonic=lambda: next(times),
                 timeout=2.0,
             )
@@ -375,6 +410,107 @@ class ServiceGuardTests(unittest.TestCase):
 
         initializer.assert_called_once()
 
+    def test_ready_invalidates_stale_runtime_state_before_initialization(self):
+        process_path = self._add_process(123)
+        self._add_socket_fd(process_path, 800)
+        (self.proc_root / "net" / "udp").write_text(
+            "header\n" + self._socket_line(9951, 800),
+            encoding="ascii",
+        )
+        state_path = self.proc_root / "looper-pi-session.json"
+        state_path.write_text('{"mode":"single"}\n', encoding="utf-8")
+
+        def initializer(*_args, **_kwargs):
+            self.assertFalse(state_path.exists())
+
+        self._run_ready(
+            123,
+            FakeClient(make_snapshot()),
+            initializer=initializer,
+        )
+
+        self.assertFalse(state_path.exists())
+
+    def test_ready_publishes_runtime_state_after_final_pid_check(self):
+        process_path = self._add_process(123, start_time=100)
+        self._add_socket_fd(process_path, 800)
+        (self.proc_root / "net" / "udp").write_text(
+            "header\n" + self._socket_line(9951, 800),
+            encoding="ascii",
+        )
+        controller = mock.Mock()
+        initializer = mock.Mock(return_value=controller)
+
+        self._run_ready(
+            123,
+            FakeClient(make_snapshot()),
+            initializer=initializer,
+        )
+
+        controller.persist_runtime_state.assert_called_once_with(
+            sooperlooper_pid=123,
+            sooperlooper_start_time=100,
+        )
+
+    def test_ready_does_not_publish_after_pid_recycle(self):
+        process_path = self._add_process(123, start_time=100)
+        self._add_socket_fd(process_path, 800)
+        (self.proc_root / "net" / "udp").write_text(
+            "header\n" + self._socket_line(9951, 800),
+            encoding="ascii",
+        )
+        controller = mock.Mock()
+        starts = iter((100, 100, 101))
+
+        with mock.patch.object(
+            guard,
+            "_proc_start_time",
+            side_effect=lambda *_args: next(starts),
+        ):
+            with self.assertRaisesRegex(guard.GuardUnavailable, "recyclé"):
+                self._run_ready(
+                    123,
+                    FakeClient(make_snapshot()),
+                    initializer=mock.Mock(return_value=controller),
+                )
+
+        controller.persist_runtime_state.assert_not_called()
+
+    def test_ready_does_not_publish_after_deadline(self):
+        process_path = self._add_process(123)
+        self._add_socket_fd(process_path, 800)
+        (self.proc_root / "net" / "udp").write_text(
+            "header\n" + self._socket_line(9951, 800),
+            encoding="ascii",
+        )
+        now = [0.0]
+        controller = mock.Mock()
+
+        def slow_initializer(*_args, **_kwargs):
+            now[0] = 0.2
+            return controller
+
+        with self.assertRaisesRegex(guard.GuardUnavailable, "délai"):
+            self._run_ready(
+                123,
+                FakeClient(make_snapshot()),
+                monotonic=lambda: now[0],
+                initializer=slow_initializer,
+                timeout=0.1,
+            )
+
+        controller.persist_runtime_state.assert_not_called()
+
+    def test_ready_requires_runtime_directory(self):
+        with self.assertRaisesRegex(guard.GuardUnavailable, "XDG_RUNTIME_DIR"):
+            guard.ready(
+                123,
+                proc_root=self.proc_root,
+                runtime_state_path=None,
+                initializer=lambda *_args, **_kwargs: None,
+                timeout=0.1,
+            )
+
     def test_initialize_backend_defaults_verifies_complete_snapshot(self):
         transport_status = {
             "state": "stopped",
@@ -432,8 +568,9 @@ class ServiceGuardTests(unittest.TestCase):
             transport_request=transport_request,
             sleep=mock.ANY,
             monotonic=mock.ANY,
+            runtime_state_path=None,
         )
-        controller.persist_runtime_state.assert_called_once_with()
+        controller.persist_runtime_state.assert_not_called()
         self.assertEqual(
             transport_request.call_args_list,
             [

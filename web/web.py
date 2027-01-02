@@ -54,6 +54,7 @@ from looper_controller import (
     LooperControlError,
     LooperController,
     read_runtime_session_state,
+    runtime_sooperlooper_matches,
     runtime_session_state_path,
 )
 from sooperlooper_client import SooperLooperClient, SooperLooperError
@@ -4458,6 +4459,7 @@ def page_token(page: str) -> str | None:
 def wait_for_backend_initialization(
     *,
     state_path: Path | None = None,
+    proc_root: Path = Path("/proc"),
     timeout: float = BACKEND_READY_TIMEOUT,
 ) -> None:
     path = state_path or runtime_session_state_path()
@@ -4469,7 +4471,15 @@ def wait_for_backend_initialization(
     last_error: Exception | None = None
     while True:
         try:
-            mode, sync_enabled = read_runtime_session_state(path)
+            mode, sync_enabled, pid, start_time = read_runtime_session_state(path)
+            if not runtime_sooperlooper_matches(
+                pid,
+                start_time,
+                proc_root=proc_root,
+            ):
+                raise WebConfigurationError(
+                    "Le fichier runtime ne correspond plus au backend actif."
+                )
             if mode == LOOPER_CONTROLLER._mode and (
                 sync_enabled == LOOPER_CONTROLLER._desired_sync_enabled
             ):

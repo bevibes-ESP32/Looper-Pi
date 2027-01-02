@@ -87,7 +87,7 @@ def runtime_session_state_path() -> Path | None:
 
 def read_runtime_session_state(
     path: Path,
-) -> tuple[str, bool]:
+) -> tuple[str, bool, int, int]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -98,11 +98,42 @@ def read_runtime_session_state(
         not isinstance(data, dict)
         or data.get("mode") not in MODES
         or type(data.get("sync_enabled")) is not bool
+        or type(data.get("sooperlooper_pid")) is not int
+        or data["sooperlooper_pid"] <= 0
+        or type(data.get("sooperlooper_start_time")) is not int
+        or data["sooperlooper_start_time"] < 0
     ):
         raise LooperControlError(
             f"État runtime Looper-Pi invalide dans {path}."
         )
-    return data["mode"], data["sync_enabled"]
+    return (
+        data["mode"],
+        data["sync_enabled"],
+        data["sooperlooper_pid"],
+        data["sooperlooper_start_time"],
+    )
+
+
+def runtime_sooperlooper_matches(
+    pid: int,
+    start_time: int,
+    *,
+    proc_root: Path = Path("/proc"),
+) -> bool:
+    try:
+        stat = (proc_root / str(pid) / "stat").read_text(encoding="ascii")
+    except (FileNotFoundError, ProcessLookupError, OSError):
+        return False
+    close_parenthesis = stat.rfind(")")
+    if close_parenthesis < 0:
+        return False
+    fields = stat[close_parenthesis + 2 :].split()
+    if len(fields) <= 19:
+        return False
+    try:
+        return fields[0] != "Z" and int(fields[19]) == start_time
+    except ValueError:
+        return False
 
 
 def pan_controls_to_position(pan_1: object, pan_2: object) -> float:
@@ -186,12 +217,17 @@ class LooperController:
         self._runtime_state_path = runtime_state_path
         initial_mode = MULTI
         initial_sync_enabled = True
+        self._runtime_sooperlooper_pid: int | None = None
+        self._runtime_sooperlooper_start_time: int | None = None
         self._runtime_state_error: str | None = None
         if runtime_state_path is not None and runtime_state_path.exists():
             try:
-                initial_mode, initial_sync_enabled = read_runtime_session_state(
-                    runtime_state_path
-                )
+                (
+                    initial_mode,
+                    initial_sync_enabled,
+                    self._runtime_sooperlooper_pid,
+                    self._runtime_sooperlooper_start_time,
+                ) = read_runtime_session_state(runtime_state_path)
             except LooperControlError as exc:
                 self._runtime_state_error = str(exc)
         self._mode = initial_mode
@@ -302,10 +338,38 @@ class LooperController:
             self._operation_active = [False] * 4
             return self._serialize_status(snapshot)
 
-    def persist_runtime_state(self) -> None:
+    def persist_runtime_state(
+        self,
+        *,
+        sooperlooper_pid: int | None = None,
+        sooperlooper_start_time: int | None = None,
+    ) -> None:
         path = self._runtime_state_path
         if path is None:
+            if sooperlooper_pid is not None or sooperlooper_start_time is not None:
+                raise LooperControlError(
+                    "XDG_RUNTIME_DIR est requis pour publier l’état backend."
+                )
             return
+        pid = (
+            sooperlooper_pid
+            if sooperlooper_pid is not None
+            else self._runtime_sooperlooper_pid
+        )
+        start_time = (
+            sooperlooper_start_time
+            if sooperlooper_start_time is not None
+            else self._runtime_sooperlooper_start_time
+        )
+        if (
+            type(pid) is not int
+            or pid <= 0
+            or type(start_time) is not int
+            or start_time < 0
+        ):
+            raise LooperControlError(
+                "L’identité SooperLooper du fichier runtime n’est pas disponible."
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
@@ -314,12 +378,16 @@ class LooperController:
                     {
                         "mode": self._mode,
                         "sync_enabled": self._desired_sync_enabled,
+                        "sooperlooper_pid": pid,
+                        "sooperlooper_start_time": start_time,
                     },
                     separators=(",", ":"),
                 ) + "\n",
                 encoding="utf-8",
             )
             os.replace(temporary, path)
+            self._runtime_sooperlooper_pid = pid
+            self._runtime_sooperlooper_start_time = start_time
         except OSError as exc:
             try:
                 temporary.unlink()
