@@ -2096,6 +2096,362 @@ class LooperControllerTests(unittest.TestCase):
             state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(state["sooperlooper_pid"], 456)
 
+    def test_two_controllers_serialize_musical_dispatches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            first_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            second_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            self.snapshot = make_snapshot(
+                make_loop(0, 4, loop_len=4.0),
+                make_loop(1, 4, loop_len=4.0),
+                *self.loops[2:],
+            )
+            first_validated = threading.Event()
+            second_validated = threading.Event()
+            first_hit = threading.Event()
+            second_hit = threading.Event()
+            release_first_hit = threading.Event()
+            first_done = threading.Event()
+            second_done = threading.Event()
+            events = []
+            errors = []
+            original_first_validate = (
+                first_controller._validate_runtime_state_generation
+            )
+            original_second_validate = (
+                second_controller._validate_runtime_state_generation
+            )
+            original_hit = self.client.hit
+
+            def first_validate(*args, **kwargs):
+                result = original_first_validate(*args, **kwargs)
+                events.append("first:validated")
+                first_validated.set()
+                return result
+
+            def second_validate(*args, **kwargs):
+                result = original_second_validate(*args, **kwargs)
+                events.append("second:validated")
+                second_validated.set()
+                return result
+
+            def hit(loop_index, command):
+                event = first_hit if loop_index == 0 else second_hit
+                events.append(f"{loop_index}:hit")
+                event.set()
+                if loop_index == 0 and not release_first_hit.wait(2):
+                    raise AssertionError("first dispatch release timed out")
+                return original_hit(loop_index, command)
+
+            def first_dispatch():
+                try:
+                    first_controller.dispatch(0, "secondary", "short")
+                    events.append("first:confirmed")
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    first_done.set()
+
+            def second_dispatch():
+                try:
+                    second_controller.dispatch(1, "secondary", "short")
+                    events.append("second:confirmed")
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    second_done.set()
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch.object(
+                    first_controller,
+                    "_validate_runtime_state_generation",
+                    side_effect=first_validate,
+                ),
+                mock.patch.object(
+                    second_controller,
+                    "_validate_runtime_state_generation",
+                    side_effect=second_validate,
+                ),
+                mock.patch.object(self.client, "hit", side_effect=hit),
+            ):
+                first_thread = threading.Thread(target=first_dispatch)
+                second_thread = threading.Thread(target=second_dispatch)
+                first_thread.start()
+                self.assertTrue(first_validated.wait(1))
+                self.assertTrue(first_hit.wait(1), errors)
+                second_thread.start()
+                self.assertFalse(second_validated.wait(0.05))
+                self.assertFalse(second_hit.is_set())
+                release_first_hit.set()
+                first_thread.join(2)
+                second_thread.join(2)
+
+            self.assertFalse(first_thread.is_alive())
+            self.assertFalse(second_thread.is_alive())
+            self.assertTrue(first_done.is_set())
+            self.assertTrue(second_done.is_set())
+            self.assertEqual(errors, [])
+            self.assertLess(
+                events.index("first:validated"),
+                events.index("0:hit"),
+            )
+            self.assertLess(events.index("0:hit"), events.index("first:confirmed"))
+            self.assertLess(
+                events.index("second:validated"),
+                events.index("1:hit"),
+            )
+            self.assertLess(
+                events.index("1:hit"),
+                events.index("second:confirmed"),
+            )
+
+    def test_osc_failure_releases_lock_for_second_controller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            failing_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            waiting_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            self.snapshot = make_snapshot(
+                make_loop(0, 4, loop_len=4.0),
+                *self.loops[1:],
+            )
+            first_validated = threading.Event()
+            first_hit = threading.Event()
+            release_failure = threading.Event()
+            first_failed = threading.Event()
+            second_validated = threading.Event()
+            second_controls = threading.Event()
+            second_done = threading.Event()
+            events = []
+            errors = []
+            original_validate = (
+                failing_controller._validate_runtime_state_generation
+            )
+            original_second_validate = (
+                waiting_controller._validate_runtime_state_generation
+            )
+            original_set_controls = self.client.set_controls
+
+            def first_validate(*args, **kwargs):
+                result = original_validate(*args, **kwargs)
+                events.append("first:validated")
+                first_validated.set()
+                return result
+
+            def second_validate(*args, **kwargs):
+                result = original_second_validate(*args, **kwargs)
+                events.append("second:validated")
+                second_validated.set()
+                return result
+
+            def fail_hit(_loop_index, _command):
+                events.append("first:hit")
+                first_hit.set()
+                if not release_failure.wait(2):
+                    raise AssertionError("OSC failure release timed out")
+                raise SooperLooperError("fake OSC failure")
+
+            def set_controls(loop_index, controls):
+                events.append("second:controls")
+                second_controls.set()
+                return original_set_controls(loop_index, controls)
+
+            def fail_dispatch():
+                try:
+                    failing_controller.dispatch(0, "secondary", "short")
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    events.append("first:failed")
+                    first_failed.set()
+
+            def change_volume():
+                try:
+                    waiting_controller.set_volume(1, 35)
+                    events.append("second:confirmed")
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    second_done.set()
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch.object(
+                    failing_controller,
+                    "_validate_runtime_state_generation",
+                    side_effect=first_validate,
+                ),
+                mock.patch.object(
+                    waiting_controller,
+                    "_validate_runtime_state_generation",
+                    side_effect=second_validate,
+                ),
+                mock.patch.object(self.client, "hit", side_effect=fail_hit),
+                mock.patch.object(
+                    self.client,
+                    "set_controls",
+                    side_effect=set_controls,
+                ),
+            ):
+                first_thread = threading.Thread(target=fail_dispatch)
+                second_thread = threading.Thread(target=change_volume)
+                first_thread.start()
+                self.assertTrue(first_validated.wait(1))
+                self.assertTrue(first_hit.wait(1), errors)
+                second_thread.start()
+                self.assertFalse(second_validated.wait(0.05))
+                self.assertFalse(second_controls.is_set())
+                release_failure.set()
+                first_thread.join(2)
+                second_thread.join(2)
+
+            self.assertFalse(first_thread.is_alive())
+            self.assertFalse(second_thread.is_alive())
+            self.assertTrue(first_failed.is_set())
+            self.assertTrue(second_done.is_set())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], SooperLooperError)
+            self.assertLess(
+                events.index("first:hit"),
+                events.index("second:controls"),
+            )
+            self.assertIn("second:confirmed", events)
+
+    def test_confirmation_timeout_releases_lock_for_second_controller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            timing_out_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            waiting_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            self.snapshot = make_snapshot(
+                make_loop(0, 4, loop_len=4.0),
+                make_loop(1, 4, loop_len=4.0),
+                *self.loops[2:],
+            )
+            first_controls = threading.Event()
+            second_validated = threading.Event()
+            second_controls = threading.Event()
+            first_done = threading.Event()
+            second_done = threading.Event()
+            errors = []
+            original_second_validate = (
+                waiting_controller._validate_runtime_state_generation
+            )
+            original_set_controls = self.client.set_controls
+
+            def set_controls(loop_index, controls):
+                if "wet" in controls:
+                    first_controls.set()
+                    return
+                second_controls.set()
+                return original_set_controls(loop_index, controls)
+
+            def second_validate(*args, **kwargs):
+                result = original_second_validate(*args, **kwargs)
+                second_validated.set()
+                return result
+
+            def change_volume_without_confirmation():
+                try:
+                    timing_out_controller.set_volume(0, 35)
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    first_done.set()
+
+            def change_pan():
+                try:
+                    waiting_controller.set_pan(1, 0.75)
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    second_done.set()
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch.object(
+                    waiting_controller,
+                    "_validate_runtime_state_generation",
+                    side_effect=second_validate,
+                ),
+                mock.patch.object(
+                    self.client,
+                    "set_controls",
+                    side_effect=set_controls,
+                ),
+            ):
+                first_thread = threading.Thread(
+                    target=change_volume_without_confirmation
+                )
+                second_thread = threading.Thread(target=change_pan)
+                first_thread.start()
+                self.assertTrue(first_controls.wait(1))
+                second_thread.start()
+                self.assertFalse(second_validated.wait(0.1))
+                self.assertFalse(second_controls.is_set())
+                first_thread.join(3)
+                second_thread.join(3)
+
+            self.assertFalse(first_thread.is_alive())
+            self.assertFalse(second_thread.is_alive())
+            self.assertTrue(first_done.is_set())
+            self.assertTrue(second_done.is_set())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], LooperControlError)
+            self.assertEqual(self.snapshot.loops[0].wet, 1.0)
+            self.assertAlmostEqual(self.snapshot.loops[1].pan_1, 0.5)
+            self.assertAlmostEqual(self.snapshot.loops[1].pan_2, 1.0)
+
     def test_generation_change_cannot_interleave_with_runtime_replace(self):
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "session.json"
