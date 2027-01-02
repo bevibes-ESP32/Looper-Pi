@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Protocol
 
 from audio_settings import REQUIRED_JACK_STEREO_PORTS
+from looper_controller import LooperControlError, LooperController
 from sooperlooper_client import (
     OSC_TIMEOUT,
     SOOPERLOOPER_HOST,
@@ -20,6 +21,8 @@ from sooperlooper_client import (
     SooperLooperClient,
     SooperLooperError,
 )
+from transport_client import TransportClientError, request_transport
+from transport_protocol import DEFAULT_METER, DEFAULT_TEMPO
 
 PREFLIGHT_TIMEOUT = 2.0
 JACK_READY_TIMEOUT = 5.0
@@ -53,8 +56,136 @@ class SooperLooperClientLike(Protocol):
     def status(self) -> SooperLooperStatusLike:
         """Return the read-only engine snapshot."""
 
+    def hit(self, loop_index: int, command: str) -> None:
+        """Apply a native loop command."""
+
+    def set_controls(
+        self,
+        loop_index: int,
+        controls: dict[str, float],
+    ) -> None:
+        """Set native loop controls."""
+
+    def apply_sync_configuration(
+        self,
+        snapshot: SooperLooperStatusLike,
+        eighth_per_cycle: int,
+        *,
+        enabled: bool = True,
+    ) -> bool:
+        """Apply the expected synchronization profile."""
+
 
 ClientFactory = Callable[..., SooperLooperClientLike]
+TransportRequest = Callable[..., dict[str, object]]
+BackendInitializer = Callable[..., None]
+
+
+def _validate_boot_transport(
+    status: dict[str, object],
+    *,
+    require_metronome: bool = True,
+) -> None:
+    if (
+        status.get("state") != "stopped"
+        or status.get("running") is not False
+        or type(status.get("frame")) is not int
+        or status["frame"] != 0
+        or status.get("tempo") != DEFAULT_TEMPO
+        or status.get("meter") != DEFAULT_METER
+    ):
+        raise GuardUnavailable(
+            "Le transport n'est pas confirmé au snapshot de boot demandé : "
+            f"{status!r}"
+        )
+    if require_metronome:
+        metronome = status.get("metronome")
+        if (
+            not isinstance(metronome, dict)
+            or metronome.get("enabled") is not False
+        ):
+            raise GuardUnavailable(
+                "Le métronome n'est pas confirmé désactivé au démarrage."
+            )
+
+
+def initialize_backend_defaults(
+    client: SooperLooperClientLike,
+    *,
+    transport_request: TransportRequest = request_transport,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    timeout: float = READY_TIMEOUT,
+) -> None:
+    try:
+        transport_request("prepare_play")
+        transport_request(
+            "set_settings",
+            tempo=DEFAULT_TEMPO,
+            meter=DEFAULT_METER,
+        )
+        transport = transport_request("status")
+        metronome = transport.get("metronome")
+        if not isinstance(metronome, dict):
+            raise GuardUnavailable(
+                "Le statut du métronome est absent pendant l'initialisation."
+            )
+        transport_request(
+            "set_metronome",
+            enabled=False,
+            sound=metronome["sound"],
+            volume=metronome["volume"],
+        )
+
+        controller = LooperController(
+            client=client,
+            transport_request=transport_request,
+            sleep=sleep,
+            monotonic=monotonic,
+        )
+        result = controller.reset_to_startup_defaults(timeout=timeout)
+        final_transport = transport_request("status")
+        _validate_boot_transport(final_transport)
+        if (
+            result.get("mode") != "multi"
+            or result.get("sync_enabled") is not True
+            or result.get("sync_state") != "on"
+        ):
+            raise GuardUnavailable(
+                "Le snapshot SooperLooper final n'est pas MULTI/SYNC ON."
+            )
+        tracks = result.get("tracks")
+        if not isinstance(tracks, list) or len(tracks) != EXPECTED_LOOP_COUNT:
+            raise GuardUnavailable(
+                "Le snapshot final ne contient pas exactement quatre pistes."
+            )
+        if any(
+            track.get("state") not in {0, 20}
+            or track.get("loop_len") != 0.0
+            or track.get("loop_pos") != 0.0
+            or track.get("volume_percent") != 100.0
+            or track.get("pan_position") != 0.5
+            for track in tracks
+            if isinstance(track, dict)
+        ) or any(not isinstance(track, dict) for track in tracks):
+            raise GuardUnavailable(
+                "Les pistes ne sont pas confirmées vides avec volume/pan de boot."
+            )
+        controller.persist_runtime_state()
+    except GuardUnavailable:
+        raise
+    except (
+        LooperControlError,
+        SooperLooperError,
+        TransportClientError,
+        KeyError,
+        OSError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise GuardUnavailable(
+            f"L'initialisation CONFIG du backend a échoué : {exc}"
+        ) from exc
 
 
 def _read_proc_stat_fields(pid: int, proc_root: Path = PROC_ROOT) -> list[str]:
@@ -333,6 +464,7 @@ def ready(
     client_factory: ClientFactory = SooperLooperClient,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    initializer: BackendInitializer = initialize_backend_defaults,
     timeout: float = READY_TIMEOUT,
     poll_interval: float = READY_POLL_INTERVAL,
 ) -> None:
@@ -368,6 +500,12 @@ def ready(
             try:
                 snapshot = client.status()
                 _validate_snapshot(snapshot)
+                initializer(
+                    client,
+                    monotonic=monotonic,
+                    sleep=sleep,
+                    timeout=max(0.001, deadline - monotonic()),
+                )
                 if monotonic() > deadline:
                     raise GuardUnavailable(
                         "La confirmation OSC est arrivée après le délai de "

@@ -1,3 +1,4 @@
+import json
 import queue
 import socket
 import sys
@@ -1474,6 +1475,31 @@ class LooperControllerTests(unittest.TestCase):
         self.assertEqual(controller._mode, "multi")
         self.assertTrue(controller._desired_sync_enabled)
         self.assertTrue(controller._sync_reconciliation_pending)
+
+    def test_runtime_session_state_restores_mode_and_sync_after_web_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+
+            controller.set_mode("single")
+            controller.set_sync_enabled(False)
+
+            restored = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+
+            self.assertEqual(restored._mode, "single")
+            self.assertFalse(restored._desired_sync_enabled)
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8")),
+                {"mode": "single", "sync_enabled": False},
+            )
 
     def test_reset_to_startup_defaults_clears_and_reconciles_all_loops(self):
         controller = self.make_controller([transport_status("rolling")])

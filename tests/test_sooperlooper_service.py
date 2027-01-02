@@ -147,6 +147,7 @@ class ServiceGuardTests(unittest.TestCase):
         monotonic=None,
         sleep=None,
         timeout=0.1,
+        initializer=None,
     ):
         factory = mock.Mock(return_value=client)
         with mock.patch.object(
@@ -162,6 +163,11 @@ class ServiceGuardTests(unittest.TestCase):
                 client_factory=factory,
                 monotonic=monotonic or (lambda: 0.0),
                 sleep=sleep or (lambda _duration: None),
+                initializer=(
+                    initializer
+                    if initializer is not None
+                    else lambda *_args, **_kwargs: None
+                ),
                 timeout=timeout,
             )
         return factory
@@ -351,6 +357,153 @@ class ServiceGuardTests(unittest.TestCase):
         )
         self.assertEqual(client.status_calls, 1)
         self.assertEqual(client.writes, [])
+
+    def test_ready_runs_backend_initializer_before_success(self):
+        process_path = self._add_process(123)
+        self._add_socket_fd(process_path, 800)
+        (self.proc_root / "net" / "udp").write_text(
+            "header\n" + self._socket_line(9951, 800),
+            encoding="ascii",
+        )
+        initializer = mock.Mock()
+
+        self._run_ready(
+            123,
+            FakeClient(make_snapshot()),
+            initializer=initializer,
+        )
+
+        initializer.assert_called_once()
+
+    def test_initialize_backend_defaults_verifies_complete_snapshot(self):
+        transport_status = {
+            "state": "stopped",
+            "running": False,
+            "frame": 0,
+            "tempo": 120.0,
+            "meter": "4/4",
+            "metronome": {
+                "sound": "Ableton",
+                "volume": 37,
+                "enabled": False,
+            },
+        }
+        transport_request = mock.Mock(
+            side_effect=[
+                {"ok": True},
+                {"ok": True},
+                transport_status,
+                {"ok": True},
+                transport_status,
+            ]
+        )
+        reset_result = {
+            "mode": "multi",
+            "sync_enabled": True,
+            "sync_state": "on",
+            "tracks": [
+                {
+                    "state": 0,
+                    "loop_len": 0.0,
+                    "loop_pos": 0.0,
+                    "volume_percent": 100.0,
+                    "pan_position": 0.5,
+                }
+                for _ in range(4)
+            ],
+        }
+        controller = mock.Mock()
+        controller.reset_to_startup_defaults.return_value = reset_result
+        client = FakeClient(make_snapshot())
+
+        with mock.patch.object(
+            guard,
+            "LooperController",
+            return_value=controller,
+        ) as controller_class:
+            guard.initialize_backend_defaults(
+                client,
+                transport_request=transport_request,
+                monotonic=lambda: 0.0,
+            )
+
+        controller_class.assert_called_once_with(
+            client=client,
+            transport_request=transport_request,
+            sleep=mock.ANY,
+            monotonic=mock.ANY,
+        )
+        controller.persist_runtime_state.assert_called_once_with()
+        self.assertEqual(
+            transport_request.call_args_list,
+            [
+                mock.call("prepare_play"),
+                mock.call("set_settings", tempo=120.0, meter="4/4"),
+                mock.call("status"),
+                mock.call(
+                    "set_metronome",
+                    enabled=False,
+                    sound="Ableton",
+                    volume=37,
+                ),
+                mock.call("status"),
+            ],
+        )
+
+    def test_initialize_backend_defaults_refuses_unconfirmed_transport(self):
+        invalid_transport = {
+            "state": "rolling",
+            "running": True,
+            "frame": 128,
+            "tempo": 120.0,
+            "meter": "4/4",
+            "metronome": {
+                "sound": "Ableton",
+                "volume": 37,
+                "enabled": False,
+            },
+        }
+        transport_request = mock.Mock(
+            side_effect=[
+                {"ok": True},
+                {"ok": True},
+                invalid_transport,
+                {"ok": True},
+                invalid_transport,
+            ]
+        )
+        controller = mock.Mock()
+        controller.reset_to_startup_defaults.return_value = {
+            "mode": "multi",
+            "sync_enabled": True,
+            "sync_state": "on",
+            "tracks": [
+                {
+                    "state": 0,
+                    "loop_len": 0.0,
+                    "loop_pos": 0.0,
+                    "volume_percent": 100.0,
+                    "pan_position": 0.5,
+                }
+                for _ in range(4)
+            ],
+        }
+
+        with mock.patch.object(
+            guard,
+            "LooperController",
+            return_value=controller,
+        ):
+            with self.assertRaisesRegex(
+                guard.GuardUnavailable,
+                "transport.*boot",
+            ):
+                guard.initialize_backend_defaults(
+                    FakeClient(make_snapshot()),
+                    transport_request=transport_request,
+                )
+
+        controller.persist_runtime_state.assert_not_called()
 
     def test_proc_start_time_reports_disappeared_process_as_unavailable(self):
         self._add_process(123)
@@ -561,6 +714,17 @@ class ServiceGuardTests(unittest.TestCase):
         self.assertNotIn("RestartPreventExitStatus=", unit)
         self.assertNotIn("Requires=", unit)
         self.assertNotIn("PartOf=", unit)
+
+    def test_installer_wires_backend_service_runtime(self):
+        installer = (ROOT / "install-looper.sh").read_text(encoding="utf-8")
+
+        self.assertIn("sooperlooper_service_guard.py", installer)
+        self.assertIn("looper_controller.py", installer)
+        self.assertIn("looper-pi-sooperlooper.service", installer)
+        self.assertIn(
+            "systemctl --user enable looper-pi-sooperlooper.service",
+            installer,
+        )
 
     def test_guard_deadlines_match_the_startup_budget(self):
         self.assertEqual(guard.PREFLIGHT_TIMEOUT, 2.0)

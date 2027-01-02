@@ -28,51 +28,65 @@ from looper_controller import jack_bar_eighths
 
 
 class TransportProtocolTests(unittest.TestCase):
-    def test_startup_defaults_apply_once_per_boot_runtime(self):
+    def test_web_waits_for_backend_runtime_without_initializing(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
-            marker = Path(temporary_directory) / "startup-applied"
-            transport_status = {
-                "metronome": {
-                    "sound": "Cubase",
-                    "volume": 37,
-                }
-            }
+            state_path = Path(temporary_directory) / "runtime.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true}\n',
+                encoding="utf-8",
+            )
             with (
+                mock.patch.object(web, "request_transport") as request,
                 mock.patch.object(
-                    web,
-                    "request_transport",
-                    side_effect=[
-                        {"ok": True},
-                        {"ok": True},
-                        transport_status,
-                        {"ok": True},
-                    ],
-                ) as request,
+                    web.LOOPER_CONTROLLER,
+                    "_mode",
+                    "multi",
+                ),
+                mock.patch.object(
+                    web.LOOPER_CONTROLLER,
+                    "_desired_sync_enabled",
+                    True,
+                ),
                 mock.patch.object(
                     web.LOOPER_CONTROLLER,
                     "reset_to_startup_defaults",
-                    return_value={"ok": True},
                 ) as reset,
             ):
-                web.apply_startup_defaults(marker_path=marker)
-                web.apply_startup_defaults(marker_path=marker)
+                web.wait_for_backend_initialization(
+                    state_path=state_path,
+                    timeout=0.01,
+                )
 
-            self.assertTrue(marker.exists())
-            self.assertEqual(
-                request.call_args_list,
-                [
-                    mock.call("prepare_play"),
-                    mock.call("set_settings", tempo=120.0, meter="4/4"),
-                    mock.call("status"),
-                    mock.call(
-                        "set_metronome",
-                        enabled=False,
-                        sound="Cubase",
-                        volume=37,
-                    ),
-                ],
+            request.assert_not_called()
+            reset.assert_not_called()
+
+    def test_web_does_not_open_if_backend_runtime_state_is_not_loaded(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_path = Path(temporary_directory) / "runtime.json"
+            state_path.write_text(
+                '{"mode":"single","sync_enabled":false}\n',
+                encoding="utf-8",
             )
-            reset.assert_called_once_with()
+            with (
+                mock.patch.object(
+                    web.LOOPER_CONTROLLER,
+                    "_mode",
+                    "multi",
+                ),
+                mock.patch.object(
+                    web.LOOPER_CONTROLLER,
+                    "_desired_sync_enabled",
+                    True,
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    web.WebConfigurationError,
+                    "n'a pas chargé",
+                ):
+                    web.wait_for_backend_initialization(
+                        state_path=state_path,
+                        timeout=0.001,
+                    )
 
     def test_tempo_and_meter_validation_rejects_out_of_range_values(self):
         self.assertEqual(transport_protocol.validate_tempo("120.5"), 120.5)
@@ -475,6 +489,7 @@ class TransportProtocolTests(unittest.TestCase):
 
         result = coordinator.status()
 
+        self.assertEqual(result["frame"], position.frame)
         self.assertEqual(result["bar"], 2)
         self.assertEqual(result["subdivisions"], 8)
         self.assertEqual(result["beat_type"], position.beat_type)

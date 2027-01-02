@@ -3,15 +3,20 @@ set -Eeuo pipefail
 
 readonly SOURCE_BASE="https://deb.debian.org/debian/pool/main/s/sooperlooper"
 readonly SOURCE_BRANCH="${LOOPER_PI_SOURCE_BRANCH:-transport-baseline}"
+readonly RUNTIME_SOURCE_BASE="https://raw.githubusercontent.com/bevibes-ESP32/Looper-Pi/${SOURCE_BRANCH}"
 readonly SOOPERLOOPER_VERSION="1.7.8~dfsg0-2"
 readonly SOURCE_VERSION="1.7.8~dfsg0"
 readonly ORIG_SHA256="939697795b9c635d63700ef9631f7028f2a00d7b5d1a791162d6c03b1b8bb15e"
 readonly DEBIAN_SHA256="0a4b74f62b8e98bb138c17fbe877aec1931fba695381bd3d9bcac29c65538471"
 BUILD_DIR=""
+RUNTIME_DIR=""
 
 cleanup() {
     if [[ -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
         rm -rf -- "$BUILD_DIR"
+    fi
+    if [[ -n "$RUNTIME_DIR" && -d "$RUNTIME_DIR" ]]; then
+        rm -rf -- "$RUNTIME_DIR"
     fi
 }
 trap cleanup EXIT
@@ -131,8 +136,65 @@ install_from_source() {
     as_root apt-get install -y "$package_file"
 }
 
+install_service_runtime() {
+    local user="$1"
+    local user_home="$2"
+    local app_dir="$user_home/.local/share/looper-pi/audio"
+    local unit_dir="$user_home/.config/systemd/user"
+    local file
+    local files=(
+        "sooperlooper_service_guard.py"
+        "sooperlooper_client.py"
+        "looper_controller.py"
+    )
+
+    [[ -s "$app_dir/audio_settings.py" ]] ||
+        fail "Run install-audio.sh before installing the SooperLooper service."
+    [[ -s "$app_dir/transport_client.py" &&
+       -s "$app_dir/transport_protocol.py" ]] ||
+        fail "Run install-transport.sh before installing the SooperLooper service."
+
+    RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/looper-pi-sooperlooper-runtime.XXXXXX")"
+    for file in "${files[@]}"; do
+        download "${RUNTIME_SOURCE_BASE}/audio/${file}" "$RUNTIME_DIR/$file"
+        [[ -s "$RUNTIME_DIR/$file" ]] ||
+            fail "Downloaded $file is empty."
+    done
+    download \
+        "${RUNTIME_SOURCE_BASE}/systemd/looper-pi-sooperlooper.service" \
+        "$RUNTIME_DIR/looper-pi-sooperlooper.service"
+    [[ -s "$RUNTIME_DIR/looper-pi-sooperlooper.service" ]] ||
+        fail "Downloaded SooperLooper service unit is empty."
+    python3 -m py_compile \
+        "$RUNTIME_DIR/sooperlooper_service_guard.py" \
+        "$RUNTIME_DIR/sooperlooper_client.py" \
+        "$RUNTIME_DIR/looper_controller.py" ||
+        fail "Downloaded SooperLooper runtime did not pass syntax validation."
+
+    install -d -m 0755 "$app_dir" "$unit_dir"
+    install -m 0644 \
+        "$RUNTIME_DIR/sooperlooper_service_guard.py" \
+        "$app_dir/sooperlooper_service_guard.py"
+    install -m 0644 \
+        "$RUNTIME_DIR/sooperlooper_client.py" \
+        "$app_dir/sooperlooper_client.py"
+    install -m 0644 \
+        "$RUNTIME_DIR/looper_controller.py" \
+        "$app_dir/looper_controller.py"
+    install -m 0644 \
+        "$RUNTIME_DIR/looper-pi-sooperlooper.service" \
+        "$unit_dir/looper-pi-sooperlooper.service"
+    systemctl --user daemon-reload
+    systemctl --user enable looper-pi-sooperlooper.service
+    if systemctl --user is-active --quiet looper-pi-audio.service; then
+        systemctl --user restart looper-pi-sooperlooper.service
+    fi
+    printf 'Installed and enabled the SooperLooper backend service for %s.\n' "$user"
+}
+
 main() {
     local candidate
+    local user
 
     [[ "$EUID" -ne 0 ]] || fail "Run this installer as the regular Raspberry Pi user, without sudo."
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required."
@@ -157,6 +219,8 @@ main() {
     command -v sooperlooper >/dev/null 2>&1 ||
         fail "SooperLooper installation finished, but its executable is not available."
     printf 'SooperLooper is available at %s.\n' "$(command -v sooperlooper)"
+    user="$(id -un)"
+    install_service_runtime "$user" "$HOME"
 }
 
 main "$@"

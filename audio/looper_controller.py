@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import threading
 import time
 from contextlib import AbstractContextManager
@@ -76,6 +78,33 @@ def pan_position_to_controls(position: object) -> tuple[float, float]:
     return max(0.0, 2.0 * value - 1.0), min(1.0, 2.0 * value)
 
 
+def runtime_session_state_path() -> Path | None:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
+        return None
+    return Path(runtime_dir) / "looper-pi-session.json"
+
+
+def read_runtime_session_state(
+    path: Path,
+) -> tuple[str, bool]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise LooperControlError(
+            f"Impossible de lire l’état runtime Looper-Pi {path}: {exc}"
+        ) from exc
+    if (
+        not isinstance(data, dict)
+        or data.get("mode") not in MODES
+        or type(data.get("sync_enabled")) is not bool
+    ):
+        raise LooperControlError(
+            f"État runtime Looper-Pi invalide dans {path}."
+        )
+    return data["mode"], data["sync_enabled"]
+
+
 def pan_controls_to_position(pan_1: object, pan_2: object) -> float:
     values = (pan_1, pan_2)
     if any(
@@ -146,6 +175,7 @@ class LooperController:
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         sync_preferences_path: Path | None = None,
+        runtime_state_path: Path | None = runtime_session_state_path(),
     ) -> None:
         self.client = client or SooperLooperClient()
         self.transport_request = transport_request or request_transport
@@ -153,14 +183,25 @@ class LooperController:
         self.sleep = sleep
         self.monotonic = monotonic
         self._lock = threading.RLock()
-        self._mode = MULTI
+        self._runtime_state_path = runtime_state_path
+        initial_mode = MULTI
+        initial_sync_enabled = True
+        self._runtime_state_error: str | None = None
+        if runtime_state_path is not None and runtime_state_path.exists():
+            try:
+                initial_mode, initial_sync_enabled = read_runtime_session_state(
+                    runtime_state_path
+                )
+            except LooperControlError as exc:
+                self._runtime_state_error = str(exc)
+        self._mode = initial_mode
         self._initialized = False
         self._next_history = ["undo"] * 4
         self._operation_active = [False] * 4
         self._reservations: dict[int, tuple[int, float, bool]] = {}
         self._last_dispatch_at: dict[int, float] = {}
         self._last_clear_at: dict[int, float] = {}
-        self._desired_sync_enabled = True
+        self._desired_sync_enabled = initial_sync_enabled
         self._sync_persistence_error = None
         self._sync_reconciliation_pending = True
         self._sync_operation_error: str | None = None
@@ -181,12 +222,16 @@ class LooperController:
                 self._sync_reconciliation_pending = True
             raise
 
-    def reset_to_startup_defaults(self) -> dict[str, object]:
+    def reset_to_startup_defaults(
+        self,
+        *,
+        timeout: float = RECONCILE_TIMEOUT,
+    ) -> dict[str, object]:
         with self._lock:
+            deadline = self.monotonic() + timeout
             for loop_index in range(4):
                 self.client.hit(loop_index, "undo_all")
 
-            deadline = self.monotonic() + RECONCILE_TIMEOUT
             snapshot = self._read_valid_snapshot()
             while any(
                 loop.state not in {0, 20}
@@ -222,7 +267,6 @@ class LooperController:
             for loop_index in range(4):
                 self.client.set_controls(loop_index, per_loop_defaults)
 
-            deadline = self.monotonic() + RECONCILE_TIMEOUT
             while True:
                 snapshot = self._read_valid_snapshot()
                 valid = self.confirmed_sync_state(snapshot) == "on"
@@ -258,6 +302,33 @@ class LooperController:
             self._operation_active = [False] * 4
             return self._serialize_status(snapshot)
 
+    def persist_runtime_state(self) -> None:
+        path = self._runtime_state_path
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            temporary.write_text(
+                json.dumps(
+                    {
+                        "mode": self._mode,
+                        "sync_enabled": self._desired_sync_enabled,
+                    },
+                    separators=(",", ":"),
+                ) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, path)
+        except OSError as exc:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+            raise LooperControlError(
+                f"Impossible d’enregistrer l’état runtime Looper-Pi : {exc}"
+            ) from exc
+
     def set_mode(self, mode: str) -> dict[str, object]:
         if mode not in MODES:
             raise ValueError("Le mode doit être SINGLE ou MULTI.")
@@ -271,7 +342,9 @@ class LooperController:
                 self._initialized = True
                 self._reconcile_reservations(snapshot)
                 self._reconcile_history(snapshot)
-                return self._serialize_status(snapshot)
+                result = self._serialize_status(snapshot)
+                self.persist_runtime_state()
+                return result
 
             snapshot = self._prepare_snapshot()
             self._reconcile_reservations(snapshot)
@@ -280,7 +353,9 @@ class LooperController:
                 self._ensure_single_mode_available(snapshot, requested_loop=None)
                 snapshot = self._reconcile_single_audibility(snapshot)
             self._mode = mode
-            return self._serialize_status(snapshot)
+            result = self._serialize_status(snapshot)
+            self.persist_runtime_state()
+            return result
 
     def set_sync_enabled(self, enabled: object) -> dict[str, object]:
         if type(enabled) is not bool:
@@ -321,7 +396,9 @@ class LooperController:
                 self._sync_persistence_error = None
                 self._reconcile_reservations(snapshot)
                 self._reconcile_history(snapshot)
-                return self._serialize_status(snapshot)
+                result = self._serialize_status(snapshot)
+                self.persist_runtime_state()
+                return result
         finally:
             self._sync_change_lock.release()
 

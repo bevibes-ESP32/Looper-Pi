@@ -81,8 +81,9 @@ les callbacks OSC du moteur, de `slconsole` et de l'interface graphique à
 `127.0.0.1:9951`, vérifie sa version et ses quatre pistes, puis lit ses états
 OSC avant d'envoyer une commande. Si le moteur est absent ou incompatible, les
 boutons sont désactivés et l'erreur est affichée. `install-looper.sh` installe
-le binaire mais ne lance ni ne gère son cycle de vie; aucun service SooperLooper
-n'est ajouté ou redémarré par cette intégration.
+le binaire, le garde-fou SooperLooper et son service utilisateur. Ce service
+est démarré avec JACK, initialise le backend puis signale son état runtime au
+service Web.
 Chaque piste expose aussi son niveau de crête natif `out_peak_meter` par
 `register_auto_update` (intervalle demandé : 100 ms). Le client OSC conserve
 seulement la dernière valeur; la réponse `/looper/status` existante la regroupe
@@ -106,13 +107,14 @@ temporelle SooperLooper en modes SINGLE et MULTI : source JACK, `sync` et
 réécrits que lorsqu'une lecture OSC préalable montre un écart; la configuration
 est ensuite relue et doit être confirmée avant la commande.
 
-Au premier démarrage Web de chaque boot, Looper-Pi vide les quatre pistes,
-choisit MULTI et applique SYNC ON avec Quantize Cycle, Relative Sync/Round OFF,
-latences autoset, volume 100 % et pan centre. Un marqueur dans
-`XDG_RUNTIME_DIR` évite de répéter cette initialisation lors d'un simple
-redémarrage du service Web pendant le même boot. Le bouton SYNC bascule encore
-globalement les quatre pistes pendant la session, mais son choix n'est plus
-conservé entre redémarrages. Il n'envoie aucune commande au transport JACK.
+Le `ExecStartPost` du service SooperLooper vide les quatre pistes, choisit
+MULTI et applique SYNC ON avec Quantize Cycle, Relative Sync/Round OFF,
+latences autoset, volume 100 % et pan centre. Après confirmation complète, il
+écrit l'état runtime de la session dans `XDG_RUNTIME_DIR`. Le service Web attend
+ce fichier avant d'ouvrir son serveur ; il n'initialise aucun réglage. Le bouton
+SYNC bascule encore globalement les quatre pistes pendant la session, mais son
+choix n'est plus conservé entre boots. Un redémarrage du Web conserve le mode et
+SYNC actifs via l'état runtime. Il n'envoie aucune commande au transport JACK.
 
 Sur chaque piste, l'appui court du bouton principal sélectionne `record`,
 `overdub` ou `mute_off` d'après l'état OSC; son appui long alterne les requêtes

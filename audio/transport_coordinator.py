@@ -595,6 +595,7 @@ class TransportCoordinator:
             xrun_callback_error,
         ) = self._xrun_snapshot()
         result: dict[str, object] = {
+            "frame": int(position["frame"]),
             "state": state_name,
             "running": state
             in (

@@ -7,7 +7,6 @@ import html
 import http.cookies
 import json
 import math
-import os
 import re
 import secrets
 import signal
@@ -15,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TypedDict
@@ -43,8 +42,6 @@ from audio_settings import (
 from run_audio import jack_connections
 from transport_client import TransportClientError, request_transport
 from transport_protocol import (
-    DEFAULT_METER,
-    DEFAULT_TEMPO,
     SUPPORTED_METERS,
     TransportValidationError,
     validate_meter,
@@ -56,6 +53,8 @@ from looper_controller import (
     LooperActionConflict,
     LooperControlError,
     LooperController,
+    read_runtime_session_state,
+    runtime_session_state_path,
 )
 from sooperlooper_client import SooperLooperClient, SooperLooperError
 from ui import render_app_shell, tabler_icon
@@ -66,8 +65,8 @@ JACK_READY_TIMEOUT = 15.0
 JACK_READY_POLL_INTERVAL = 0.25
 SAMPLE_RATE_CACHE_TTL = 300.0
 AUDIO_APPLY_DEBOUNCE_SECONDS = 0.5
-STARTUP_DEFAULTS_TIMEOUT = 15.0
-STARTUP_DEFAULTS_POLL_INTERVAL = 0.25
+BACKEND_READY_TIMEOUT = 15.0
+BACKEND_READY_POLL_INTERVAL = 0.25
 AUDIO_OPERATION_LOCK = threading.RLock()
 LOOPER_CONTROLLER = LooperController(
     client=SooperLooperClient(enable_peak_meter_updates=True),
@@ -4456,79 +4455,45 @@ def page_token(page: str) -> str | None:
     return match.group(1) if match else None
 
 
-def startup_defaults_marker() -> Path:
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime_dir:
-        raise WebConfigurationError(
-            "XDG_RUNTIME_DIR n'est pas défini pour l'initialisation au boot."
-        )
-    return Path(runtime_dir) / "looper-pi-startup-defaults-applied"
-
-
-def apply_startup_defaults(
+def wait_for_backend_initialization(
     *,
-    marker_path: Path | None = None,
-    timeout: float = STARTUP_DEFAULTS_TIMEOUT,
-    monotonic: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
+    state_path: Path | None = None,
+    timeout: float = BACKEND_READY_TIMEOUT,
 ) -> None:
-    marker = marker_path or startup_defaults_marker()
-    if marker.exists():
-        return
-
-    clock = monotonic
-    pause = sleep
-    deadline = clock() + timeout
+    path = state_path or runtime_session_state_path()
+    if path is None:
+        raise WebConfigurationError(
+            "XDG_RUNTIME_DIR n'est pas défini pour attendre le backend."
+        )
+    deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while True:
         try:
-            request_transport("prepare_play")
-            request_transport(
-                "set_settings",
-                tempo=DEFAULT_TEMPO,
-                meter=DEFAULT_METER,
+            mode, sync_enabled = read_runtime_session_state(path)
+            if mode == LOOPER_CONTROLLER._mode and (
+                sync_enabled == LOOPER_CONTROLLER._desired_sync_enabled
+            ):
+                return
+            raise WebConfigurationError(
+                "Le contrôleur Web n'a pas chargé l'état runtime du backend."
             )
-            transport = request_transport("status")
-            metronome = transport["metronome"]
-            if not isinstance(metronome, dict):
-                raise WebConfigurationError(
-                    "Le statut du métronome est absent pendant l'initialisation."
-                )
-            request_transport(
-                "set_metronome",
-                enabled=False,
-                sound=metronome["sound"],
-                volume=metronome["volume"],
-            )
-            LOOPER_CONTROLLER.reset_to_startup_defaults()
-            marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            marker.write_text("applied\n", encoding="ascii")
-            return
-        except (
-            LooperControlError,
-            SooperLooperError,
-            TransportClientError,
-            WebConfigurationError,
-            OSError,
-            TypeError,
-            ValueError,
-        ) as exc:
+        except (LooperControlError, WebConfigurationError) as exc:
             last_error = exc
-        remaining = deadline - clock()
+        remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             raise WebConfigurationError(
-                "Les valeurs de démarrage Looper-Pi n’ont pas pu être "
-                f"confirmées dans les {timeout:g} secondes : {last_error}"
+                "Le backend Looper-Pi n'est pas initialisé dans les "
+                f"{timeout:g} secondes : {last_error}"
             ) from last_error
-        pause(min(STARTUP_DEFAULTS_POLL_INTERVAL, remaining))
+        time.sleep(min(BACKEND_READY_POLL_INTERVAL, remaining))
 
 
 def main() -> int:
     try:
-        apply_startup_defaults()
+        wait_for_backend_initialization()
     except WebConfigurationError as exc:
         print(
-            f"Looper Pi startup defaults failed: {exc}",
+            f"Looper Pi backend readiness failed: {exc}",
             file=sys.stderr,
             flush=True,
         )
