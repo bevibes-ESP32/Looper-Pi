@@ -584,26 +584,34 @@ class LooperController:
                     self._ensure_transport_rolling("start")
                     self._wait_for_recording_confirmation(loop_index)
                 except (LooperControlError, SooperLooperError) as exc:
-                    rollback_error: Exception | None = None
-                    try:
-                        self._cancel_prearmed_record(
+                    recovered = (
+                        command == "record_exclusive"
+                        and transport_start_attempted
+                        and self._recover_prearmed_exclusive_after_start_error(
                             loop_index,
-                            stop_transport=transport_start_attempted,
                         )
-                    except (
-                        LooperControlError,
-                        SooperLooperError,
-                    ) as cancellation_exc:
-                        rollback_error = cancellation_exc
-                    detail = (
-                        f" Échec de l’annulation : {rollback_error}"
-                        if rollback_error is not None
-                        else " L’armement REC a été annulé."
                     )
-                    raise LooperControlError(
-                        f"Le premier REC synchronisé n’a pas pu démarrer : "
-                        f"{exc}.{detail}"
-                    ) from exc
+                    if not recovered:
+                        rollback_error: Exception | None = None
+                        try:
+                            self._cancel_prearmed_record(
+                                loop_index,
+                                stop_transport=transport_start_attempted,
+                            )
+                        except (
+                            LooperControlError,
+                            SooperLooperError,
+                        ) as cancellation_exc:
+                            rollback_error = cancellation_exc
+                        detail = (
+                            f" Échec de l’annulation : {rollback_error}"
+                            if rollback_error is not None
+                            else " L’armement REC a été annulé."
+                        )
+                        raise LooperControlError(
+                            f"Le premier REC synchronisé n’a pas pu démarrer : "
+                            f"{exc}.{detail}"
+                        ) from exc
 
             if reserve_target is not None:
                 self._reservations[loop_index] = (
@@ -1432,6 +1440,43 @@ class LooperController:
                     "SooperLooper n’a pas confirmé le passage REC en Recording."
                 )
             self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+    def _recover_prearmed_exclusive_after_start_error(
+        self,
+        loop_index: int,
+    ) -> bool:
+        try:
+            transport = self._transport_status()
+            self._validate_transport_status(transport)
+        except LooperControlError as exc:
+            raise LooperControlError(
+                "L’état JACK est inconnu après l’échec de réponse start; "
+                "aucun rollback destructif n’a été tenté."
+            ) from exc
+
+        if (
+            transport["state"] == "stopped"
+            and transport["running"] is False
+        ):
+            return False
+        if (
+            transport["state"] != "rolling"
+            or transport["running"] is not True
+        ):
+            raise LooperControlError(
+                "L’état JACK est transitoire après l’échec de réponse start; "
+                "aucun rollback destructif n’a été tenté."
+            )
+
+        try:
+            self._wait_for_recording_confirmation(loop_index)
+        except (LooperControlError, SooperLooperError) as exc:
+            raise LooperControlError(
+                "JACK tourne après l’échec de réponse start, mais le REC de la "
+                "piste cible n’a pas été confirmé; contenu conservé et état "
+                "signalé."
+            ) from exc
+        return True
 
     def _cancel_prearmed_record(
         self,

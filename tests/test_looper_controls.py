@@ -3255,6 +3255,7 @@ class LooperControllerTests(unittest.TestCase):
                 transport_status("stopped"),
                 transport_status("stopped"),
                 transport_status("stopped"),
+                transport_status("stopped"),
             ]
         )
 
@@ -3276,6 +3277,96 @@ class LooperControllerTests(unittest.TestCase):
         self.assertEqual(self.snapshot.loops[2].loop_len, 6.0)
         self.assertEqual(self.snapshot.loops[3].state, 10)
         self.assertEqual(self.snapshot.loops[3].loop_len, 8.0)
+
+    def test_single_transfer_recovers_when_start_response_is_lost(self):
+        self.prearm_records = True
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=4.0, loop_pos=1.0),
+            make_loop(1),
+            make_loop(2, 10, loop_len=6.0, loop_pos=2.0),
+            make_loop(3, 10, loop_len=8.0, loop_pos=3.0),
+        )
+        controller = self.make_controller(
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
+        )
+        original_request = controller.transport_request
+
+        def lose_executed_start_response(command):
+            result = original_request(command)
+            if command == "start":
+                from transport_client import TransportClientError
+
+                raise TransportClientError("response lost after start")
+            return result
+
+        controller.transport_request = lose_executed_start_response
+
+        result = controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(
+            self.transport_calls,
+            ["status", "status", "prepare_play", "status", "start", "status"],
+        )
+        self.assertEqual(
+            self.hits,
+            [(1, "record_exclusive"), (0, "mute_on")],
+        )
+        self.assertNotIn("stop", self.transport_calls)
+        self.assertNotIn((1, "undo_all"), self.hits)
+        self.assertEqual(self.snapshot.loops[0].state, 10)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+        self.assertIn("confirmé", result["message"])
+        self.assertEqual(self.snapshot.loops[2].loop_len, 6.0)
+        self.assertEqual(self.snapshot.loops[3].loop_len, 8.0)
+
+    def test_single_transfer_does_not_rollback_when_recovery_is_uncertain(self):
+        self.prearm_records = True
+        self.snapshot = make_snapshot(
+            make_loop(0, 2, loop_len=4.0, loop_pos=1.0),
+            make_loop(1),
+            make_loop(2, 10, loop_len=6.0, loop_pos=2.0),
+            make_loop(3, 10, loop_len=8.0, loop_pos=3.0),
+        )
+        controller = self.make_controller(
+            [
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("stopped"),
+                transport_status("rolling"),
+            ]
+        )
+        original_request = controller.transport_request
+
+        def lose_start_and_status(command):
+            result = original_request(command)
+            if command == "start":
+                self.status_failures = 1
+                from transport_client import TransportClientError
+
+                raise TransportClientError("response lost after start")
+            return result
+
+        controller.transport_request = lose_start_and_status
+
+        with self.assertRaisesRegex(
+            LooperControlError,
+            "REC de la piste cible n’a pas été confirmé",
+        ):
+            controller.dispatch(1, "primary", "short")
+
+        self.assertEqual(self.hits, [(1, "record_exclusive")])
+        self.assertNotIn("stop", self.transport_calls)
+        self.assertNotIn((1, "undo_all"), self.hits)
+        self.assertEqual(self.snapshot.loops[0].state, 4)
+        self.assertEqual(self.snapshot.loops[0].loop_len, 4.0)
+        self.assertEqual(self.snapshot.loops[1].state, 2)
+        self.assertEqual(self.snapshot.loops[1].loop_len, 0.0)
 
     def test_status_does_not_expose_transfer_only_controls_to_interface(self):
         controller = self.make_controller()
