@@ -32,7 +32,7 @@ from jack_transport_api import (
     JACK_TICK_DOUBLE,
     JackTransportAPI,
 )
-from metronome import DEFAULT_SOUND, MetronomePlayer
+from metronome import DEFAULT_SOUND, SOUND_KITS, MetronomePlayer
 
 TICKS_PER_BEAT = 1920.0
 TICKS_PER_BEAT_INT = 1920
@@ -51,6 +51,7 @@ class TransportSettings:
     beats_per_bar: int
     beat_type: int
     metronome_volume: int
+    metronome_sound: str
 
     @classmethod
     def create(
@@ -58,15 +59,24 @@ class TransportSettings:
         tempo: object,
         meter: object,
         metronome_volume: object = 100,
+        metronome_sound: object = DEFAULT_SOUND,
     ) -> TransportSettings:
         validated_meter = validate_meter(meter)
         beats_per_bar, beat_type = meter_parts(validated_meter)
+        if (
+            not isinstance(metronome_sound, str)
+            or metronome_sound not in SOUND_KITS
+        ):
+            raise TransportValidationError(
+                "Le son du métronome enregistré n'est pas pris en charge."
+            )
         return cls(
             validate_tempo(tempo),
             validated_meter,
             beats_per_bar,
             beat_type,
             validate_metronome_volume(metronome_volume),
+            metronome_sound,
         )
 
 
@@ -126,9 +136,10 @@ def load_settings(path: Path) -> TransportSettings:
             f"La configuration transport {path} doit contenir un objet JSON."
         )
     return TransportSettings.create(
-        data.get("tempo"),
-        data.get("meter"),
+        DEFAULT_TEMPO,
+        DEFAULT_METER,
         data.get("metronome_volume", 100),
+        data.get("metronome_sound", DEFAULT_SOUND),
     )
 
 
@@ -141,8 +152,7 @@ def save_settings(path: Path, settings: TransportSettings) -> None:
         with os.fdopen(file_descriptor, "w", encoding="utf-8") as temporary_file:
             json.dump(
                 {
-                    "tempo": settings.tempo,
-                    "meter": settings.meter,
+                    "metronome_sound": settings.metronome_sound,
                     "metronome_volume": settings.metronome_volume,
                 },
                 temporary_file,
@@ -267,6 +277,7 @@ class TransportCoordinator:
     def connect(self, jack_module: Any) -> None:
         settings = load_settings(self.settings_path)
         self.metronome_volume = settings.metronome_volume
+        self.metronome_sound = settings.metronome_sound
         client = jack_module.Client("LooperPiTransport", no_start_server=True)
         try:
             client.set_shutdown_callback(self._jack_shutdown)
@@ -312,6 +323,21 @@ class TransportCoordinator:
                 metronome_error = f"Initialisation du métronome impossible : {exc}"
                 print(metronome_error, flush=True)
             client.activate()
+            client.transport_stop()
+            client.transport_frame = 0
+            deadline = time.monotonic() + POSITION_CONFIRM_TIMEOUT
+            while True:
+                state, position = query_transport(transport_api, jack_module)
+                if (
+                    state == jack_module.STOPPED
+                    and int(position.get("frame", -1)) == 0
+                ):
+                    break
+                if time.monotonic() >= deadline:
+                    raise TransportUnavailable(
+                        "JACK n'a pas confirmé stopped/frame 0 au démarrage."
+                    )
+                time.sleep(POSITION_CONFIRM_INTERVAL)
             clock = TransportClock(jack_module, settings)
             is_master = transport_api.set_timebase_callback(
                 self.callback_timing.wrap_timebase(clock.timebase_callback),
@@ -444,14 +470,16 @@ class TransportCoordinator:
     def set_settings(self, tempo: object, meter: object) -> dict[str, object]:
         client, clock, jack_module, transport_api = self._require_client()
         settings = TransportSettings.create(
-            tempo, meter, self.metronome_volume
+            tempo,
+            meter,
+            self.metronome_volume,
+            self.metronome_sound,
         )
         state, position = query_transport(transport_api, jack_module)
         if state in (jack_module.ROLLING, jack_module.STARTING):
             if "bar" not in position:
                 raise TransportUnavailable("JACK n'a pas encore publié la position BBT.")
             target_bar = int(position["bar"]) + 1
-            save_settings(self.settings_path, settings)
             clock.pending_settings = PendingSettings(settings, target_bar)
             return {
                 "message": f"Réglages prévus à la mesure {target_bar}.",
@@ -459,7 +487,6 @@ class TransportCoordinator:
                 "target_bar": target_bar,
             }
 
-        save_settings(self.settings_path, settings)
         clock.active_settings = settings
         clock.pending_settings = None
         client.transport_frame = int(position.get("frame", client.transport_frame))
@@ -485,8 +512,13 @@ class TransportCoordinator:
             self.metronome_enabled = False
         if sound != player.sound:
             player.select_sound(sound)
-        if volume_percent != self.metronome_volume:
+        preferences_changed = (
+            volume_percent != self.metronome_volume
+            or sound != self.metronome_sound
+        )
+        if preferences_changed:
             previous_volume = self.metronome_volume
+            previous_sound = self.metronome_sound
             player.set_volume(volume_percent)
             clock = self.clock
             settings = (
@@ -495,14 +527,20 @@ class TransportCoordinator:
                 else clock.active_settings
             )
             persisted_settings = TransportSettings.create(
-                settings.tempo, settings.meter, volume_percent
+                settings.tempo,
+                settings.meter,
+                volume_percent,
+                sound,
             )
             try:
                 save_settings(self.settings_path, persisted_settings)
             except OSError:
                 player.set_volume(previous_volume)
+                if sound != previous_sound:
+                    player.select_sound(previous_sound)
                 raise
             self.metronome_volume = volume_percent
+            self.metronome_sound = sound
         if enabled:
             player.set_enabled(True)
         self.metronome_enabled = enabled

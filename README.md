@@ -28,7 +28,9 @@ privée. Il ne lance pas un client JACK par rafraîchissement. Play localise le
 transport à la frame zéro avant de démarrer; Stop arrête le transport sans
 arrêter JACK ni les services audio. Tempo et signature peuvent être modifiés
 pendant la lecture et prennent effet à la mesure suivante; à l'arrêt ils sont
-appliqués immédiatement. Le tempo est par défaut 120 BPM et la signature 4/4.
+appliqués immédiatement. Chaque nouveau démarrage Pi remet temporairement le
+tempo à 120 BPM, la signature à 4/4, arrête le transport et revient à la frame
+zéro.
 Lorsqu'une réinstallation actualise le runtime transport, seul le service
 transport est relancé s'il était actif; JACK audio n'est pas redémarré.
 Les signatures proposées sont 2/4, 3/4, 4/4, 5/4, 6/8, 7/8, 9/8 et 12/8. La
@@ -104,10 +106,13 @@ temporelle SooperLooper en modes SINGLE et MULTI : source JACK, `sync` et
 réécrits que lorsqu'une lecture OSC préalable montre un écart; la configuration
 est ensuite relue et doit être confirmée avant la commande.
 
-Le bouton SYNC unique du bandeau Transport bascule globalement les quatre
-pistes entre ce mode synchronisé et `NoSync`. Son choix est conservé dans
-`${XDG_CONFIG_HOME:-~/.config}/looper-pi/sync.json` et relu au démarrage du
-service web. Il n'envoie aucune commande au transport JACK.
+Au premier démarrage Web de chaque boot, Looper-Pi vide les quatre pistes,
+choisit MULTI et applique SYNC ON avec Quantize Cycle, Relative Sync/Round OFF,
+latences autoset, volume 100 % et pan centre. Un marqueur dans
+`XDG_RUNTIME_DIR` évite de répéter cette initialisation lors d'un simple
+redémarrage du service Web pendant le même boot. Le bouton SYNC bascule encore
+globalement les quatre pistes pendant la session, mais son choix n'est plus
+conservé entre redémarrages. Il n'envoie aucune commande au transport JACK.
 
 Sur chaque piste, l'appui court du bouton principal sélectionne `record`,
 `overdub` ou `mute_off` d'après l'état OSC; son appui long alterne les requêtes
@@ -128,7 +133,7 @@ Le changement n'est confirmé qu'après relecture des états OSC; une erreur ou
 un délai laisse le mode précédent et les mutes déjà appliqués en place. Les
 actions susceptibles de rendre une piste audible réconcilient d'abord les
 autres pistes. En MULTI, les pistes restent indépendantes et aucune action ne
-mute les autres. Le premier statut OSC initialise le mode SINGLE et réconcilie
+mute les autres. Le premier statut OSC après l'initialisation conserve le mode MULTI et réconcilie
 les pistes; si SooperLooper est absent, incomplet ou en transition trop
 longtemps, l'interface expose une erreur au lieu d'inventer un état. Les
 clients OSC/MIDI externes peuvent contourner cette politique; l'exclusivité
@@ -298,8 +303,11 @@ aucun nouveau clic n'est produit. Le métronome ne démarre ni ne redémarre JAC
 Le curseur de volume agit à chaud uniquement sur les sorties du métronome; son
 gain va de 0 à 100 % sans modifier le timing ni le transport. Les changements
 sont appliqués après une courte temporisation pendant le déplacement du curseur,
-et le niveau est conservé dans `~/.config/looper-pi/transport.json`. Les anciennes
-configurations sans ce champ utilisent 100 %.
+et le niveau ainsi que le son choisi sont conservés dans
+`~/.config/looper-pi/transport.json`. L'activation du métronome reste volontairement
+temporaire : elle est coupée au boot. Les anciennes configurations sans ces
+champs utilisent `Ableton` et 100 % ; tempo et signature ne sont plus restaurés
+depuis ce fichier.
 
 Le service transport démarre avec JACK audio et ne dépend ni d'Hydrogen ni de
 SooperLooper. Cette branche n'installe pas de service SooperLooper; si un

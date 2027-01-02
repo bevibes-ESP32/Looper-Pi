@@ -35,6 +35,7 @@ LOOP_CONTROLS = (
     "rec_thresh",
     "round_integer_tempo",
     "overdub_quantized",
+    "autoset_latency",
     "wet",
     "pan_1",
     "pan_2",
@@ -51,6 +52,10 @@ SETTABLE_CONTROLS = frozenset(
         "quantize",
         "relative_sync",
         "round",
+        "autoset_latency",
+        "mute_quantized",
+        "overdub_quantized",
+        "rec_thresh",
     }
 )
 HIT_COMMANDS = frozenset(
@@ -96,6 +101,7 @@ class LoopStatus:
     playback_sync: bool = True
     relative_sync: bool = False
     round_mode: bool = False
+    autoset_latency: bool = True
 
 
 @dataclass(frozen=True)
@@ -707,6 +713,10 @@ class SooperLooperClient:
                 overdub_quantized=self._boolean_value(
                     values[(index, "overdub_quantized")],
                     "overdub_quantized",
+                ),
+                autoset_latency=self._boolean_value(
+                    values[(index, "autoset_latency")],
+                    "autoset_latency",
                 ),
                 wet=values[(index, "wet")],
                 pan_1=values[(index, "pan_1")],

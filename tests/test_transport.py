@@ -28,6 +28,52 @@ from looper_controller import jack_bar_eighths
 
 
 class TransportProtocolTests(unittest.TestCase):
+    def test_startup_defaults_apply_once_per_boot_runtime(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            marker = Path(temporary_directory) / "startup-applied"
+            transport_status = {
+                "metronome": {
+                    "sound": "Cubase",
+                    "volume": 37,
+                }
+            }
+            with (
+                mock.patch.object(
+                    web,
+                    "request_transport",
+                    side_effect=[
+                        {"ok": True},
+                        {"ok": True},
+                        transport_status,
+                        {"ok": True},
+                    ],
+                ) as request,
+                mock.patch.object(
+                    web.LOOPER_CONTROLLER,
+                    "reset_to_startup_defaults",
+                    return_value={"ok": True},
+                ) as reset,
+            ):
+                web.apply_startup_defaults(marker_path=marker)
+                web.apply_startup_defaults(marker_path=marker)
+
+            self.assertTrue(marker.exists())
+            self.assertEqual(
+                request.call_args_list,
+                [
+                    mock.call("prepare_play"),
+                    mock.call("set_settings", tempo=120.0, meter="4/4"),
+                    mock.call("status"),
+                    mock.call(
+                        "set_metronome",
+                        enabled=False,
+                        sound="Cubase",
+                        volume=37,
+                    ),
+                ],
+            )
+            reset.assert_called_once_with()
+
     def test_tempo_and_meter_validation_rejects_out_of_range_values(self):
         self.assertEqual(transport_protocol.validate_tempo("120.5"), 120.5)
         self.assertEqual(transport_protocol.meter_parts("6/8"), (6, 8))
@@ -243,7 +289,9 @@ class TransportProtocolTests(unittest.TestCase):
         self.assertEqual(result["metronome"]["volume"], 62)
         save.assert_called_once_with(
             coordinator.settings_path,
-            transport_coordinator.TransportSettings.create(123.5, "6/8", 62),
+            transport_coordinator.TransportSettings.create(
+                123.5, "6/8", 62, "Cubase"
+            ),
         )
         client.transport_start.assert_not_called()
         client.transport_stop.assert_not_called()
@@ -314,17 +362,26 @@ class TransportProtocolTests(unittest.TestCase):
     def test_settings_are_saved_atomically_and_loaded(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "transport.json"
-            settings = transport_coordinator.TransportSettings.create(123.5, "6/8", 42)
+            settings = transport_coordinator.TransportSettings.create(
+                123.5, "6/8", 42, "Cubase"
+            )
 
             transport_coordinator.save_settings(path, settings)
 
-            self.assertEqual(transport_coordinator.load_settings(path), settings)
             saved = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["tempo"], 123.5)
-            self.assertEqual(saved["meter"], "6/8")
-            self.assertEqual(saved["metronome_volume"], 42)
+            self.assertEqual(
+                saved,
+                {
+                    "metronome_sound": "Cubase",
+                    "metronome_volume": 42,
+                },
+            )
+            loaded = transport_coordinator.load_settings(path)
+            self.assertEqual((loaded.tempo, loaded.meter), (120.0, "4/4"))
+            self.assertEqual(loaded.metronome_volume, 42)
+            self.assertEqual(loaded.metronome_sound, "Cubase")
 
-    def test_old_transport_settings_default_metronome_volume_to_full(self):
+    def test_old_transport_settings_only_restore_metronome_preferences(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "transport.json"
             path.write_text(
@@ -335,9 +392,10 @@ class TransportProtocolTests(unittest.TestCase):
             settings = transport_coordinator.load_settings(path)
 
         self.assertEqual(settings.metronome_volume, 100)
-        self.assertEqual((settings.tempo, settings.meter), (123.5, "6/8"))
+        self.assertEqual(settings.metronome_sound, "Ableton")
+        self.assertEqual((settings.tempo, settings.meter), (120.0, "4/4"))
 
-    def test_tempo_and_meter_updates_preserve_metronome_volume(self):
+    def test_tempo_and_meter_updates_are_session_only(self):
         client = SimpleNamespace(transport_frame=0)
         position = make_position(frame=0)
         coordinator = transport_coordinator.TransportCoordinator()
@@ -360,11 +418,14 @@ class TransportProtocolTests(unittest.TestCase):
         with mock.patch.object(transport_coordinator, "save_settings") as save:
             coordinator.set_settings(123, "3/4")
 
-        saved_settings = save.call_args.args[1]
-        self.assertEqual((saved_settings.tempo, saved_settings.meter), (123.0, "3/4"))
-        self.assertEqual(saved_settings.metronome_volume, 37)
+        save.assert_not_called()
+        self.assertEqual(
+            (coordinator.clock.active_settings.tempo, coordinator.clock.active_settings.meter),
+            (123.0, "3/4"),
+        )
+        self.assertEqual(coordinator.clock.active_settings.metronome_volume, 37)
 
-    def test_rolling_settings_are_scheduled_for_the_next_bar(self):
+    def test_rolling_settings_are_scheduled_but_not_persisted(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             path = Path(temporary_directory) / "transport.json"
             transport_api = SimpleNamespace(
@@ -383,11 +444,16 @@ class TransportProtocolTests(unittest.TestCase):
                 POSITION_BBT=16, ROLLING=1, STARTING=3
             )
 
-            result = coordinator.set_settings(90, "3/4")
+            with mock.patch.object(
+                transport_coordinator,
+                "save_settings",
+            ) as save:
+                result = coordinator.set_settings(90, "3/4")
 
             self.assertEqual(result["target_bar"], 9)
             self.assertEqual(coordinator.clock.pending_settings.target_bar, 9)
-            self.assertEqual(transport_coordinator.load_settings(path).meter, "3/4")
+            save.assert_not_called()
+            self.assertFalse(path.exists())
 
     def test_status_returns_live_bbt_and_subdivision_progress(self):
         position = make_position()

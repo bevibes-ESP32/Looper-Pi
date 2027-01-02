@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import math
-import os
 import threading
 import time
 from contextlib import AbstractContextManager
@@ -67,15 +64,6 @@ TRANSPORT_BBT_FIELDS = (
     "beat_type",
     "beats_per_minute",
 )
-logger = logging.getLogger(__name__)
-
-
-def sync_settings_path() -> Path:
-    config_home = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(config_home) if config_home else Path.home() / ".config"
-    return base / "looper-pi" / "sync.json"
-
-
 def pan_position_to_controls(position: object) -> tuple[float, float]:
     if (
         isinstance(position, bool)
@@ -157,7 +145,7 @@ class LooperController:
         transport_lock: AbstractContextManager[object] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
-        sync_preferences_path: Path | None = sync_settings_path(),
+        sync_preferences_path: Path | None = None,
     ) -> None:
         self.client = client or SooperLooperClient()
         self.transport_request = transport_request or request_transport
@@ -165,20 +153,16 @@ class LooperController:
         self.sleep = sleep
         self.monotonic = monotonic
         self._lock = threading.RLock()
-        self._mode = SINGLE
+        self._mode = MULTI
         self._initialized = False
         self._next_history = ["undo"] * 4
         self._operation_active = [False] * 4
         self._reservations: dict[int, tuple[int, float, bool]] = {}
         self._last_dispatch_at: dict[int, float] = {}
         self._last_clear_at: dict[int, float] = {}
-        self._sync_preferences_path = sync_preferences_path
-        self._desired_sync_enabled, self._sync_persistence_error = (
-            self._load_sync_preference()
-        )
-        self._sync_reconciliation_pending = (
-            self._desired_sync_enabled is not None
-        )
+        self._desired_sync_enabled = True
+        self._sync_persistence_error = None
+        self._sync_reconciliation_pending = True
         self._sync_operation_error: str | None = None
         self._sync_ambiguous = False
         self._sync_change_lock = threading.Lock()
@@ -196,6 +180,83 @@ class LooperController:
             if self._desired_sync_enabled is not None:
                 self._sync_reconciliation_pending = True
             raise
+
+    def reset_to_startup_defaults(self) -> dict[str, object]:
+        with self._lock:
+            for loop_index in range(4):
+                self.client.hit(loop_index, "undo_all")
+
+            deadline = self.monotonic() + RECONCILE_TIMEOUT
+            snapshot = self._read_valid_snapshot()
+            while any(
+                loop.state not in {0, 20}
+                or loop.loop_len != 0.0
+                or loop.loop_pos != 0.0
+                or self._engine_transition_pending(loop)
+                for loop in snapshot.loops
+            ):
+                remaining = deadline - self.monotonic()
+                if remaining <= 0.0:
+                    raise LooperControlError(
+                        "SooperLooper n’a pas confirmé la remise à zéro des "
+                        "quatre pistes."
+                    )
+                self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+                snapshot = self._read_valid_snapshot()
+
+            self._desired_sync_enabled = True
+            self._sync_reconciliation_pending = False
+            self._sync_ambiguous = False
+            self._sync_operation_error = None
+            snapshot = self._ensure_sync_configuration(snapshot, enabled=True)
+
+            per_loop_defaults = {
+                "wet": 1.0,
+                "pan_1": 0.0,
+                "pan_2": 1.0,
+                "mute_quantized": 0.0,
+                "overdub_quantized": 0.0,
+                "rec_thresh": 0.0,
+                "autoset_latency": 1.0,
+            }
+            for loop_index in range(4):
+                self.client.set_controls(loop_index, per_loop_defaults)
+
+            deadline = self.monotonic() + RECONCILE_TIMEOUT
+            while True:
+                snapshot = self._read_valid_snapshot()
+                valid = self.confirmed_sync_state(snapshot) == "on"
+                valid = valid and all(
+                    loop.state in {0, 20}
+                    and loop.loop_len == 0.0
+                    and loop.loop_pos == 0.0
+                    and math.isclose(loop.wet, 1.0, abs_tol=0.001)
+                    and math.isclose(loop.pan_1, 0.0, abs_tol=0.001)
+                    and math.isclose(loop.pan_2, 1.0, abs_tol=0.001)
+                    and not loop.mute_quantized
+                    and not loop.overdub_quantized
+                    and math.isclose(loop.rec_thresh, 0.0, abs_tol=0.001)
+                    and loop.autoset_latency
+                    for loop in snapshot.loops
+                )
+                if valid:
+                    break
+                remaining = deadline - self.monotonic()
+                if remaining <= 0.0:
+                    raise LooperControlError(
+                        "SooperLooper n’a pas confirmé la configuration de "
+                        "démarrage des pistes."
+                    )
+                self.sleep(min(RECONCILE_POLL_INTERVAL, remaining))
+
+            self._mode = MULTI
+            self._initialized = True
+            self._reservations.clear()
+            self._last_dispatch_at.clear()
+            self._last_clear_at.clear()
+            self._next_history = ["undo"] * 4
+            self._operation_active = [False] * 4
+            return self._serialize_status(snapshot)
 
     def set_mode(self, mode: str) -> dict[str, object]:
         if mode not in MODES:
@@ -220,44 +281,6 @@ class LooperController:
                 snapshot = self._reconcile_single_audibility(snapshot)
             self._mode = mode
             return self._serialize_status(snapshot)
-
-    def _load_sync_preference(self) -> tuple[bool | None, str | None]:
-        path = self._sync_preferences_path
-        if path is None or not path.exists():
-            return None, None
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            message = f"Impossible de lire la préférence SYNC : {exc}"
-            logger.warning(message)
-            return None, message
-        if (
-            not isinstance(data, dict)
-            or set(data) != {"enabled"}
-            or type(data["enabled"]) is not bool
-        ):
-            message = "La préférence SYNC enregistrée est invalide."
-            logger.warning(message)
-            return None, message
-        return data["enabled"], None
-
-    def _persist_sync_preference(self, enabled: bool) -> None:
-        path = self._sync_preferences_path
-        if path is None:
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        try:
-            temporary.write_text(
-                json.dumps({"enabled": enabled}, separators=(",", ":")) + "\n",
-                encoding="utf-8",
-            )
-            os.replace(temporary, path)
-        finally:
-            try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
 
     def set_sync_enabled(self, enabled: object) -> dict[str, object]:
         if type(enabled) is not bool:
@@ -295,16 +318,6 @@ class LooperController:
                 self._sync_reconciliation_pending = False
                 self._sync_ambiguous = False
                 self._sync_operation_error = None
-                try:
-                    self._persist_sync_preference(enabled)
-                except OSError as exc:
-                    message = (
-                        "SYNC confirmé par OSC, mais sa préférence n’a pas pu "
-                        f"être enregistrée : {exc}"
-                    )
-                    self._sync_persistence_error = message
-                    logger.error(message)
-                    raise LooperControlError(message) from exc
                 self._sync_persistence_error = None
                 self._reconcile_reservations(snapshot)
                 self._reconcile_history(snapshot)
@@ -778,6 +791,7 @@ class LooperController:
                 or type(loop.playback_sync) is not bool
                 or type(loop.relative_sync) is not bool
                 or type(loop.round_mode) is not bool
+                or type(loop.autoset_latency) is not bool
                 or type(loop.quantize) is not int
                 or loop.quantize not in range(4)
                 or isinstance(loop.rec_thresh, bool)

@@ -73,6 +73,7 @@ class FakeSooperLooper:
                 "rec_thresh": 0.0,
                 "round_integer_tempo": 0.0,
                 "overdub_quantized": 0.0,
+                "autoset_latency": 1.0,
                 "wet": 1.0,
                 "pan_1": 0.0,
                 "pan_2": 1.0,
@@ -304,7 +305,7 @@ def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
               rec_thresh=0.0, round_integer_tempo=False, overdub_quantized=False,
               out_peak_meter=None, wet=1.0, pan_1=0.0, pan_2=1.0,
               channel_count=2, playback_sync=True, relative_sync=False,
-              round_mode=False):
+              round_mode=False, autoset_latency=True):
     return LoopStatus(
         index=index,
         state=state,
@@ -326,6 +327,7 @@ def make_loop(index, state=0, *, next_state=None, waiting=False, loop_len=0.0,
         playback_sync=playback_sync,
         relative_sync=relative_sync,
         round_mode=round_mode,
+        autoset_latency=autoset_latency,
     )
 
 
@@ -1318,7 +1320,14 @@ class LooperControllerTests(unittest.TestCase):
             updates = dict(controls)
             if "round" in updates:
                 updates["round_mode"] = bool(updates.pop("round"))
-            for name in ("sync", "playback_sync", "relative_sync"):
+            for name in (
+                "sync",
+                "playback_sync",
+                "relative_sync",
+                "mute_quantized",
+                "overdub_quantized",
+                "autoset_latency",
+            ):
                 if name in updates:
                     updates[name] = bool(updates[name])
             if "quantize" in updates:
@@ -1450,10 +1459,55 @@ class LooperControllerTests(unittest.TestCase):
             monotonic=self.clock.monotonic,
             sync_preferences_path=sync_preferences_path,
         )
+        controller._mode = "single"
         if sync_preferences_path is None:
             controller._desired_sync_enabled = True
             controller._sync_reconciliation_pending = True
         return controller
+
+    def test_controller_boot_defaults_are_multi_and_sync_on(self):
+        controller = LooperController(
+        client=self.client,
+        transport_request=lambda _command: transport_status("rolling"),
+        )
+
+        self.assertEqual(controller._mode, "multi")
+        self.assertTrue(controller._desired_sync_enabled)
+        self.assertTrue(controller._sync_reconciliation_pending)
+
+    def test_reset_to_startup_defaults_clears_and_reconciles_all_loops(self):
+        controller = self.make_controller([transport_status("rolling")])
+        self.snapshot = make_snapshot(
+        make_loop(0, 4, loop_len=12.0, loop_pos=3.0),
+        make_loop(1, 2, loop_len=4.0, wet=0.5),
+        make_loop(2, 10, loop_len=6.0),
+        make_loop(3, 0, autoset_latency=False),
+        sync_source=0.0,
+        eighth_per_cycle=16,
+        )
+        result = controller.reset_to_startup_defaults()
+
+        self.assertEqual(
+        self.hits,
+        [(0, "undo_all"), (1, "undo_all"), (2, "undo_all"), (3, "undo_all")],
+        )
+        self.assertEqual(controller._mode, "multi")
+        self.assertTrue(result["sync_enabled"])
+        self.assertEqual(result["eighth_per_cycle"], 8)
+        self.assertTrue(
+        all(
+            track["state"] in {0, 20}
+            and track["loop_len"] == 0.0
+            and track["loop_pos"] == 0.0
+            and track["volume_percent"] == 100.0
+            and track["pan_position"] == 0.5
+            for track in result["tracks"]
+        )
+        )
+        self.assertTrue(
+        all(loop.autoset_latency for loop in self.snapshot.loops)
+        )
+        self.assertEqual(controller._next_history, ["undo"] * 4)
 
     def test_empty_record_starts_stopped_transport_once_then_sends_record(self):
         self.prearm_records = True
@@ -2235,7 +2289,7 @@ class LooperControllerTests(unittest.TestCase):
         self.assertEqual(self.transport_calls, [])
         self.assertEqual(self.hits, [])
 
-    def test_sync_choice_is_persisted_and_restored_for_next_controller(self):
+    def test_sync_choice_is_session_only_and_next_controller_defaults_on(self):
         with tempfile.TemporaryDirectory() as directory:
             preference = Path(directory) / "sync.json"
             controller = self.make_controller(
@@ -2243,16 +2297,15 @@ class LooperControllerTests(unittest.TestCase):
             )
 
             controller.set_sync_enabled(False)
-            restored = self.make_controller(
-                sync_preferences_path=preference
-            )
+            self.assertFalse(preference.exists())
+            restored = self.make_controller(sync_preferences_path=preference)
 
-            self.assertFalse(restored._desired_sync_enabled)
+            self.assertTrue(restored._desired_sync_enabled)
             result = restored.status()
-            self.assertFalse(result["sync_enabled"])
-            self.assertEqual(result["sync_state"], "off")
+            self.assertTrue(result["sync_enabled"])
+            self.assertEqual(result["sync_state"], "on")
 
-    def test_recovery_reapplies_persisted_preference_once(self):
+    def test_recovery_ignores_legacy_preference_and_applies_on(self):
         with tempfile.TemporaryDirectory() as directory:
             preference = Path(directory) / "sync.json"
             preference.write_text('{"enabled":false}', encoding="utf-8")
@@ -2260,19 +2313,27 @@ class LooperControllerTests(unittest.TestCase):
                 sync_preferences_path=preference
             )
             self.snapshot = make_snapshot(
-                *self.loops,
-                sync_source=-1.0,
+                *[
+                    make_loop(
+                        index,
+                        sync=False,
+                        playback_sync=False,
+                        quantize=0,
+                    )
+                    for index in range(4)
+                ],
+                sync_source=0.0,
             )
 
             first = controller.status()
             second = controller.status()
 
-            self.assertEqual(first["sync_state"], "off")
-            self.assertEqual(second["sync_state"], "off")
+            self.assertEqual(first["sync_state"], "on")
+            self.assertEqual(second["sync_state"], "on")
             self.assertEqual(len(self.global_writes), 1)
             self.assertEqual(len(self.mix_writes), 4)
 
-    def test_invalid_sync_preference_is_reported_without_false_success(self):
+    def test_invalid_legacy_sync_preference_does_not_override_boot_default(self):
         with tempfile.TemporaryDirectory() as directory:
             preference = Path(directory) / "sync.json"
             preference.write_text('{"enabled":"false"}', encoding="utf-8")
@@ -2283,10 +2344,10 @@ class LooperControllerTests(unittest.TestCase):
             result = controller.status()
 
             self.assertTrue(result["sync_enabled"])
-            self.assertIsNone(result["desired_sync_enabled"])
-            self.assertIsNotNone(result["sync_persistence_error"])
+            self.assertTrue(result["desired_sync_enabled"])
+            self.assertIsNone(result["sync_persistence_error"])
 
-    def test_unreadable_sync_preference_is_reported_without_forcing_on(self):
+    def test_unreadable_legacy_sync_preference_does_not_block_boot_default(self):
         with tempfile.TemporaryDirectory() as directory:
             preference = Path(directory) / "sync.json"
             preference.write_text('{"enabled":false}', encoding="utf-8")
@@ -2298,13 +2359,10 @@ class LooperControllerTests(unittest.TestCase):
                 controller = self.make_controller(
                     sync_preferences_path=preference
                 )
-            self.assertIsNone(controller._desired_sync_enabled)
-            self.assertIn(
-                "fake read failure",
-                controller._sync_persistence_error,
-            )
+            self.assertTrue(controller._desired_sync_enabled)
+            self.assertIsNone(controller._sync_persistence_error)
 
-    def test_absent_sync_preference_reflects_actual_off_without_forcing_on(self):
+    def test_absent_sync_preference_forces_boot_default_on(self):
         with tempfile.TemporaryDirectory() as directory:
             self.snapshot = make_snapshot(
                 *[
@@ -2324,12 +2382,12 @@ class LooperControllerTests(unittest.TestCase):
 
             result = controller.status()
 
-            self.assertIsNone(result["desired_sync_enabled"])
-            self.assertFalse(result["sync_enabled"])
-            self.assertEqual(result["sync_state"], "off")
-            self.assertEqual(self.mix_writes, [])
+            self.assertTrue(result["desired_sync_enabled"])
+            self.assertTrue(result["sync_enabled"])
+            self.assertEqual(result["sync_state"], "on")
+            self.assertEqual(len(self.mix_writes), 4)
 
-    def test_mixed_sync_snapshot_is_exposed_without_automatic_rewrite(self):
+    def test_mixed_sync_snapshot_requires_explicit_startup_reset(self):
         self.snapshot = make_snapshot(
             make_loop(0, sync=True, playback_sync=True, quantize=1),
             make_loop(1, sync=False, playback_sync=False, quantize=0),
@@ -2395,23 +2453,13 @@ class LooperControllerTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(errors, [])
 
-    def test_sync_persistence_failure_is_explicit_after_osc_confirmation(self):
+    def test_sync_toggle_is_not_persisted(self):
         controller = self.make_controller()
-        with mock.patch.object(
-            controller,
-            "_persist_sync_preference",
-            side_effect=OSError("fake preference failure"),
-        ):
-            with self.assertRaisesRegex(
-                LooperControlError,
-                "préférence n’a pas pu être enregistrée",
-            ):
-                controller.set_sync_enabled(False)
+        result = controller.set_sync_enabled(False)
+
         self.assertFalse(controller._desired_sync_enabled)
-        self.assertIn(
-            "fake preference failure",
-            controller._sync_persistence_error,
-        )
+        self.assertFalse(result["sync_enabled"])
+        self.assertIsNone(controller._sync_persistence_error)
 
     def test_partial_sync_write_exposes_mixed_state_on_following_status(self):
         controller = self.make_controller()

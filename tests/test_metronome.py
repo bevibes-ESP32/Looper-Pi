@@ -78,6 +78,7 @@ class FakeClient:
         self.xrun_callback = None
         self.xrun_callback_error = None
         self.lifecycle_events = []
+        self.transport_frame = 24000
 
     def set_shutdown_callback(self, _callback):
         pass
@@ -85,6 +86,9 @@ class FakeClient:
     def activate(self):
         self.lifecycle_events.append("activate")
         self.activated = True
+
+    def transport_stop(self):
+        self.lifecycle_events.append("transport_stop")
 
     def deactivate(self, **_kwargs):
         self.activated = False
@@ -369,6 +373,11 @@ class MetronomeScheduleTests(unittest.TestCase):
                 FakeJack.client.lifecycle_events.index("set_xrun_callback"),
                 FakeJack.client.lifecycle_events.index("activate"),
             )
+            self.assertLess(
+                FakeJack.client.lifecycle_events.index("activate"),
+                FakeJack.client.lifecycle_events.index("transport_stop"),
+            )
+            self.assertEqual(FakeJack.client.transport_frame, 0)
             self.assertTrue(coordinator.status()["xrun_callback_available"])
             self.assertTrue(coordinator.metronome_player.ready)
             self.assertEqual(coordinator.metronome_player.sample_rate, 44100)
@@ -388,7 +397,9 @@ class MetronomeScheduleTests(unittest.TestCase):
             settings_path = Path(temporary_directory) / "transport.json"
             transport_coordinator.save_settings(
                 settings_path,
-                transport_coordinator.TransportSettings.create(120, "4/4", 37),
+                transport_coordinator.TransportSettings.create(
+                    120, "4/4", 37, "Cubase"
+                ),
             )
             coordinator = transport_coordinator.TransportCoordinator(settings_path)
             api = FakeTransportAPI()
@@ -399,6 +410,7 @@ class MetronomeScheduleTests(unittest.TestCase):
 
             self.assertEqual(coordinator.metronome_player.status()["volume"], 37)
             self.assertEqual(coordinator.status()["metronome"]["volume"], 37)
+            self.assertEqual(coordinator.metronome_player.status()["sound"], "Cubase")
             coordinator.disconnect()
 
     def test_xrun_callback_unavailability_is_reported_without_stopping_transport(self):
