@@ -1491,8 +1491,12 @@ class LooperControllerTests(unittest.TestCase):
                 runtime_state_path=state_path,
             )
 
-            controller.set_mode("single")
-            controller.set_sync_enabled(False)
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=True,
+            ):
+                controller.set_mode("single")
+                controller.set_sync_enabled(False)
 
             restored = LooperController(
                 client=self.client,
@@ -1510,6 +1514,179 @@ class LooperControllerTests(unittest.TestCase):
                     "sooperlooper_pid": 123,
                     "sooperlooper_start_time": 100,
                 },
+            )
+
+    def test_runtime_session_state_rejects_stale_controller_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":456,'
+                '"sooperlooper_start_time":200}\n',
+                encoding="utf-8",
+            )
+
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=True,
+            ):
+                with self.assertRaisesRegex(
+                    LooperControlError,
+                    "génération SooperLooper plus récente",
+                ):
+                    controller.persist_runtime_state()
+
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8"))[
+                    "sooperlooper_pid"
+                ],
+                456,
+            )
+
+    def test_runtime_session_state_rejects_stale_mode_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":456,'
+                '"sooperlooper_start_time":200}\n',
+                encoding="utf-8",
+            )
+
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=False,
+            ):
+                with self.assertRaisesRegex(
+                    LooperControlError,
+                    "génération SooperLooper plus récente",
+                ):
+                    controller.set_mode("single")
+
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["mode"], "multi")
+            self.assertEqual(state["sooperlooper_pid"], 456)
+            self.assertEqual(controller._mode, "multi")
+
+    def test_runtime_session_state_rejects_stale_sync_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":456,'
+                '"sooperlooper_start_time":200}\n',
+                encoding="utf-8",
+            )
+
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=False,
+            ):
+                with self.assertRaisesRegex(
+                    LooperControlError,
+                    "génération SooperLooper plus récente",
+                ):
+                    controller.set_sync_enabled(False)
+
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(state["sync_enabled"])
+            self.assertEqual(state["sooperlooper_pid"], 456)
+            self.assertTrue(controller._desired_sync_enabled)
+
+    def test_runtime_session_state_allows_valid_mode_and_sync_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=True,
+            ):
+                controller.set_mode("single")
+                controller.set_sync_enabled(False)
+
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8")),
+                {
+                    "mode": "single",
+                    "sync_enabled": False,
+                    "sooperlooper_pid": 123,
+                    "sooperlooper_start_time": 100,
+                },
+            )
+
+    def test_runtime_session_state_guard_can_publish_new_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=True,
+            ):
+                controller.persist_runtime_state(
+                    sooperlooper_pid=456,
+                    sooperlooper_start_time=200,
+                )
+
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8"))[
+                    "sooperlooper_pid"
+                ],
+                456,
             )
 
     def test_reset_to_startup_defaults_clears_and_reconciles_all_loops(self):

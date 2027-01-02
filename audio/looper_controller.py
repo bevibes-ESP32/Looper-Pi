@@ -344,32 +344,13 @@ class LooperController:
         sooperlooper_pid: int | None = None,
         sooperlooper_start_time: int | None = None,
     ) -> None:
-        path = self._runtime_state_path
-        if path is None:
-            if sooperlooper_pid is not None or sooperlooper_start_time is not None:
-                raise LooperControlError(
-                    "XDG_RUNTIME_DIR est requis pour publier l’état backend."
-                )
+        identity = self._validate_runtime_state_generation(
+            sooperlooper_pid=sooperlooper_pid,
+            sooperlooper_start_time=sooperlooper_start_time,
+        )
+        if identity is None:
             return
-        pid = (
-            sooperlooper_pid
-            if sooperlooper_pid is not None
-            else self._runtime_sooperlooper_pid
-        )
-        start_time = (
-            sooperlooper_start_time
-            if sooperlooper_start_time is not None
-            else self._runtime_sooperlooper_start_time
-        )
-        if (
-            type(pid) is not int
-            or pid <= 0
-            or type(start_time) is not int
-            or start_time < 0
-        ):
-            raise LooperControlError(
-                "L’identité SooperLooper du fichier runtime n’est pas disponible."
-            )
+        path, pid, start_time = identity
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
@@ -397,10 +378,87 @@ class LooperController:
                 f"Impossible d’enregistrer l’état runtime Looper-Pi : {exc}"
             ) from exc
 
+    def _validate_runtime_state_generation(
+        self,
+        *,
+        sooperlooper_pid: int | None = None,
+        sooperlooper_start_time: int | None = None,
+    ) -> tuple[Path, int, int] | None:
+        path = self._runtime_state_path
+        if path is None:
+            if sooperlooper_pid is not None or sooperlooper_start_time is not None:
+                raise LooperControlError(
+                    "XDG_RUNTIME_DIR est requis pour publier l’état backend."
+                )
+            return
+        pid = (
+            sooperlooper_pid
+            if sooperlooper_pid is not None
+            else self._runtime_sooperlooper_pid
+        )
+        start_time = (
+            sooperlooper_start_time
+            if sooperlooper_start_time is not None
+            else self._runtime_sooperlooper_start_time
+        )
+        if (
+            type(pid) is not int
+            or pid <= 0
+            or type(start_time) is not int
+            or start_time < 0
+        ):
+            raise LooperControlError(
+                "L’identité SooperLooper du fichier runtime n’est pas disponible."
+            )
+        identity_is_explicit = (
+            sooperlooper_pid is not None
+            and sooperlooper_start_time is not None
+        )
+        process_is_active = runtime_sooperlooper_matches(pid, start_time)
+        current_identity: tuple[int, int] | None = None
+        if path.exists() and not identity_is_explicit:
+            try:
+                _, _, current_pid, current_start_time = (
+                    read_runtime_session_state(path)
+                )
+            except LooperControlError as exc:
+                raise LooperControlError(
+                    "Impossible de valider la génération backend avant "
+                    "l’écriture de l’état runtime."
+                ) from exc
+            current_identity = (current_pid, current_start_time)
+        if not process_is_active:
+            if current_identity is not None and current_identity != (
+                pid,
+                start_time,
+            ):
+                raise LooperControlError(
+                    "Refus d’écraser l’état runtime d’une génération "
+                    "SooperLooper plus récente."
+                )
+            raise LooperControlError(
+                "L’identité SooperLooper du contrôleur n’est plus active."
+            )
+        if (
+            not identity_is_explicit
+            and current_identity != (pid, start_time)
+        ):
+            if current_identity is not None:
+                raise LooperControlError(
+                    "Refus d’écraser l’état runtime d’une génération "
+                    "SooperLooper plus récente."
+                )
+            raise LooperControlError(
+                "L’état runtime de la génération SooperLooper actuelle "
+                "n’est pas disponible."
+            )
+        return path, pid, start_time
+
     def set_mode(self, mode: str) -> dict[str, object]:
         if mode not in MODES:
             raise ValueError("Le mode doit être SINGLE ou MULTI.")
         with self._lock:
+            self._validate_runtime_state_generation()
             if mode == MULTI and not self._initialized:
                 snapshot = self._read_valid_snapshot()
                 snapshot = self._wait_for_stable_snapshot(snapshot)
@@ -432,6 +490,7 @@ class LooperController:
             raise LooperActionConflict("Une modification SYNC est déjà en cours.")
         try:
             with self._lock:
+                self._validate_runtime_state_generation()
                 self._sync_ambiguous = False
                 snapshot = self._read_valid_snapshot()
                 if any(
