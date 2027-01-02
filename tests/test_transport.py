@@ -24,13 +24,18 @@ import transport_client
 import transport_protocol
 import transport_coordinator
 import web
-from looper_controller import jack_bar_eighths
+from looper_controller import LooperController, jack_bar_eighths
 
 
 class TransportProtocolTests(unittest.TestCase):
     def test_web_waits_for_backend_runtime_without_initializing(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             state_path = Path(temporary_directory) / "runtime.json"
+            controller = LooperController(
+                client=mock.Mock(),
+                transport_request=mock.Mock(),
+                runtime_state_path=state_path,
+            )
             state_path.write_text(
                 '{"mode":"multi","sync_enabled":true,'
                 '"sooperlooper_pid":123,'
@@ -47,17 +52,7 @@ class TransportProtocolTests(unittest.TestCase):
             with (
                 mock.patch.object(web, "request_transport") as request,
                 mock.patch.object(
-                    web.LOOPER_CONTROLLER,
-                    "_mode",
-                    "multi",
-                ),
-                mock.patch.object(
-                    web.LOOPER_CONTROLLER,
-                    "_desired_sync_enabled",
-                    True,
-                ),
-                mock.patch.object(
-                    web.LOOPER_CONTROLLER,
+                    controller,
                     "reset_to_startup_defaults",
                 ) as reset,
             ):
@@ -65,10 +60,13 @@ class TransportProtocolTests(unittest.TestCase):
                     state_path=state_path,
                     proc_root=proc_root,
                     timeout=0.01,
+                    controller=controller,
                 )
 
             request.assert_not_called()
             reset.assert_not_called()
+            self.assertEqual(controller._runtime_sooperlooper_pid, 123)
+            self.assertEqual(controller._runtime_sooperlooper_start_time, 100)
 
     def test_web_does_not_open_if_backend_runtime_state_is_not_loaded(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -86,18 +84,12 @@ class TransportProtocolTests(unittest.TestCase):
                 "123 (sooperlooper) " + " ".join(fields) + "\n",
                 encoding="ascii",
             )
-            with (
-                mock.patch.object(
-                    web.LOOPER_CONTROLLER,
-                    "_mode",
-                    "multi",
-                ),
-                mock.patch.object(
-                    web.LOOPER_CONTROLLER,
-                    "_desired_sync_enabled",
-                    True,
-                ),
-            ):
+            controller = LooperController(
+                client=mock.Mock(),
+                transport_request=mock.Mock(),
+                runtime_state_path=state_path,
+            )
+            with self.subTest():
                 with self.assertRaisesRegex(
                     web.WebConfigurationError,
                     "ne correspond plus",
@@ -106,7 +98,42 @@ class TransportProtocolTests(unittest.TestCase):
                         state_path=state_path,
                         proc_root=proc_root,
                         timeout=0.001,
+                        controller=controller,
                     )
+
+    def test_web_started_after_backend_hydrates_runtime_identity(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_path = Path(temporary_directory) / "runtime.json"
+            state_path.write_text(
+                '{"mode":"single","sync_enabled":false,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            proc_root = Path(temporary_directory) / "proc"
+            (proc_root / "123").mkdir(parents=True)
+            fields = ["S"] + ["0"] * 18 + ["100"]
+            (proc_root / "123" / "stat").write_text(
+                "123 (sooperlooper) " + " ".join(fields) + "\n",
+                encoding="ascii",
+            )
+            controller = LooperController(
+                client=mock.Mock(),
+                transport_request=mock.Mock(),
+                runtime_state_path=state_path,
+            )
+
+            web.wait_for_backend_initialization(
+                state_path=state_path,
+                proc_root=proc_root,
+                timeout=0.01,
+                controller=controller,
+            )
+
+            self.assertEqual(controller._mode, "single")
+            self.assertFalse(controller._desired_sync_enabled)
+            self.assertEqual(controller._runtime_sooperlooper_pid, 123)
+            self.assertEqual(controller._runtime_sooperlooper_start_time, 100)
 
     def test_tempo_and_meter_validation_rejects_out_of_range_values(self):
         self.assertEqual(transport_protocol.validate_tempo("120.5"), 120.5)

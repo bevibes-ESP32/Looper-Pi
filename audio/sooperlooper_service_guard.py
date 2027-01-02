@@ -16,6 +16,7 @@ from audio_settings import REQUIRED_JACK_STEREO_PORTS
 from looper_controller import (
     LooperControlError,
     LooperController,
+    runtime_session_state_lock,
     runtime_session_state_path,
 )
 from sooperlooper_client import (
@@ -91,7 +92,8 @@ def _invalidate_runtime_state(path: Path | None) -> None:
             "XDG_RUNTIME_DIR est requis pour invalider l'état backend."
         )
     try:
-        path.unlink(missing_ok=True)
+        with runtime_session_state_lock(path):
+            path.unlink(missing_ok=True)
     except OSError as exc:
         raise GuardInternalError(
             "Impossible d'invalider l'ancien état runtime "

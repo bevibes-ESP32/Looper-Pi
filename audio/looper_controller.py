@@ -7,10 +7,19 @@ import math
 import os
 import threading
 import time
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, NoReturn
+from typing import Callable, Iterator, NoReturn
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 from sooperlooper_client import (
     LoopStatus,
@@ -66,6 +75,61 @@ TRANSPORT_BBT_FIELDS = (
     "beat_type",
     "beats_per_minute",
 )
+_runtime_session_thread_locks: dict[str, threading.RLock] = {}
+_runtime_session_thread_locks_guard = threading.Lock()
+
+
+@contextmanager
+def runtime_session_state_lock(path: Path) -> Iterator[None]:
+    lock_path = path.with_name(f".{path.name}.lock")
+    lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = os.path.abspath(lock_path)
+    with _runtime_session_thread_locks_guard:
+        thread_lock = _runtime_session_thread_locks.setdefault(
+            key,
+            threading.RLock(),
+        )
+    with thread_lock:
+        lock_file = lock_path.open("a+b")
+        acquired = False
+        try:
+            if fcntl is not None:
+                fcntl.flock(
+                    lock_file.fileno(),
+                    fcntl.LOCK_EX,
+                )
+                acquired = True
+            elif msvcrt is not None:
+                lock_file.seek(0, os.SEEK_END)
+                if lock_file.tell() == 0:
+                    lock_file.write(b"\0")
+                    lock_file.flush()
+                lock_file.seek(0)
+                msvcrt.locking(
+                    lock_file.fileno(),
+                    msvcrt.LK_LOCK,
+                    1,
+                )
+                acquired = True
+            else:
+                raise OSError("Aucun verrou fichier inter-processus n'est disponible.")
+            yield
+        finally:
+            if acquired and fcntl is not None:
+                fcntl.flock(
+                    lock_file.fileno(),
+                    fcntl.LOCK_UN,
+                )
+            elif acquired and msvcrt is not None:
+                lock_file.seek(0)
+                msvcrt.locking(
+                    lock_file.fileno(),
+                    msvcrt.LK_UNLCK,
+                    1,
+                )
+            lock_file.close()
+
+
 def pan_position_to_controls(position: object) -> tuple[float, float]:
     if (
         isinstance(position, bool)
@@ -344,6 +408,36 @@ class LooperController:
         sooperlooper_pid: int | None = None,
         sooperlooper_start_time: int | None = None,
     ) -> None:
+        with self._runtime_session_critical_section():
+            self._persist_runtime_state_locked(
+                sooperlooper_pid=sooperlooper_pid,
+                sooperlooper_start_time=sooperlooper_start_time,
+            )
+
+    @contextmanager
+    def _runtime_session_critical_section(
+        self,
+        path: Path | None = None,
+    ) -> Iterator[None]:
+        path = path or self._runtime_state_path
+        if path is None:
+            yield
+            return
+        try:
+            with runtime_session_state_lock(path):
+                yield
+        except OSError as exc:
+            raise LooperControlError(
+                f"Impossible de verrouiller l’état runtime Looper-Pi {path}: "
+                f"{exc}"
+            ) from exc
+
+    def _persist_runtime_state_locked(
+        self,
+        *,
+        sooperlooper_pid: int | None = None,
+        sooperlooper_start_time: int | None = None,
+    ) -> None:
         identity = self._validate_runtime_state_generation(
             sooperlooper_pid=sooperlooper_pid,
             sooperlooper_start_time=sooperlooper_start_time,
@@ -377,6 +471,42 @@ class LooperController:
             raise LooperControlError(
                 f"Impossible d’enregistrer l’état runtime Looper-Pi : {exc}"
             ) from exc
+
+    def hydrate_runtime_session_state(
+        self,
+        path: Path,
+        *,
+        proc_root: Path = Path("/proc"),
+    ) -> tuple[str, bool, int, int]:
+        with self._lock:
+            with self._runtime_session_critical_section(path):
+                mode, sync_enabled, pid, start_time = (
+                    read_runtime_session_state(path)
+                )
+                if not runtime_sooperlooper_matches(
+                    pid,
+                    start_time,
+                    proc_root=proc_root,
+                ):
+                    raise LooperControlError(
+                        "Le fichier runtime ne correspond plus au backend actif."
+                    )
+                if not runtime_sooperlooper_matches(
+                    pid,
+                    start_time,
+                    proc_root=proc_root,
+                ):
+                    raise LooperControlError(
+                        "Le backend SooperLooper a changé pendant "
+                        "l’initialisation du contrôleur Web."
+                    )
+                self._runtime_state_path = path
+                self._runtime_sooperlooper_pid = pid
+                self._runtime_sooperlooper_start_time = start_time
+                self._runtime_state_error = None
+                self._mode = mode
+                self._desired_sync_enabled = sync_enabled
+                return mode, sync_enabled, pid, start_time
 
     def _validate_runtime_state_generation(
         self,
@@ -416,7 +546,7 @@ class LooperController:
         )
         process_is_active = runtime_sooperlooper_matches(pid, start_time)
         current_identity: tuple[int, int] | None = None
-        if path.exists() and not identity_is_explicit:
+        if path.exists():
             try:
                 _, _, current_pid, current_start_time = (
                     read_runtime_session_state(path)
@@ -440,14 +570,14 @@ class LooperController:
                 "L’identité SooperLooper du contrôleur n’est plus active."
             )
         if (
-            not identity_is_explicit
+            current_identity is not None
             and current_identity != (pid, start_time)
         ):
-            if current_identity is not None:
-                raise LooperControlError(
-                    "Refus d’écraser l’état runtime d’une génération "
-                    "SooperLooper plus récente."
-                )
+            raise LooperControlError(
+                "Refus d’écraser l’état runtime d’une génération "
+                "SooperLooper plus récente."
+            )
+        if not identity_is_explicit and current_identity is None:
             raise LooperControlError(
                 "L’état runtime de la génération SooperLooper actuelle "
                 "n’est pas disponible."
@@ -458,30 +588,34 @@ class LooperController:
         if mode not in MODES:
             raise ValueError("Le mode doit être SINGLE ou MULTI.")
         with self._lock:
-            self._validate_runtime_state_generation()
-            if mode == MULTI and not self._initialized:
-                snapshot = self._read_valid_snapshot()
-                snapshot = self._wait_for_stable_snapshot(snapshot)
-                if self._sync_reconciliation_pending:
-                    snapshot = self._reconcile_sync_preference(snapshot)
-                self._mode = MULTI
-                self._initialized = True
+            with self._runtime_session_critical_section():
+                self._validate_runtime_state_generation()
+                if mode == MULTI and not self._initialized:
+                    snapshot = self._read_valid_snapshot()
+                    snapshot = self._wait_for_stable_snapshot(snapshot)
+                    if self._sync_reconciliation_pending:
+                        snapshot = self._reconcile_sync_preference(snapshot)
+                    self._mode = MULTI
+                    self._initialized = True
+                    self._reconcile_reservations(snapshot)
+                    self._reconcile_history(snapshot)
+                    result = self._serialize_status(snapshot)
+                    self._persist_runtime_state_locked()
+                    return result
+
+                snapshot = self._prepare_snapshot()
                 self._reconcile_reservations(snapshot)
                 self._reconcile_history(snapshot)
+                if mode == SINGLE:
+                    self._ensure_single_mode_available(
+                        snapshot,
+                        requested_loop=None,
+                    )
+                    snapshot = self._reconcile_single_audibility(snapshot)
+                self._mode = mode
                 result = self._serialize_status(snapshot)
-                self.persist_runtime_state()
+                self._persist_runtime_state_locked()
                 return result
-
-            snapshot = self._prepare_snapshot()
-            self._reconcile_reservations(snapshot)
-            self._reconcile_history(snapshot)
-            if mode == SINGLE:
-                self._ensure_single_mode_available(snapshot, requested_loop=None)
-                snapshot = self._reconcile_single_audibility(snapshot)
-            self._mode = mode
-            result = self._serialize_status(snapshot)
-            self.persist_runtime_state()
-            return result
 
     def set_sync_enabled(self, enabled: object) -> dict[str, object]:
         if type(enabled) is not bool:
@@ -490,42 +624,43 @@ class LooperController:
             raise LooperActionConflict("Une modification SYNC est déjà en cours.")
         try:
             with self._lock:
-                self._validate_runtime_state_generation()
-                self._sync_ambiguous = False
-                snapshot = self._read_valid_snapshot()
-                if any(
-                    loop.state in {2, 5}
-                    or self._is_transition_pending(loop)
-                    for loop in snapshot.loops
-                ):
-                    raise LooperActionConflict(
-                        "SYNC ne peut pas changer pendant REC, OVERDUB ou une "
-                        "transition SooperLooper."
-                    )
-                try:
-                    snapshot = self._ensure_sync_configuration(
-                        snapshot,
-                        enabled=enabled,
-                    )
-                except (LooperControlError, SooperLooperError) as exc:
-                    self._sync_reconciliation_pending = False
-                    self._sync_operation_error = str(exc)
-                    self._sync_ambiguous = True
+                with self._runtime_session_critical_section():
+                    self._validate_runtime_state_generation()
+                    self._sync_ambiguous = False
+                    snapshot = self._read_valid_snapshot()
+                    if any(
+                        loop.state in {2, 5}
+                        or self._is_transition_pending(loop)
+                        for loop in snapshot.loops
+                    ):
+                        raise LooperActionConflict(
+                            "SYNC ne peut pas changer pendant REC, OVERDUB ou "
+                            "une transition SooperLooper."
+                        )
                     try:
-                        snapshot = self._read_valid_snapshot()
-                    except (LooperControlError, SooperLooperError):
-                        pass
-                    raise
-                self._desired_sync_enabled = enabled
-                self._sync_reconciliation_pending = False
-                self._sync_ambiguous = False
-                self._sync_operation_error = None
-                self._sync_persistence_error = None
-                self._reconcile_reservations(snapshot)
-                self._reconcile_history(snapshot)
-                result = self._serialize_status(snapshot)
-                self.persist_runtime_state()
-                return result
+                        snapshot = self._ensure_sync_configuration(
+                            snapshot,
+                            enabled=enabled,
+                        )
+                    except (LooperControlError, SooperLooperError) as exc:
+                        self._sync_reconciliation_pending = False
+                        self._sync_operation_error = str(exc)
+                        self._sync_ambiguous = True
+                        try:
+                            snapshot = self._read_valid_snapshot()
+                        except (LooperControlError, SooperLooperError):
+                            pass
+                        raise
+                    self._desired_sync_enabled = enabled
+                    self._sync_reconciliation_pending = False
+                    self._sync_ambiguous = False
+                    self._sync_operation_error = None
+                    self._sync_persistence_error = None
+                    self._reconcile_reservations(snapshot)
+                    self._reconcile_history(snapshot)
+                    result = self._serialize_status(snapshot)
+                    self._persist_runtime_state_locked()
+                    return result
         finally:
             self._sync_change_lock.release()
 

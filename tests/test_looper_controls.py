@@ -1,6 +1,8 @@
 import json
+import os
 import queue
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "audio"))
 
 import sooperlooper_client
+import sooperlooper_service_guard
 from looper_controller import (
     LooperActionConflict,
     LooperController,
@@ -24,6 +27,7 @@ from looper_controller import (
     jack_bar_eighths,
     pan_controls_to_position,
     pan_position_to_controls,
+    runtime_session_state_lock,
 )
 from sooperlooper_client import (
     GLOBAL_CONTROLS,
@@ -1490,7 +1494,6 @@ class LooperControllerTests(unittest.TestCase):
                 transport_request=lambda _command: transport_status("rolling"),
                 runtime_state_path=state_path,
             )
-
             with mock.patch(
                 "looper_controller.runtime_sooperlooper_matches",
                 return_value=True,
@@ -1515,6 +1518,71 @@ class LooperControllerTests(unittest.TestCase):
                     "sooperlooper_start_time": 100,
                 },
             )
+
+    def test_runtime_session_state_hydrates_controller_started_before_ready(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            proc_root = Path(directory) / "proc"
+            (proc_root / "123").mkdir(parents=True)
+            fields = ["S"] + ["0"] * 18 + ["100"]
+            (proc_root / "123" / "stat").write_text(
+                "123 (sooperlooper) " + " ".join(fields) + "\n",
+                encoding="ascii",
+            )
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+
+            controller.hydrate_runtime_session_state(
+                state_path,
+                proc_root=proc_root,
+            )
+
+            self.assertEqual(controller._runtime_sooperlooper_pid, 123)
+            self.assertEqual(controller._runtime_sooperlooper_start_time, 100)
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=True,
+            ):
+                controller.set_mode("single")
+                controller.set_sync_enabled(False)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["mode"], "single")
+            self.assertFalse(state["sync_enabled"])
+
+    def test_runtime_session_hydration_rechecks_process_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                runtime_state_path=state_path,
+            )
+
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                side_effect=[True, False],
+            ):
+                with self.assertRaisesRegex(
+                    LooperControlError,
+                    "a changé pendant",
+                ):
+                    controller.hydrate_runtime_session_state(state_path)
+
+            self.assertEqual(controller._runtime_sooperlooper_pid, 123)
 
     def test_runtime_session_state_rejects_stale_controller_write(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1640,7 +1708,6 @@ class LooperControllerTests(unittest.TestCase):
                 transport_request=lambda _command: transport_status("rolling"),
                 runtime_state_path=state_path,
             )
-
             with mock.patch(
                 "looper_controller.runtime_sooperlooper_matches",
                 return_value=True,
@@ -1672,6 +1739,7 @@ class LooperControllerTests(unittest.TestCase):
                 transport_request=lambda _command: transport_status("rolling"),
                 runtime_state_path=state_path,
             )
+            state_path.unlink()
 
             with mock.patch(
                 "looper_controller.runtime_sooperlooper_matches",
@@ -1688,6 +1756,306 @@ class LooperControllerTests(unittest.TestCase):
                 ],
                 456,
             )
+
+    def test_runtime_session_state_guard_rejects_newer_published_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":456,'
+                '"sooperlooper_start_time":200}\n',
+                encoding="utf-8",
+            )
+            old_guard_controller = LooperController(
+                client=self.client,
+                runtime_state_path=state_path,
+            )
+
+            with mock.patch(
+                "looper_controller.runtime_sooperlooper_matches",
+                return_value=True,
+            ):
+                with self.assertRaisesRegex(
+                    LooperControlError,
+                    "génération SooperLooper plus récente",
+                ):
+                    old_guard_controller.persist_runtime_state(
+                        sooperlooper_pid=123,
+                        sooperlooper_start_time=100,
+                    )
+
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8"))[
+                    "sooperlooper_pid"
+                ],
+                456,
+            )
+
+    def test_generation_change_waits_until_sync_command_and_write_finish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            old_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            new_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            command_entered = threading.Event()
+            release_command = threading.Event()
+            guard_done = threading.Event()
+            generation = ["old"]
+            command_generations = []
+            errors = []
+            original_apply = self.client.apply_sync_configuration
+
+            def apply_sync(*args, **kwargs):
+                command_generations.append(generation[0])
+                command_entered.set()
+                if not release_command.wait(2):
+                    raise AssertionError("sync command release timed out")
+                return original_apply(*args, **kwargs)
+
+            def apply_old_sync():
+                try:
+                    old_controller.set_sync_enabled(False)
+                except Exception as exc:
+                    errors.append(exc)
+
+            def publish_new_generation():
+                try:
+                    sooperlooper_service_guard._invalidate_runtime_state(state_path)
+                    generation[0] = "new"
+                    new_controller.persist_runtime_state(
+                        sooperlooper_pid=456,
+                        sooperlooper_start_time=200,
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    guard_done.set()
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch.object(
+                    self.client,
+                    "apply_sync_configuration",
+                    side_effect=apply_sync,
+                ),
+            ):
+                old_thread = threading.Thread(target=apply_old_sync)
+                new_thread = threading.Thread(target=publish_new_generation)
+                old_thread.start()
+                self.assertTrue(command_entered.wait(1))
+                new_thread.start()
+                self.assertFalse(guard_done.wait(0.05))
+                self.assertEqual(generation, ["old"])
+                release_command.set()
+                old_thread.join(2)
+                new_thread.join(2)
+
+            self.assertFalse(old_thread.is_alive())
+            self.assertFalse(new_thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(command_generations, ["old"])
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["sooperlooper_pid"], 456)
+
+    def test_generation_change_cannot_interleave_with_runtime_replace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            web_controller = LooperController(
+                client=self.client,
+                runtime_state_path=state_path,
+            )
+            guard_controller = LooperController(
+                client=self.client,
+                runtime_state_path=state_path,
+            )
+            replace_entered = threading.Event()
+            release_replace = threading.Event()
+            guard_done = threading.Event()
+            errors = []
+            real_replace = os.replace
+            blocked = [False]
+
+            def blocking_replace(source, destination):
+                if not blocked[0]:
+                    blocked[0] = True
+                    replace_entered.set()
+                    if not release_replace.wait(2):
+                        raise AssertionError("runtime replace release timed out")
+                return real_replace(source, destination)
+
+            def web_write():
+                try:
+                    web_controller.persist_runtime_state()
+                except Exception as exc:
+                    errors.append(exc)
+
+            def guard_publish():
+                try:
+                    sooperlooper_service_guard._invalidate_runtime_state(state_path)
+                    guard_controller.persist_runtime_state(
+                        sooperlooper_pid=456,
+                        sooperlooper_start_time=200,
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    guard_done.set()
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch(
+                    "looper_controller.os.replace",
+                    side_effect=blocking_replace,
+                ),
+            ):
+                web_thread = threading.Thread(target=web_write)
+                guard_thread = threading.Thread(target=guard_publish)
+                web_thread.start()
+                self.assertTrue(replace_entered.wait(1))
+                guard_thread.start()
+                self.assertFalse(guard_done.wait(0.05))
+                release_replace.set()
+                web_thread.join(2)
+                guard_thread.join(2)
+
+            self.assertFalse(web_thread.is_alive())
+            self.assertFalse(guard_thread.is_alive())
+            self.assertEqual(errors, [])
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["sooperlooper_pid"], 456)
+            self.assertEqual(state["sooperlooper_start_time"], 200)
+
+    def test_mode_and_sync_writes_are_serialized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            replace_entered = threading.Event()
+            release_replace = threading.Event()
+            errors = []
+            real_replace = os.replace
+            blocked = [False]
+
+            def blocking_replace(source, destination):
+                if not blocked[0]:
+                    blocked[0] = True
+                    replace_entered.set()
+                    if not release_replace.wait(2):
+                        raise AssertionError("runtime replace release timed out")
+                return real_replace(source, destination)
+
+            def change_mode():
+                try:
+                    controller.set_mode("single")
+                except Exception as exc:
+                    errors.append(exc)
+
+            def change_sync():
+                try:
+                    controller.set_sync_enabled(False)
+                except Exception as exc:
+                    errors.append(exc)
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch(
+                    "looper_controller.os.replace",
+                    side_effect=blocking_replace,
+                ),
+                mock.patch.object(
+                    self.client,
+                    "apply_sync_configuration",
+                    wraps=self.client.apply_sync_configuration,
+                ) as apply_sync,
+            ):
+                mode_thread = threading.Thread(target=change_mode)
+                sync_thread = threading.Thread(target=change_sync)
+                mode_thread.start()
+                self.assertTrue(replace_entered.wait(1))
+                sync_thread.start()
+                self.assertFalse(apply_sync.called)
+                release_replace.set()
+                mode_thread.join(2)
+                sync_thread.join(2)
+
+            self.assertFalse(mode_thread.is_alive())
+            self.assertFalse(sync_thread.is_alive())
+            self.assertEqual(errors, [])
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["mode"], "single")
+            self.assertFalse(state["sync_enabled"])
+
+    def test_runtime_lock_is_released_when_process_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            script = "\n".join(
+                (
+                    "import os",
+                    "import sys",
+                    "from pathlib import Path",
+                    f"sys.path.insert(0, {str(ROOT / 'audio')!r})",
+                    "from looper_controller import runtime_session_state_lock",
+                    "with runtime_session_state_lock(Path(sys.argv[1])):",
+                    "    print('locked', flush=True)",
+                    "    os._exit(7)",
+                )
+            )
+            child = subprocess.Popen(
+                [sys.executable, "-c", script, str(state_path)],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(child.stdout.readline().strip(), "locked")
+            child.stdout.close()
+            child.wait(timeout=3)
+            acquired = threading.Event()
+
+            def acquire_after_child_exit():
+                with runtime_session_state_lock(state_path):
+                    acquired.set()
+
+            acquire_thread = threading.Thread(target=acquire_after_child_exit)
+            acquire_thread.start()
+            self.assertTrue(acquired.wait(2))
+            acquire_thread.join(2)
+            self.assertFalse(acquire_thread.is_alive())
 
     def test_reset_to_startup_defaults_clears_and_reconciles_all_loops(self):
         controller = self.make_controller([transport_status("rolling")])
