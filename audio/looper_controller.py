@@ -310,7 +310,7 @@ class LooperController:
 
     def status(self) -> dict[str, object]:
         try:
-            with self._lock:
+            with self._runtime_mutation_critical_section():
                 snapshot = self._prepare_snapshot(strict_sync=False)
                 if self._mode == SINGLE:
                     snapshot = self._reconcile_single_audibility(snapshot)
@@ -327,7 +327,10 @@ class LooperController:
         *,
         timeout: float = RECONCILE_TIMEOUT,
     ) -> dict[str, object]:
-        with self._lock:
+        with (
+            self._lock,
+            self._runtime_session_critical_section(),
+        ):
             deadline = self.monotonic() + timeout
             for loop_index in range(4):
                 self.client.hit(loop_index, "undo_all")
@@ -431,6 +434,13 @@ class LooperController:
                 f"Impossible de verrouiller l’état runtime Looper-Pi {path}: "
                 f"{exc}"
             ) from exc
+
+    @contextmanager
+    def _runtime_mutation_critical_section(self) -> Iterator[None]:
+        with self._lock:
+            with self._runtime_session_critical_section():
+                self._validate_runtime_state_generation()
+                yield
 
     def _persist_runtime_state_locked(
         self,
@@ -587,35 +597,33 @@ class LooperController:
     def set_mode(self, mode: str) -> dict[str, object]:
         if mode not in MODES:
             raise ValueError("Le mode doit être SINGLE ou MULTI.")
-        with self._lock:
-            with self._runtime_session_critical_section():
-                self._validate_runtime_state_generation()
-                if mode == MULTI and not self._initialized:
-                    snapshot = self._read_valid_snapshot()
-                    snapshot = self._wait_for_stable_snapshot(snapshot)
-                    if self._sync_reconciliation_pending:
-                        snapshot = self._reconcile_sync_preference(snapshot)
-                    self._mode = MULTI
-                    self._initialized = True
-                    self._reconcile_reservations(snapshot)
-                    self._reconcile_history(snapshot)
-                    result = self._serialize_status(snapshot)
-                    self._persist_runtime_state_locked()
-                    return result
-
-                snapshot = self._prepare_snapshot()
+        with self._runtime_mutation_critical_section():
+            if mode == MULTI and not self._initialized:
+                snapshot = self._read_valid_snapshot()
+                snapshot = self._wait_for_stable_snapshot(snapshot)
+                if self._sync_reconciliation_pending:
+                    snapshot = self._reconcile_sync_preference(snapshot)
+                self._mode = MULTI
+                self._initialized = True
                 self._reconcile_reservations(snapshot)
                 self._reconcile_history(snapshot)
-                if mode == SINGLE:
-                    self._ensure_single_mode_available(
-                        snapshot,
-                        requested_loop=None,
-                    )
-                    snapshot = self._reconcile_single_audibility(snapshot)
-                self._mode = mode
                 result = self._serialize_status(snapshot)
                 self._persist_runtime_state_locked()
                 return result
+
+            snapshot = self._prepare_snapshot()
+            self._reconcile_reservations(snapshot)
+            self._reconcile_history(snapshot)
+            if mode == SINGLE:
+                self._ensure_single_mode_available(
+                    snapshot,
+                    requested_loop=None,
+                )
+                snapshot = self._reconcile_single_audibility(snapshot)
+            self._mode = mode
+            result = self._serialize_status(snapshot)
+            self._persist_runtime_state_locked()
+            return result
 
     def set_sync_enabled(self, enabled: object) -> dict[str, object]:
         if type(enabled) is not bool:
@@ -623,44 +631,42 @@ class LooperController:
         if not self._sync_change_lock.acquire(blocking=False):
             raise LooperActionConflict("Une modification SYNC est déjà en cours.")
         try:
-            with self._lock:
-                with self._runtime_session_critical_section():
-                    self._validate_runtime_state_generation()
-                    self._sync_ambiguous = False
-                    snapshot = self._read_valid_snapshot()
-                    if any(
-                        loop.state in {2, 5}
-                        or self._is_transition_pending(loop)
-                        for loop in snapshot.loops
-                    ):
-                        raise LooperActionConflict(
-                            "SYNC ne peut pas changer pendant REC, OVERDUB ou "
-                            "une transition SooperLooper."
-                        )
-                    try:
-                        snapshot = self._ensure_sync_configuration(
-                            snapshot,
-                            enabled=enabled,
-                        )
-                    except (LooperControlError, SooperLooperError) as exc:
-                        self._sync_reconciliation_pending = False
-                        self._sync_operation_error = str(exc)
-                        self._sync_ambiguous = True
-                        try:
-                            snapshot = self._read_valid_snapshot()
-                        except (LooperControlError, SooperLooperError):
-                            pass
-                        raise
-                    self._desired_sync_enabled = enabled
+            with self._runtime_mutation_critical_section():
+                self._sync_ambiguous = False
+                snapshot = self._read_valid_snapshot()
+                if any(
+                    loop.state in {2, 5}
+                    or self._is_transition_pending(loop)
+                    for loop in snapshot.loops
+                ):
+                    raise LooperActionConflict(
+                        "SYNC ne peut pas changer pendant REC, OVERDUB ou "
+                        "une transition SooperLooper."
+                    )
+                try:
+                    snapshot = self._ensure_sync_configuration(
+                        snapshot,
+                        enabled=enabled,
+                    )
+                except (LooperControlError, SooperLooperError) as exc:
                     self._sync_reconciliation_pending = False
-                    self._sync_ambiguous = False
-                    self._sync_operation_error = None
-                    self._sync_persistence_error = None
-                    self._reconcile_reservations(snapshot)
-                    self._reconcile_history(snapshot)
-                    result = self._serialize_status(snapshot)
-                    self._persist_runtime_state_locked()
-                    return result
+                    self._sync_operation_error = str(exc)
+                    self._sync_ambiguous = True
+                    try:
+                        snapshot = self._read_valid_snapshot()
+                    except (LooperControlError, SooperLooperError):
+                        pass
+                    raise
+                self._desired_sync_enabled = enabled
+                self._sync_reconciliation_pending = False
+                self._sync_ambiguous = False
+                self._sync_operation_error = None
+                self._sync_persistence_error = None
+                self._reconcile_reservations(snapshot)
+                self._reconcile_history(snapshot)
+                result = self._serialize_status(snapshot)
+                self._persist_runtime_state_locked()
+                return result
         finally:
             self._sync_change_lock.release()
 
@@ -702,7 +708,7 @@ class LooperController:
         loop_index: int,
         controls: dict[str, float],
     ) -> dict[str, object]:
-        with self._lock:
+        with self._runtime_mutation_critical_section():
             self._read_valid_snapshot()
             self.client.set_controls(loop_index, controls)
             deadline = self.monotonic() + 1.0
@@ -745,7 +751,7 @@ class LooperController:
         if gesture not in {"short", "long"}:
             raise ValueError("Durée d’appui invalide.")
 
-        with self._lock:
+        with self._runtime_mutation_critical_section():
             snapshot = self._read_valid_snapshot()
             preview = snapshot.loops[loop_index]
             empty_record_request = (

@@ -1694,6 +1694,135 @@ class LooperControllerTests(unittest.TestCase):
             self.assertEqual(state["sooperlooper_pid"], 456)
             self.assertTrue(controller._desired_sync_enabled)
 
+    def test_stale_generation_rejects_all_mutating_osc_paths(self):
+        scenarios = (
+            ("REC", 0, lambda controller: controller.dispatch(0, "primary", "short")),
+            ("PLAY", 2, lambda controller: controller.dispatch(0, "primary", "short")),
+            ("OVERDUB", 4, lambda controller: controller.dispatch(0, "primary", "short")),
+            ("MUTE", 4, lambda controller: controller.dispatch(0, "secondary", "short")),
+            ("CLEAR", 4, lambda controller: controller.dispatch(0, "secondary", "long")),
+            ("UNDO", 4, lambda controller: controller.dispatch(0, "primary", "long")),
+            (
+                "REDO",
+                4,
+                lambda controller: controller.dispatch(0, "primary", "long"),
+            ),
+            ("VOLUME", 4, lambda controller: controller.set_volume(0, 40)),
+            ("PAN", 4, lambda controller: controller.set_pan(0, 0.75)),
+        )
+        for name, loop_state, operation in scenarios:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as directory:
+                    state_path = Path(directory) / "session.json"
+                    state_path.write_text(
+                        '{"mode":"multi","sync_enabled":true,'
+                        '"sooperlooper_pid":123,'
+                        '"sooperlooper_start_time":100}\n',
+                        encoding="utf-8",
+                    )
+                    controller = LooperController(
+                        client=self.client,
+                        transport_request=lambda _command: transport_status(
+                            "rolling"
+                        ),
+                        runtime_state_path=state_path,
+                    )
+                    state_path.write_text(
+                        '{"mode":"multi","sync_enabled":true,'
+                        '"sooperlooper_pid":456,'
+                        '"sooperlooper_start_time":200}\n',
+                        encoding="utf-8",
+                    )
+                    self.snapshot = make_snapshot(
+                        make_loop(0, loop_state, loop_len=4.0 if loop_state else 0.0),
+                        *self.loops[1:],
+                    )
+                    self.hits.clear()
+                    self.mix_writes.clear()
+                    self.global_writes.clear()
+                    self.transport_calls.clear()
+                    if name == "REDO":
+                        controller._next_history[0] = "redo"
+
+                    with (
+                        mock.patch(
+                            "looper_controller.runtime_sooperlooper_matches",
+                            return_value=True,
+                        ),
+                        mock.patch.object(
+                            self.client,
+                            "hit",
+                            wraps=self.client.hit,
+                        ) as hit,
+                        mock.patch.object(
+                            self.client,
+                            "set_controls",
+                            wraps=self.client.set_controls,
+                        ) as set_controls,
+                        mock.patch.object(
+                            self.client,
+                            "set_global_controls",
+                            wraps=self.client.set_global_controls,
+                        ) as set_global_controls,
+                    ):
+                        with self.assertRaisesRegex(
+                            LooperControlError,
+                            "génération SooperLooper plus récente",
+                        ):
+                            operation(controller)
+
+                    hit.assert_not_called()
+                    set_controls.assert_not_called()
+                    set_global_controls.assert_not_called()
+                    self.assertEqual(self.transport_calls, [])
+
+    def test_stale_generation_rejects_sync_reconciliation_during_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":456,'
+                '"sooperlooper_start_time":200}\n',
+                encoding="utf-8",
+            )
+            self.snapshot = make_snapshot(
+                *[
+                    make_loop(index, sync=False, quantize=0)
+                    for index in range(4)
+                ],
+                sync_source=0.0,
+            )
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch.object(
+                    self.client,
+                    "apply_sync_configuration",
+                    wraps=self.client.apply_sync_configuration,
+                ) as apply_sync,
+            ):
+                with self.assertRaisesRegex(
+                    LooperControlError,
+                    "génération SooperLooper plus récente",
+                ):
+                    controller.status()
+
+            apply_sync.assert_not_called()
+
     def test_runtime_session_state_allows_valid_mode_and_sync_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "session.json"
@@ -1870,6 +1999,100 @@ class LooperControllerTests(unittest.TestCase):
             self.assertFalse(new_thread.is_alive())
             self.assertEqual(errors, [])
             self.assertEqual(command_generations, ["old"])
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["sooperlooper_pid"], 456)
+
+    def test_generation_change_cannot_interleave_validation_and_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "session.json"
+            state_path.write_text(
+                '{"mode":"multi","sync_enabled":true,'
+                '"sooperlooper_pid":123,'
+                '"sooperlooper_start_time":100}\n',
+                encoding="utf-8",
+            )
+            old_controller = LooperController(
+                client=self.client,
+                transport_request=lambda _command: transport_status("rolling"),
+                runtime_state_path=state_path,
+            )
+            guard_controller = LooperController(
+                client=self.client,
+                runtime_state_path=state_path,
+            )
+            self.snapshot = make_snapshot(
+                make_loop(0, 4, loop_len=4.0),
+                *self.loops[1:],
+            )
+            validation_entered = threading.Event()
+            release_validation = threading.Event()
+            guard_done = threading.Event()
+            generation = ["old"]
+            hit_generations = []
+            errors = []
+            original_validate = old_controller._validate_runtime_state_generation
+            original_hit = self.client.hit
+
+            def validate_and_hold(*args, **kwargs):
+                result = original_validate(*args, **kwargs)
+                validation_entered.set()
+                if not release_validation.wait(2):
+                    raise AssertionError("generation validation release timed out")
+                return result
+
+            def hit_and_record(*args, **kwargs):
+                hit_generations.append(generation[0])
+                return original_hit(*args, **kwargs)
+
+            def dispatch_old_generation():
+                try:
+                    old_controller.dispatch(0, "secondary", "short")
+                except Exception as exc:
+                    errors.append(exc)
+
+            def publish_new_generation():
+                try:
+                    sooperlooper_service_guard._invalidate_runtime_state(state_path)
+                    generation[0] = "new"
+                    guard_controller.persist_runtime_state(
+                        sooperlooper_pid=456,
+                        sooperlooper_start_time=200,
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    guard_done.set()
+
+            with (
+                mock.patch(
+                    "looper_controller.runtime_sooperlooper_matches",
+                    return_value=True,
+                ),
+                mock.patch.object(
+                    old_controller,
+                    "_validate_runtime_state_generation",
+                    side_effect=validate_and_hold,
+                ),
+                mock.patch.object(
+                    self.client,
+                    "hit",
+                    side_effect=hit_and_record,
+                ),
+            ):
+                dispatch_thread = threading.Thread(target=dispatch_old_generation)
+                guard_thread = threading.Thread(target=publish_new_generation)
+                dispatch_thread.start()
+                self.assertTrue(validation_entered.wait(1))
+                guard_thread.start()
+                self.assertFalse(guard_done.wait(0.05))
+                release_validation.set()
+                dispatch_thread.join(2)
+                guard_thread.join(2)
+
+            self.assertFalse(dispatch_thread.is_alive())
+            self.assertFalse(guard_thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(hit_generations, ["old"])
             state = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(state["sooperlooper_pid"], 456)
 
